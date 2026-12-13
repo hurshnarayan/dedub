@@ -145,6 +145,10 @@ func main() {
 				merged := append(append([]string(nil), packWords...), customWords...)
 				tr.SetVocabulary(merged)
 			}
+		case "session_vocab":
+			if tr != nil {
+				tr.SetSessionVocabulary(m.Words)
+			}
 		case "start":
 			if tr == nil {
 				emit(msg{Type: "error", Text: "engine not loaded"})
@@ -155,6 +159,9 @@ func main() {
 			}
 			lastPartial = ""
 			tr.Begin()
+			if len(m.Words) > 0 {
+				tr.SetSessionVocabulary(m.Words)
+			}
 		case "audio":
 			if tr == nil {
 				continue

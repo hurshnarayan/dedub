@@ -11,7 +11,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	sherpa "github.com/k2-fsa/sherpa-onnx-go/v2/sherpa_onnx"
 )
@@ -30,19 +33,52 @@ const minCommitSamples = 128
 // instead of one that cuts off mid-word.
 const trailingSilenceSamples = SampleRate * 400 / 1000
 
-// Transcriber owns both recognizer passes (and an optional CTC vocabulary
-// spotter) for the lifetime of the process.
+// Transcriber owns both recognizer passes (and optional CTC vocabulary spotter
+// and Silero VAD detector) for the lifetime of the process.
 type Transcriber struct {
 	modelsDir    string
 	language     string
+	packLanguage string
 	online       *sherpa.OnlineRecognizer
+	offlineMu    sync.Mutex
 	offline      *sherpa.OfflineRecognizer
 	ctc          *sherpa.OfflineRecognizer
+	vad          *SpeechDetector
 	stream       *sherpa.OnlineStream
 	committed    string    // text finalized by endpoint rules within the utterance
-	buf          []float32 // full utterance audio at SampleRate, for the commit pass
+	buf          []float32 // full utterance audio at SampleRate, for commit/seam passes
+	chunks       *chunkSession
 	vocab        *Vocabulary
+	sessionWords []string
+	mergedVocab  *Vocabulary
 	stripFillers bool
+}
+
+type chunkJob struct {
+	index   int
+	start   int
+	end     int
+	samples []float32
+}
+
+type chunkResult struct {
+	index   int
+	start   int
+	end     int
+	text    string
+	unheard bool
+}
+
+type chunkSession struct {
+	segmenter *PauseSegmenter
+	sealedEnd int
+	nextIndex int
+	jobs      chan chunkJob
+	inFlight  atomic.Int32
+	mu        sync.Mutex
+	results   []chunkResult
+	closed    bool
+	wg        sync.WaitGroup
 }
 
 // New loads both recognizers from modelsDir using English defaults.
@@ -65,12 +101,15 @@ func NewWithLanguage(modelsDir, language string) (*Transcriber, error) {
 		return nil, fmt.Errorf("commit recognizer: %w", err)
 	}
 	ctc := tryNewCTC(filepath.Join(modelsDir, "ctc"))
+	vad := tryNewSpeechDetector(modelsDir)
 	return &Transcriber{
 		modelsDir:    modelsDir,
 		language:     whisperLang(language),
+		packLanguage: language,
 		online:       online,
 		offline:      offline,
 		ctc:          ctc,
+		vad:          vad,
 		stripFillers: true,
 	}, nil
 }
@@ -207,16 +246,24 @@ func pickFile(dir, pattern string) (string, error) {
 	return matches[0], nil
 }
 
-// Begin starts a new utterance: a fresh online stream and an empty buffer.
+// Begin starts a new utterance: a fresh online stream, empty buffer,
+// cleared temporary screen vocabulary, and a background pause-chunk worker.
 func (t *Transcriber) Begin() {
+	if t.chunks != nil {
+		t.chunks.finish()
+		t.chunks = nil
+	}
+	t.sessionWords = nil
+	t.rebuildMergedVocab()
 	t.stream = sherpa.NewOnlineStream(t.online)
 	t.committed = ""
 	t.buf = t.buf[:0]
+	t.chunks = t.newChunkSession()
 }
 
 // Feed accepts one chunk of microphone audio captured at srcRate, buffers it,
-// decodes it on the streaming recognizer, and returns the live partial text
-// (endpoint-finalized segments plus the current segment).
+// decodes it on the streaming recognizer, queues completed pause chunks in
+// the background on long utterances, and returns live partial text.
 func (t *Transcriber) Feed(samples []float32, srcRate int) string {
 	if t.stream == nil {
 		return ""
@@ -231,7 +278,106 @@ func (t *Transcriber) Feed(samples []float32, srcRate int) string {
 		t.committed = strings.TrimSpace(t.committed + " " + t.online.GetResult(t.stream).Text)
 		t.online.Reset(t.stream)
 	}
+	t.observePauseChunks(rs)
 	return strings.TrimSpace(t.committed + " " + t.online.GetResult(t.stream).Text)
+}
+
+func (t *Transcriber) observePauseChunks(rs []float32) {
+	s := t.chunks
+	if s == nil || len(rs) == 0 {
+		return
+	}
+	for _, cut := range s.segmenter.Push(rs) {
+		if cut <= s.sealedEnd || cut > len(t.buf) {
+			continue
+		}
+		if int(s.inFlight.Load()) >= maxInFlightChunks {
+			s.segmenter.SetPieceStart(s.sealedEnd)
+			continue
+		}
+		chunk := make([]float32, cut-s.sealedEnd)
+		copy(chunk, t.buf[s.sealedEnd:cut])
+		trimmed := TrimChunkEdges(chunk)
+		if len(trimmed) < minCommitSamples {
+			idx := s.nextIndex
+			s.nextIndex++
+			s.record(chunkResult{index: idx, start: s.sealedEnd, end: cut, text: "", unheard: true})
+			s.sealedEnd = cut
+			continue
+		}
+		idx := s.nextIndex
+		job := chunkJob{index: idx, start: s.sealedEnd, end: cut, samples: trimmed}
+		s.inFlight.Add(1)
+		if s.enqueue(job) {
+			s.nextIndex++
+			s.sealedEnd = cut
+		} else {
+			s.inFlight.Add(-1)
+			s.segmenter.SetPieceStart(s.sealedEnd)
+		}
+	}
+}
+
+func (t *Transcriber) newChunkSession() *chunkSession {
+	s := &chunkSession{
+		segmenter: NewDictationSegmenter(),
+		jobs:      make(chan chunkJob, maxInFlightChunks),
+	}
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		for job := range s.jobs {
+			trimmed, heard := t.vad.TrimWhisperEdges(job.samples)
+			text := ""
+			if len(trimmed) >= minCommitSamples {
+				text = t.decodeWhisper(trimmed)
+				text = DropSilencePhrase(!heard, text)
+			}
+			s.record(chunkResult{
+				index:   job.index,
+				start:   job.start,
+				end:     job.end,
+				text:    strings.TrimSpace(text),
+				unheard: !heard,
+			})
+			s.inFlight.Add(-1)
+		}
+	}()
+	return s
+}
+
+func (s *chunkSession) enqueue(job chunkJob) (sent bool) {
+	s.mu.Lock()
+	closed := s.closed
+	s.mu.Unlock()
+	if closed {
+		return false
+	}
+	select {
+	case s.jobs <- job:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *chunkSession) record(res chunkResult) {
+	s.mu.Lock()
+	s.results = append(s.results, res)
+	s.mu.Unlock()
+}
+
+func (s *chunkSession) finish() []chunkResult {
+	s.mu.Lock()
+	if !s.closed {
+		s.closed = true
+		close(s.jobs)
+	}
+	s.mu.Unlock()
+	s.wg.Wait()
+	out := append([]chunkResult(nil), s.results...)
+	sort.Slice(out, func(i, j int) bool { return out[i].index < out[j].index })
+	return out
 }
 
 // SetStripFillers enables or disables verbal filler removal on commit.
@@ -243,14 +389,58 @@ func (t *Transcriber) SetStripFillers(enabled bool) {
 func (t *Transcriber) SetVocabulary(words []string) {
 	if len(words) == 0 {
 		t.vocab = nil
+	} else {
+		t.vocab = NewVocabulary(words)
+	}
+	t.rebuildMergedVocab()
+}
+
+// SetSessionVocabulary attaches temporary per-utterance vocabulary terms (for
+// example words visible in the focused window). Cleared on next Begin/Stop.
+func (t *Transcriber) SetSessionVocabulary(words []string) {
+	if len(words) == 0 {
+		t.sessionWords = nil
+	} else {
+		t.sessionWords = append([]string(nil), words...)
+	}
+	t.rebuildMergedVocab()
+}
+
+func (t *Transcriber) rebuildMergedVocab() {
+	var merged []string
+	seen := make(map[string]struct{})
+	add := func(w string) {
+		k := strings.ToLower(strings.TrimSpace(w))
+		if k == "" {
+			return
+		}
+		if _, ok := seen[k]; ok {
+			return
+		}
+		seen[k] = struct{}{}
+		merged = append(merged, w)
+	}
+	if t.vocab != nil {
+		for _, w := range t.vocab.Words() {
+			add(w)
+		}
+	}
+	for _, w := range t.sessionWords {
+		add(w)
+	}
+	if len(merged) == 0 {
+		t.mergedVocab = nil
 		return
 	}
-	t.vocab = NewVocabulary(words)
+	t.mergedVocab = NewVocabulary(merged)
 }
 
 // SetLanguage switches the Whisper commit recognizer language if changed.
 func (t *Transcriber) SetLanguage(language string) error {
+	t.packLanguage = language
 	target := whisperLang(language)
+	t.offlineMu.Lock()
+	defer t.offlineMu.Unlock()
 	if target == t.language && t.offline != nil {
 		return nil
 	}
@@ -266,50 +456,221 @@ func (t *Transcriber) SetLanguage(language string) error {
 	return nil
 }
 
-// Stop runs the commit pass: the best model re-decodes the whole utterance,
-// with ~400ms of silence padded onto the end, runs an optional CTC pass when
-// vocabulary words are active, strips filler words, and applies vocabulary
-// normalization. Call after Begin, once per utterance.
-func (t *Transcriber) Stop() string {
-	t.stream = nil
-	t.committed = ""
-	buf := t.buf
-	t.buf = t.buf[:0]
-	if len(buf) < minCommitSamples {
+func (t *Transcriber) decodeWhisper(samples []float32) string {
+	if len(samples) < minCommitSamples {
 		return ""
 	}
-	padded := make([]float32, len(buf)+trailingSilenceSamples)
-	copy(padded, buf)
+	padded := make([]float32, len(samples)+trailingSilenceSamples)
+	copy(padded, samples)
+	t.offlineMu.Lock()
+	defer t.offlineMu.Unlock()
+	if t.offline == nil {
+		return ""
+	}
 	s := sherpa.NewOfflineStream(t.offline)
 	defer sherpa.DeleteOfflineStream(s)
 	s.AcceptWaveform(SampleRate, padded)
 	t.offline.Decode(s)
-	text := s.GetResult().Text
+	return strings.TrimSpace(s.GetResult().Text)
+}
+
+func (t *Transcriber) decodeCTC(samples []float32) string {
+	if len(samples) < minCommitSamples {
+		return ""
+	}
+	padded := make([]float32, len(samples)+trailingSilenceSamples)
+	copy(padded, samples)
+	t.offlineMu.Lock()
+	defer t.offlineMu.Unlock()
+	if t.ctc == nil {
+		return ""
+	}
+	cs := sherpa.NewOfflineStream(t.ctc)
+	defer sherpa.DeleteOfflineStream(cs)
+	cs.AcceptWaveform(SampleRate, padded)
+	t.ctc.Decode(cs)
+	return cs.GetResult().Text
+}
+
+// Stop runs the commit pass using any pause-sealed background chunks plus the
+// remaining tail, repairs question-mark chunk seams, trims silence/credits,
+// strips fillers, and applies tech-word and vocabulary normalization.
+func (t *Transcriber) Stop() string {
+	t.stream = nil
+	t.committed = ""
+
+	var chunkResults []chunkResult
+	sealedEnd := 0
+	if t.chunks != nil {
+		sealedEnd = t.chunks.sealedEnd
+		chunkResults = t.chunks.finish()
+		t.chunks = nil
+	}
+
+	buf := t.buf
+	t.buf = t.buf[:0]
+	defer func() {
+		t.sessionWords = nil
+		t.rebuildMergedVocab()
+	}()
+
+	if len(buf) < minCommitSamples || DigitalSilence(buf) {
+		return ""
+	}
+
+	var text string
+	if len(chunkResults) == 0 {
+		text = t.decodeWhole(buf)
+	} else {
+		var ok bool
+		text, ok = t.assembleChunked(buf, sealedEnd, chunkResults)
+		if !ok {
+			text = t.decodeWhole(buf)
+		}
+	}
+	return t.postProcess(text, buf)
+}
+
+func (t *Transcriber) decodeWhole(buf []float32) string {
+	trimmed, heard := t.vad.TrimWhisperEdges(buf)
+	if !heard {
+		if t.vad.HoldsNoSpeech(buf) {
+			return ""
+		}
+		trimmed = buf
+	}
+	if len(trimmed) < minCommitSamples {
+		trimmed = buf
+	}
+	raw := t.decodeWhisper(trimmed)
+	return DropSilencePhrase(!heard, raw)
+}
+
+func (t *Transcriber) assembleChunked(buf []float32, sealedEnd int, chunks []chunkResult) (string, bool) {
+	tailText := ""
+	if sealedEnd < len(buf) {
+		if tail := TrimChunkEdges(buf[sealedEnd:]); len(tail) >= minCommitSamples {
+			trimmedTail, tailHeard := t.vad.TrimWhisperEdges(tail)
+			if len(trimmedTail) >= minCommitSamples {
+				tailText = DropSilencePhrase(!tailHeard, t.decodeWhisper(trimmedTail))
+			}
+		}
+	}
+
+	chunkTexts := make([]string, len(chunks))
+	for i, ch := range chunks {
+		chunkTexts[i] = ch.text
+	}
+	tailNonEmpty := strings.TrimSpace(tailText) != ""
+	windows := SeamWindows(chunkTexts, tailNonEmpty)
+	if len(windows) == 0 {
+		pieces := append(chunkTexts, tailText)
+		return joinNonEmpty(pieces), true
+	}
+
+	pieces := make([]string, 0, len(chunks)+1)
+	cursor := 0
+	tailConsumed := false
+	totalPieces := len(chunks)
+	if tailNonEmpty {
+		totalPieces++
+	}
+
+	for _, win := range windows {
+		start, end := win[0], win[1]
+		for cursor < start {
+			pieces = append(pieces, chunkTexts[cursor])
+			cursor++
+		}
+
+		for {
+			spanStart := chunks[start].start
+			var spanEnd int
+			if end > len(chunks) {
+				spanEnd = len(buf)
+				tailConsumed = true
+			} else {
+				spanEnd = chunks[end-1].end
+			}
+			spanAudio := TrimChunkEdges(buf[spanStart:spanEnd])
+			winTrimmed, winHeard := t.vad.TrimWhisperEdges(spanAudio)
+			if len(winTrimmed) < minCommitSamples {
+				winTrimmed = spanAudio
+			}
+			winText := DropSilencePhrase(!winHeard, t.decodeWhisper(winTrimmed))
+			if strings.TrimSpace(winText) == "" {
+				// Fallback to whole clip rather than silently dropping a seam clause.
+				return "", false
+			}
+			if end < totalPieces && AsksAtSeam(winText) {
+				end++
+				continue
+			}
+			pieces = append(pieces, winText)
+			break
+		}
+		cursor = end
+	}
+
+	for cursor < len(chunks) {
+		pieces = append(pieces, chunkTexts[cursor])
+		cursor++
+	}
+	if !tailConsumed && tailNonEmpty {
+		pieces = append(pieces, tailText)
+	}
+	return joinNonEmpty(pieces), true
+}
+
+func joinNonEmpty(pieces []string) string {
+	var kept []string
+	for _, p := range pieces {
+		if s := strings.TrimSpace(p); s != "" {
+			kept = append(kept, s)
+		}
+	}
+	return strings.Join(kept, " ")
+}
+
+func (t *Transcriber) postProcess(text string, fullAudio []float32) string {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return ""
+	}
 	if t.stripFillers {
 		text = StripFillers(text)
 	}
+	text = StripSubtitleCredits(text)
 	text = strings.TrimSpace(text)
-
-	var ctcHint string
-	if t.ctc != nil && t.vocab != nil && len(t.vocab.Words()) > 0 {
-		cs := sherpa.NewOfflineStream(t.ctc)
-		cs.AcceptWaveform(SampleRate, padded)
-		t.ctc.Decode(cs)
-		ctcHint = cs.GetResult().Text
-		sherpa.DeleteOfflineStream(cs)
+	if text == "" {
+		return ""
 	}
-	if t.vocab != nil {
-		text = t.vocab.Apply(text, ctcHint)
+	var allWords []string
+	if t.mergedVocab != nil {
+		allWords = t.mergedVocab.Words()
+	}
+	text = ApplyTechWords(text, t.packLanguage, allWords)
+	if t.mergedVocab != nil {
+		var ctcHint string
+		if t.ctc != nil && len(allWords) > 0 {
+			ctcHint = t.decodeCTC(fullAudio)
+		}
+		text = t.mergedVocab.Apply(text, ctcHint)
 	}
 	return strings.TrimSpace(text)
 }
 
 // Close releases all recognizers.
 func (t *Transcriber) Close() {
+	if t.chunks != nil {
+		t.chunks.finish()
+		t.chunks = nil
+	}
 	if t.online != nil {
 		sherpa.DeleteOnlineRecognizer(t.online)
 		t.online = nil
 	}
+	t.offlineMu.Lock()
 	if t.offline != nil {
 		sherpa.DeleteOfflineRecognizer(t.offline)
 		t.offline = nil
@@ -317,6 +678,11 @@ func (t *Transcriber) Close() {
 	if t.ctc != nil {
 		sherpa.DeleteOfflineRecognizer(t.ctc)
 		t.ctc = nil
+	}
+	t.offlineMu.Unlock()
+	if t.vad != nil {
+		t.vad.Close()
+		t.vad = nil
 	}
 }
 

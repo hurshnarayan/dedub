@@ -22,7 +22,8 @@ run: core models
 	DEDUB_CORE={{justfile_directory()}}/{{CORE_BIN}} DEDUB_VERSION={{VERSION}} swift run --package-path mac
 
 # Download the transcription models into models/ (gitignored):
-# streaming zipformer EN for live partials, whisper small for the commit pass
+# streaming zipformer EN for live partials, whisper small for commit pass,
+# and silero_vad.onnx for speech gating and edge trimming
 models:
 	mkdir -p models
 	@if [ ! -d models/streaming ]; then \
@@ -38,6 +39,11 @@ models:
 		tar xf models/whisper.tar.bz2 -C models; \
 		mv models/sherpa-onnx-whisper-small models/whisper; \
 		rm models/whisper.tar.bz2; \
+	fi
+	@if [ ! -f models/vad/silero_vad.onnx ]; then \
+		echo "downloading silero VAD model…"; \
+		mkdir -p models/vad; \
+		curl -fL -o models/vad/silero_vad.onnx https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx; \
 	fi
 
 # Pipe a JSON-lines session (scripts/smoke.py) through the core and print
