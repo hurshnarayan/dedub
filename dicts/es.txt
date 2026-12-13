@@ -1,0 +1,5 @@
+# Spanish boosting dictionary
+dedub
+Español
+WhatsApp
+GitHub

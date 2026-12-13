@@ -1,0 +1,8 @@
+language: hinglish
+display_name: "Hinglish (English + Hindi code-switch)"
+streaming_model: whisper-small-chunked
+final_model: whisper-small
+boosting_dict: dicts/hinglish.txt
+test_fixtures:
+  - tests/hinglish/code-switch-01.wav
+wer_threshold: 0.12

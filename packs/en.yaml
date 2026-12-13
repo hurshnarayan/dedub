@@ -1,0 +1,10 @@
+language: en
+display_name: "English"
+streaming_model: streaming-zipformer-en-20M
+final_model: whisper-small
+boosting_dict: dicts/en.txt
+test_fixtures:
+  - tests/en/0.wav
+  - tests/en/1.wav
+  - tests/en/8k.wav
+wer_threshold: 0.08

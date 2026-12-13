@@ -1,0 +1,7 @@
+# English boosting dictionary
+dedub
+sherpa-onnx
+Hester Prynne
+GitHub
+TypeScript
+SwiftUI

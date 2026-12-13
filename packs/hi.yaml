@@ -1,0 +1,8 @@
+language: hi
+display_name: "हिन्दी (Hindi)"
+streaming_model: whisper-small-chunked
+final_model: whisper-small
+boosting_dict: dicts/hi.txt
+test_fixtures:
+  - tests/hi/dictation-01.wav
+wer_threshold: 0.12

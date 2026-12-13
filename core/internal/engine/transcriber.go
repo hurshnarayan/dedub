@@ -9,6 +9,7 @@ package engine
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -29,28 +30,57 @@ const minCommitSamples = 128
 // instead of one that cuts off mid-word.
 const trailingSilenceSamples = SampleRate * 400 / 1000
 
-// Transcriber owns both recognizer passes for the lifetime of the process.
+// Transcriber owns both recognizer passes (and an optional CTC vocabulary
+// spotter) for the lifetime of the process.
 type Transcriber struct {
-	online  *sherpa.OnlineRecognizer
-	offline *sherpa.OfflineRecognizer
-	stream  *sherpa.OnlineStream
-	committed string // text finalized by endpoint rules within the utterance
+	modelsDir string
+	language  string
+	online    *sherpa.OnlineRecognizer
+	offline   *sherpa.OfflineRecognizer
+	ctc       *sherpa.OfflineRecognizer
+	stream    *sherpa.OnlineStream
+	committed string    // text finalized by endpoint rules within the utterance
 	buf       []float32 // full utterance audio at SampleRate, for the commit pass
+	vocab     *Vocabulary
 }
 
-// New loads both recognizers from modelsDir. Streaming models live in
-// modelsDir/streaming, the commit model in modelsDir/whisper.
+// New loads both recognizers from modelsDir using English defaults.
+// Streaming models live in modelsDir/streaming, the commit model in
+// modelsDir/whisper, and an optional CTC vocabulary model in modelsDir/ctc.
 func New(modelsDir string) (*Transcriber, error) {
+	return NewWithLanguage(modelsDir, "en")
+}
+
+// NewWithLanguage loads recognizers configured for a language tag (e.g. "en",
+// "es", "pt", "hi", or "" for multilingual/code-switching auto-detect).
+func NewWithLanguage(modelsDir, language string) (*Transcriber, error) {
 	online, err := newOnline(filepath.Join(modelsDir, "streaming"))
 	if err != nil {
 		return nil, fmt.Errorf("streaming recognizer: %w", err)
 	}
-	offline, err := newOffline(filepath.Join(modelsDir, "whisper"))
+	offline, err := newOffline(filepath.Join(modelsDir, "whisper"), whisperLang(language))
 	if err != nil {
 		sherpa.DeleteOnlineRecognizer(online)
 		return nil, fmt.Errorf("commit recognizer: %w", err)
 	}
-	return &Transcriber{online: online, offline: offline}, nil
+	ctc := tryNewCTC(filepath.Join(modelsDir, "ctc"))
+	return &Transcriber{
+		modelsDir: modelsDir,
+		language:  whisperLang(language),
+		online:    online,
+		offline:   offline,
+		ctc:       ctc,
+	}, nil
+}
+
+func whisperLang(lang string) string {
+	l := strings.ToLower(strings.TrimSpace(lang))
+	switch l {
+	case "", "hinglish", "auto":
+		return ""
+	default:
+		return l
+	}
 }
 
 func newOnline(dir string) (*sherpa.OnlineRecognizer, error) {
@@ -93,7 +123,7 @@ func newOnline(dir string) (*sherpa.OnlineRecognizer, error) {
 	return sherpa.NewOnlineRecognizer(&cfg), nil
 }
 
-func newOffline(dir string) (*sherpa.OfflineRecognizer, error) {
+func newOffline(dir, language string) (*sherpa.OfflineRecognizer, error) {
 	tokens, err := pickFile(dir, "*-tokens.txt")
 	if err != nil {
 		return nil, err
@@ -112,7 +142,7 @@ func newOffline(dir string) (*sherpa.OfflineRecognizer, error) {
 			Whisper: sherpa.OfflineWhisperModelConfig{
 				Encoder:  encoder,
 				Decoder:  decoder,
-				Language: "en",
+				Language: language,
 				Task:     "transcribe",
 			},
 			Tokens:     tokens,
@@ -122,6 +152,39 @@ func newOffline(dir string) (*sherpa.OfflineRecognizer, error) {
 		DecodingMethod: "greedy_search",
 	}
 	return sherpa.NewOfflineRecognizer(&cfg), nil
+}
+
+// tryNewCTC loads an optional second-pass CTC recognizer from modelsDir/ctc
+// when present on disk (NeMo CTC or Zipformer CTC). Returns nil if absent.
+func tryNewCTC(dir string) *sherpa.OfflineRecognizer {
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() {
+		return nil
+	}
+	tokens, err := pickFile(dir, "*tokens.txt")
+	if err != nil {
+		return nil
+	}
+	model, err := pickFile(dir, "*.onnx")
+	if err != nil {
+		return nil
+	}
+	cfg := sherpa.OfflineRecognizerConfig{
+		FeatConfig: sherpa.FeatureConfig{SampleRate: SampleRate, FeatureDim: 80},
+		ModelConfig: sherpa.OfflineModelConfig{
+			Tokens:     tokens,
+			NumThreads: 2,
+			Provider:   "cpu",
+		},
+		DecodingMethod: "greedy_search",
+	}
+	base := strings.ToLower(filepath.Base(model))
+	if strings.Contains(base, "zipformer") {
+		cfg.ModelConfig.ZipformerCtc = sherpa.OfflineZipformerCtcModelConfig{Model: model}
+	} else {
+		cfg.ModelConfig.NemoCTC = sherpa.OfflineNemoEncDecCtcModelConfig{Model: model}
+	}
+	return sherpa.NewOfflineRecognizer(&cfg)
 }
 
 // pickFile returns the first file in dir matching pattern, preferring the
@@ -169,9 +232,37 @@ func (t *Transcriber) Feed(samples []float32, srcRate int) string {
 	return strings.TrimSpace(t.committed + " " + t.online.GetResult(t.stream).Text)
 }
 
+// SetVocabulary updates the active boosting dictionary (pass nil/empty to clear).
+func (t *Transcriber) SetVocabulary(words []string) {
+	if len(words) == 0 {
+		t.vocab = nil
+		return
+	}
+	t.vocab = NewVocabulary(words)
+}
+
+// SetLanguage switches the Whisper commit recognizer language if changed.
+func (t *Transcriber) SetLanguage(language string) error {
+	target := whisperLang(language)
+	if target == t.language && t.offline != nil {
+		return nil
+	}
+	next, err := newOffline(filepath.Join(t.modelsDir, "whisper"), target)
+	if err != nil {
+		return err
+	}
+	if t.offline != nil {
+		sherpa.DeleteOfflineRecognizer(t.offline)
+	}
+	t.offline = next
+	t.language = target
+	return nil
+}
+
 // Stop runs the commit pass: the best model re-decodes the whole utterance,
-// with ~400ms of silence padded onto the end, and returns the final text
-// with filler words stripped. Call after Begin, once per utterance.
+// with ~400ms of silence padded onto the end, runs an optional CTC pass when
+// vocabulary words are active, strips filler words, and applies vocabulary
+// normalization. Call after Begin, once per utterance.
 func (t *Transcriber) Stop() string {
 	t.stream = nil
 	t.committed = ""
@@ -183,12 +274,26 @@ func (t *Transcriber) Stop() string {
 	padded := make([]float32, len(buf)+trailingSilenceSamples)
 	copy(padded, buf)
 	s := sherpa.NewOfflineStream(t.offline)
+	defer sherpa.DeleteOfflineStream(s)
 	s.AcceptWaveform(SampleRate, padded)
 	t.offline.Decode(s)
-	return strings.TrimSpace(StripFillers(s.GetResult().Text))
+	text := strings.TrimSpace(StripFillers(s.GetResult().Text))
+
+	var ctcHint string
+	if t.ctc != nil && t.vocab != nil && len(t.vocab.Words()) > 0 {
+		cs := sherpa.NewOfflineStream(t.ctc)
+		cs.AcceptWaveform(SampleRate, padded)
+		t.ctc.Decode(cs)
+		ctcHint = cs.GetResult().Text
+		sherpa.DeleteOfflineStream(cs)
+	}
+	if t.vocab != nil {
+		text = t.vocab.Apply(text, ctcHint)
+	}
+	return strings.TrimSpace(text)
 }
 
-// Close releases both recognizers.
+// Close releases all recognizers.
 func (t *Transcriber) Close() {
 	if t.online != nil {
 		sherpa.DeleteOnlineRecognizer(t.online)
@@ -197,6 +302,10 @@ func (t *Transcriber) Close() {
 	if t.offline != nil {
 		sherpa.DeleteOfflineRecognizer(t.offline)
 		t.offline = nil
+	}
+	if t.ctc != nil {
+		sherpa.DeleteOfflineRecognizer(t.ctc)
+		t.ctc = nil
 	}
 }
 
