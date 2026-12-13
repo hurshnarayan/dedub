@@ -59,7 +59,12 @@
 
 ## Current step
 
-- Completed `v0.6.1` Permissions UX and built/verified (`just test`, `just smoke`, `just app`, relaunched via `just run`). Good milestone to commit (`desktop-app: add Permissions needed banner, inline Words on screen warnings, and macOS restart/stale recovery`) once verified.
+- Added standalone `.app` bundle support and installed `/Applications/Dedub.app`:
+  - Updated `CoreBridge.swift` (`findCoreBinary`, `coreArguments` passing bundled `-models` / `-packs`, `displayVersion` from `Info.plist`/`Resources/VERSION`, `Bundle.main` fallback for `menubarTemplate`, and guard on `runEval`) plus `HistoryStore.swift` (`PackCatalog` bundled `packs/` lookup).
+  - Added `.gitignore` rule for `dist/` and `just bundle` (builds `dist/Dedub.app` with `Dedub` release binary, `dedub-core`, `@executable_path/../Frameworks` dylibs, `AppIcon.icns`, models, packs, dicts, and ad-hoc `codesign`) and `just install` (copies `dist/Dedub.app` to `/Applications/Dedub.app`).
+  - Hardened `NoScrollBars` (`ZeroScroller` subclass + KVO observers on `hasVerticalScroller`/`scrollerStyle`/`verticalScroller` + `NSWindow.didUpdateNotification` tree walk) so AppKit scrollbars never reappear even under macOS "Always show scroll bars".
+  - Upgraded UI to obsidian frosted glass matching reference aesthetic: replaced segmented picker (`GlassSegmentedTabs`) and bright-blue badge pills with restrained glass buttons (`GlassActionButton`), indented `PermissionInlineCallout` sub-rows under `Words on screen` and `Paste into the active app`, subtle glass `Active` language status pill, concise menu bar status (`Ready · <Language>`), and a wrapped multi-line `MenuErrorBannerView` inside `NSMenuItem` so long errors never overflow horizontally.
+  - Verified `just install`, `codesign --verify --deep --strict /Applications/Dedub.app`, `just test`, `just app`, and live launch of `/Applications/Dedub.app`. Good milestone to commit (`desktop-app: add standalone bundle, frosted glass Settings/permissions UX, ZeroScroller fix, and wrapped menu error banner`) once verified.
 
 ## Next step
 

@@ -383,23 +383,16 @@ struct SettingsView: View {
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(Palette.textPrimary)
                 if selectedPane == .labs {
-                    Picker("", selection: $labsTab) {
-                        ForEach(LabsTab.allCases) { tab in
-                            Text(tab.rawValue).tag(tab)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(width: 170)
+                    GlassSegmentedTabs(selection: $labsTab)
                 }
                 Spacer()
                 if selectedPane == .packs {
-                    Button(core.evalRunning ? "Checking…" : "Check Accuracy") {
+                    GlassActionButton(
+                        core.evalRunning ? "Checking…" : "Check Accuracy",
+                        disabled: core.evalRunning
+                    ) {
                         core.runEval()
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(core.evalRunning)
                 } else if selectedPane == .history && !core.history.entries.isEmpty {
                     if clearHistoryArmed {
                         Button("Cancel") {
@@ -504,7 +497,8 @@ private struct GeneralPane: View {
                         if showAx {
                             PermissionSettingRow(
                                 kind: .accessibility,
-                                state: core.permissions.accessibility
+                                state: core.permissions.accessibility,
+                                isAdHocBundle: core.permissions.isAdHocBundle
                             ) {
                                 core.permissions.request(.accessibility)
                             }
@@ -829,8 +823,7 @@ private struct CleanTextEditor: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSScrollView()
-        scroll.hasVerticalScroller = false
-        scroll.hasHorizontalScroller = false
+        NoScrollBars.silence(scroll)
         scroll.drawsBackground = false
         scroll.borderType = .noBorder
 
@@ -856,6 +849,7 @@ private struct CleanTextEditor: NSViewRepresentable {
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
+        NoScrollBars.silence(scroll)
         guard let tv = scroll.documentView as? NSTextView, tv.string != text else { return }
         tv.string = text
     }
@@ -920,29 +914,33 @@ private struct OutputPane: View {
                             ? "Teach dedub how to spell your names, brands, and technical terms"
                             : core.customVocabulary.joined(separator: ", ")
                     ) {
-                        Button(core.customVocabulary.isEmpty ? "Add…" : "Edit…", action: onOpenVocabulary)
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                        GlassActionButton(
+                            core.customVocabulary.isEmpty ? "Add…" : "Edit…",
+                            action: onOpenVocabulary
+                        )
                     }
                 }
             }
 
             SectionBlock(title: "Pasting") {
                 SettingsCard {
-                    SettingsRow(
-                        icon: "doc.on.clipboard",
-                        title: "Paste into the active app",
-                        description: autoPasteDescription
-                    ) {
-                        HStack(spacing: 10) {
-                            if core.autoPasteEnabled && !core.permissions.accessibility.isReady {
-                                Button(core.permissions.accessibility == .needsRestart ? "Restart Dedub" : "Allow") {
-                                    core.permissions.request(.accessibility)
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                            }
+                    VStack(spacing: 0) {
+                        SettingsRow(
+                            icon: "doc.on.clipboard",
+                            title: "Paste into the active app",
+                            description: autoPasteDescription
+                        ) {
                             CapsuleSwitch(isOn: $core.autoPasteEnabled)
+                        }
+                        if core.autoPasteEnabled && !core.permissions.accessibility.isReady {
+                            PermissionInlineCallout(
+                                message: core.permissions.accessibility == .needsRestart
+                                    ? "Accessibility is enabled. Restart Dedub once so auto-paste keystrokes work."
+                                    : "Accessibility access is needed to paste directly into apps.",
+                                buttonTitle: core.permissions.accessibility == .needsRestart ? "Restart Dedub" : "Allow"
+                            ) {
+                                core.permissions.request(.accessibility)
+                            }
                         }
                     }
                     CardDivider()
@@ -1358,18 +1356,26 @@ private struct LanguagesPane: View {
                             }
                             Spacer(minLength: 12)
                             if active {
-                                Text("Active")
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(Palette.accentBlue)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 4)
-                                    .background(Capsule().fill(Palette.accentBlue.opacity(0.16)))
+                                HStack(spacing: 5) {
+                                    Circle()
+                                        .fill(Color.green.opacity(0.85))
+                                        .frame(width: 6, height: 6)
+                                    Text("Active")
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .foregroundStyle(Palette.textPrimary)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(
+                                    Capsule()
+                                        .fill(.ultraThinMaterial)
+                                        .overlay(Capsule().fill(Color.white.opacity(0.06)))
+                                        .overlay(Capsule().strokeBorder(Palette.borderStrong, lineWidth: 0.5))
+                                )
                             } else {
-                                Button("Use") {
+                                GlassActionButton("Use") {
                                     core.selectLanguage(pack.language)
                                 }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
                             }
                         }
                         .padding(.horizontal, 16)
@@ -1415,8 +1421,7 @@ private struct LabsPane: View {
                             SettingsRow(
                                 icon: "sparkles",
                                 title: "120fps pointer halo",
-                                description: "Draws glowing rotating hexagons near your cursor while listening",
-                                tag: "Lab"
+                                description: "Draws glowing rotating hexagons near your cursor while listening"
                             ) {
                                 CapsuleSwitch(isOn: $core.cursorHaloEnabled)
                             }
@@ -1428,8 +1433,7 @@ private struct LabsPane: View {
                             SettingsRow(
                                 icon: "waveform.and.magnifyingglass",
                                 title: "Quiet voice boost",
-                                description: "Automatically boosts soft audio when speaking across the room",
-                                tag: "Lab"
+                                description: "Automatically boosts soft audio when speaking across the room"
                             ) {
                                 CapsuleSwitch(isOn: $core.quietMicBoostEnabled)
                             }
@@ -1439,23 +1443,21 @@ private struct LabsPane: View {
                             CardDivider()
                         }
                         if tab == .discover || core.screenVocabularyEnabled {
-                            SettingsRow(
-                                icon: "text.viewfinder",
-                                title: "Words on screen",
-                                description: !core.permissions.axTrusted
-                                    ? "Needs Accessibility permission to read names, files, and terms from your active window"
-                                    : "Temporarily boosts names, files, and technical terms visible in your focused window",
-                                tag: !core.permissions.axTrusted ? "Permission needed" : "Lab"
-                            ) {
-                                HStack(spacing: 10) {
-                                    if !core.permissions.axTrusted {
-                                        Button("Allow") {
-                                            core.permissions.request(.accessibility)
-                                        }
-                                        .buttonStyle(.bordered)
-                                        .controlSize(.small)
-                                    }
+                            VStack(spacing: 0) {
+                                SettingsRow(
+                                    icon: "text.viewfinder",
+                                    title: "Words on screen",
+                                    description: "Temporarily boosts names, files, and technical terms visible in your focused window"
+                                ) {
                                     CapsuleSwitch(isOn: $core.screenVocabularyEnabled)
+                                }
+                                if !core.permissions.axTrusted {
+                                    PermissionInlineCallout(
+                                        message: "Accessibility access is needed to read visible window terms.",
+                                        buttonTitle: "Allow"
+                                    ) {
+                                        core.permissions.request(.accessibility)
+                                    }
                                 }
                             }
                         }
@@ -1579,26 +1581,146 @@ private struct OutsideClickWatcher: NSViewRepresentable {
     }
 }
 
+private final class ZeroScroller: NSScroller {
+    override class var isCompatibleWithOverlayScrollers: Bool { true }
+    override class func scrollerWidth(for controlSize: NSControl.ControlSize, scrollerStyle: NSScroller.Style) -> CGFloat { 0 }
+    override var isHidden: Bool {
+        get { true }
+        set {}
+    }
+    override func draw(_ dirtyRect: NSRect) {}
+    override func drawKnob() {}
+    override func drawKnobSlot(in slotRect: NSRect, highlight flag: Bool) {}
+}
+
+/// Permanently disables AppKit scrollbars across the enclosing window (even when
+/// macOS System Settings -> Appearance -> Show scroll bars is set to "Always")
+/// while keeping trackpad/wheel scrolling working.
 private struct NoScrollBars: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView {
-        let v = NSView()
-        DispatchQueue.main.async { strip(from: v) }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> ProbeView {
+        let v = ProbeView()
+        v.onAttachOrLayout = { [weak coord = context.coordinator, weak v] in
+            guard let v else { return }
+            coord?.attachAndStrip(from: v)
+        }
+        DispatchQueue.main.async { [weak coord = context.coordinator, weak v] in
+            guard let v else { return }
+            coord?.attachAndStrip(from: v)
+        }
         return v
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {
-        DispatchQueue.main.async { strip(from: nsView) }
+    func updateNSView(_ nsView: ProbeView, context: Context) {
+        context.coordinator.attachAndStrip(from: nsView)
+        DispatchQueue.main.async { [weak coord = context.coordinator, weak nsView] in
+            guard let nsView else { return }
+            coord?.attachAndStrip(from: nsView)
+        }
     }
 
-    private func strip(from view: NSView) {
-        var cur: NSView? = view
-        while let parent = cur {
-            if let sv = parent as? NSScrollView {
-                sv.hasVerticalScroller = false
-                sv.hasHorizontalScroller = false
-                sv.autohidesScrollers = true
+    static func silence(_ sv: NSScrollView) {
+        sv.scrollerStyle = .overlay
+        sv.autohidesScrollers = true
+        if sv.hasVerticalScroller { sv.hasVerticalScroller = false }
+        if sv.hasHorizontalScroller { sv.hasHorizontalScroller = false }
+        if !(sv.verticalScroller is ZeroScroller) {
+            sv.verticalScroller = ZeroScroller()
+        }
+        if !(sv.horizontalScroller is ZeroScroller) {
+            sv.horizontalScroller = ZeroScroller()
+        }
+        sv.verticalScroller?.isHidden = true
+        sv.horizontalScroller?.isHidden = true
+        sv.verticalScroller?.alphaValue = 0
+        sv.horizontalScroller?.alphaValue = 0
+    }
+
+    final class ProbeView: NSView {
+        var onAttachOrLayout: (() -> Void)?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            onAttachOrLayout?()
+        }
+        override func layout() {
+            super.layout()
+            onAttachOrLayout?()
+        }
+    }
+
+    final class Coordinator: NSObject {
+        private var observed: [ObjectIdentifier: [NSKeyValueObservation]] = [:]
+        private var windowObserver: NSObjectProtocol?
+        private weak var attachedWindow: NSWindow?
+        private var guarding = false
+
+        deinit {
+            if let windowObserver {
+                NotificationCenter.default.removeObserver(windowObserver)
             }
-            cur = parent.superview
+            observed.removeAll()
+        }
+
+        func attachAndStrip(from view: NSView) {
+            var cur: NSView? = view
+            while let parent = cur {
+                if let sv = parent as? NSScrollView {
+                    watch(sv)
+                }
+                cur = parent.superview
+            }
+            if let win = view.window {
+                if attachedWindow !== win {
+                    attachedWindow = win
+                    if let windowObserver {
+                        NotificationCenter.default.removeObserver(windowObserver)
+                    }
+                    windowObserver = NotificationCenter.default.addObserver(
+                        forName: NSWindow.didUpdateNotification,
+                        object: win,
+                        queue: .main
+                    ) { [weak self, weak win] _ in
+                        guard let root = win?.contentView else { return }
+                        self?.walkAndSilence(root)
+                    }
+                }
+                if let root = win.contentView {
+                    walkAndSilence(root)
+                }
+            }
+        }
+
+        private func walkAndSilence(_ view: NSView) {
+            if let sv = view as? NSScrollView {
+                watch(sv)
+            }
+            for sub in view.subviews {
+                walkAndSilence(sub)
+            }
+        }
+
+        private func watch(_ sv: NSScrollView) {
+            if !guarding {
+                guarding = true
+                NoScrollBars.silence(sv)
+                guarding = false
+            }
+            let id = ObjectIdentifier(sv)
+            guard observed[id] == nil else { return }
+            let enforce: (NSScrollView) -> Void = { [weak self] scroll in
+                guard let self, !self.guarding else { return }
+                self.guarding = true
+                NoScrollBars.silence(scroll)
+                self.guarding = false
+            }
+            observed[id] = [
+                sv.observe(\.hasVerticalScroller, options: [.new]) { scroll, _ in enforce(scroll) },
+                sv.observe(\.hasHorizontalScroller, options: [.new]) { scroll, _ in enforce(scroll) },
+                sv.observe(\.scrollerStyle, options: [.new]) { scroll, _ in enforce(scroll) },
+                sv.observe(\.verticalScroller, options: [.new]) { scroll, _ in enforce(scroll) },
+                sv.observe(\.horizontalScroller, options: [.new]) { scroll, _ in enforce(scroll) },
+            ]
         }
     }
 }
@@ -1690,11 +1812,18 @@ private struct SettingsRow<Accessory: View>: View {
                         .foregroundStyle(Palette.textPrimary)
                     if let tag {
                         Text(tag)
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(Palette.accentBlue)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(Palette.textMuted)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1.5)
-                            .background(Capsule().fill(Palette.accentBlue.opacity(0.16)))
+                            .background(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .fill(Color.white.opacity(0.06))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                            .strokeBorder(Palette.border, lineWidth: 0.5)
+                                    )
+                            )
                     }
                 }
                 if let description, !description.isEmpty {
@@ -1797,6 +1926,7 @@ private struct FoldingSlot<Content: View>: View {
 private struct PermissionSettingRow: View {
     let kind: PermissionKind
     let state: PermissionControlState
+    var isAdHocBundle: Bool = false
     let action: () -> Void
 
     private var iconName: String {
@@ -1819,21 +1949,23 @@ private struct PermissionSettingRow: View {
         }
         if state == .stale {
             return kind == .accessibility
-                ? "An older Dedub entry in System Settings can keep this off"
+                ? "Toggle off and back on, or click Refresh if an older Dedub build is stuck in System Settings"
                 : "Microphone access is still off in System Settings"
         }
         switch kind {
         case .microphone:
             return "Dedub cannot hear your voice until microphone access is restored"
         case .accessibility:
-            return "Lets Dedub auto-paste dictations and read Words on screen"
+            return isAdHocBundle
+                ? "Lets Dedub auto-paste and read Words on screen. After rebuilding this app, click Allow to refresh System Settings"
+                : "Lets Dedub auto-paste dictations and read Words on screen"
         }
     }
 
     private var buttonLabel: String {
         switch state {
         case .needsRestart: return "Restart Dedub"
-        case .stale: return "Still off? Ask again"
+        case .stale: return "Refresh"
         case .ready, .needsRequest, .needsSettings, .waiting: return "Allow"
         }
     }
@@ -1848,11 +1980,136 @@ private struct PermissionSettingRow: View {
                 if state == .waiting || state == .stale {
                     PermissionPulseDot()
                 }
-                Button(buttonLabel, action: action)
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                GlassActionButton(buttonLabel, action: action)
             }
         }
+    }
+}
+
+private struct PermissionInlineCallout: View {
+    let message: String
+    let buttonTitle: String
+    let action: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Circle()
+                .fill(Color.orange.opacity(0.85))
+                .frame(width: 6, height: 6)
+            Text(message)
+                .font(.system(size: 11.5))
+                .foregroundStyle(Palette.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 10)
+            GlassActionButton(buttonTitle, action: action)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(.ultraThinMaterial)
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.white.opacity(0.035)))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Palette.border, lineWidth: 0.5))
+        )
+        .padding(.leading, 46)
+        .padding(.trailing, 16)
+        .padding(.bottom, 13)
+    }
+}
+
+private struct GlassSegmentedTabs: View {
+    @Binding var selection: LabsTab
+    @Namespace private var tabNS
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(LabsTab.allCases) { tab in
+                let active = selection == tab
+                Button {
+                    withAnimation(.spring(duration: 0.22, bounce: 0.04)) {
+                        selection = tab
+                    }
+                } label: {
+                    Text(tab.rawValue)
+                        .font(.system(size: 12, weight: active ? .medium : .regular))
+                        .foregroundStyle(active ? Palette.textPrimary : Palette.textMuted)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .background {
+                            if active {
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(.ultraThinMaterial)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .fill(Color.white.opacity(0.09))
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .strokeBorder(Palette.borderStrong, lineWidth: 0.5)
+                                    )
+                                    .matchedGeometryEffect(id: "labsTab", in: tabNS)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(3)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.white.opacity(0.035))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(Palette.border, lineWidth: 0.5)
+                )
+        )
+    }
+}
+
+private struct GlassActionButton: View {
+    let title: String
+    var disabled: Bool = false
+    let action: () -> Void
+    @State private var hovered = false
+
+    init(_ title: String, disabled: Bool = false, action: @escaping () -> Void) {
+        self.title = title
+        self.disabled = disabled
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(disabled ? Palette.textMuted : Palette.textPrimary)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 5)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(.ultraThinMaterial)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(Color.white.opacity(hovered && !disabled ? 0.12 : 0.065))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(
+                                    LinearGradient(
+                                        colors: [Color.white.opacity(0.18), Color.white.opacity(0.06)],
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    ),
+                                    lineWidth: 0.5
+                                )
+                        )
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .onHover { hovered = $0 }
     }
 }
 

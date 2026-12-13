@@ -30,6 +30,7 @@ final class PermissionsManager: ObservableObject {
     @Published private(set) var accessibility: PermissionControlState = .ready
     @Published private(set) var axTrusted: Bool = false
     @Published private(set) var postEventTrusted: Bool = false
+    let isAdHocBundle: Bool
 
     var onReturnAfterGrant: (() -> Void)?
     var onRestartRequested: (() -> Void)?
@@ -47,6 +48,7 @@ final class PermissionsManager: ObservableObject {
     }
 
     init() {
+        self.isAdHocBundle = Self.checkIsAdHocBundle()
         refresh()
         activeObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification,
@@ -176,10 +178,12 @@ final class PermissionsManager: ObservableObject {
             return
         }
 
-        // If stuck in stale state and running from a standalone Dedub .app bundle
-        // (never reset Terminal/IDE TCC rows during unbundled swift run),
-        // clear any stale Dedub TCC entry before re-registering.
-        if accessibility == .stale {
+        // On ad-hoc signed .app bundles, any existing Accessibility entry from an
+        // earlier build has an outdated CDHash and keeps AXIsProcessTrusted()
+        // false while looking enabled in System Settings. Resetting the bundle's
+        // stale Accessibility row before re-registering makes Allow work on the
+        // first click.
+        if isAdHocBundle || accessibility == .stale {
             clearStaleBundledAccessibilityEntryIfSafe()
         }
 
@@ -205,6 +209,27 @@ final class PermissionsManager: ObservableObject {
         proc.arguments = ["reset", "Accessibility", bundleID]
         try? proc.run()
         proc.waitUntilExit()
+    }
+
+    private static func checkIsAdHocBundle() -> Bool {
+        guard Bundle.main.bundleURL.pathExtension == "app",
+              let execPath = Bundle.main.executableURL?.path else {
+            return false
+        }
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        proc.arguments = ["-dv", execPath]
+        let pipe = Pipe()
+        proc.standardError = pipe
+        proc.standardOutput = Pipe()
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+            let info = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            return info.contains("Signature=adhoc")
+        } catch {
+            return false
+        }
     }
 
     private func openPrivacyPane(anchor: String) {

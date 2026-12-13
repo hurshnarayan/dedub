@@ -79,6 +79,7 @@ final class CoreBridge: NSObject, ObservableObject {
     /// 0...1 microphone level from the warm capture session.
     @Published var micLevel = 0.0
     @Published var status = "starting core…"
+    @Published private(set) var lastError: String?
     /// True while the menu's "Show overlay" action is peeking.
     @Published var peeking = false
     @Published private(set) var selectedDeviceUID: String?
@@ -170,6 +171,8 @@ final class CoreBridge: NSObject, ObservableObject {
     private var statusItem: NSStatusItem?
     private var toggleMenuItem: NSMenuItem?
     private var statusMenuItem: NSMenuItem?
+    private var errorMenuItem: NSMenuItem?
+    private var errorHostingView: NSHostingView<MenuErrorBannerView>?
     private var versionMenuItem: NSMenuItem?
     private var permissionsMenuItem: NSMenuItem?
     private var inputMenu: NSMenu?
@@ -256,6 +259,7 @@ final class CoreBridge: NSObject, ObservableObject {
         }
 
         stateToken += 1
+        lastError = nil
         recordingPeak = 0
         recordingSamples = 0
         peeking = false
@@ -301,7 +305,10 @@ final class CoreBridge: NSObject, ObservableObject {
         capture.stop()
         recording = nil
         liveText = ""
-        status = message
+        lastError = message
+        if !coreReady {
+            status = message
+        }
         stateToken += 1
         state = .failed
         halo.hide(now: true)
@@ -313,11 +320,15 @@ final class CoreBridge: NSObject, ObservableObject {
     private func ensureRunning() {
         guard process == nil else { return }
         guard let path = Self.findCoreBinary() else {
-            status = "core binary not found; run `just run`"
+            lastError = "Speech core binary missing; run `just run` or `just install`."
+            status = "core binary missing"
             return
         }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: path)
+        if let args = Self.coreArguments() {
+            p.arguments = args
+        }
         let stdin = Pipe()
         let stdout = Pipe()
         p.standardInput = stdin
@@ -344,10 +355,12 @@ final class CoreBridge: NSObject, ObservableObject {
             process = p
             stdinHandle = stdin.fileHandleForWriting
             coreReady = false
+            lastError = nil
             status = "loading models…"
             send(CoreCommand(type: "hello", sampleRate: nil, pcm: nil))
         } catch {
-            status = "failed to start core: \(error.localizedDescription)"
+            lastError = "Failed to start core: \(error.localizedDescription)"
+            status = "core failed to start"
         }
     }
 
@@ -355,6 +368,12 @@ final class CoreBridge: NSObject, ObservableObject {
         if let env = ProcessInfo.processInfo.environment["DEDUB_CORE"],
            FileManager.default.isExecutableFile(atPath: env) {
             return env
+        }
+        if let bundled = Bundle.main.executableURL?
+            .deletingLastPathComponent()
+            .appendingPathComponent("dedub-core").path,
+           FileManager.default.isExecutableFile(atPath: bundled) {
+            return bundled
         }
         let candidates = ["dedub-core", "../dedub-core"]
         for c in candidates where FileManager.default.isExecutableFile(atPath: c) {
@@ -365,6 +384,31 @@ final class CoreBridge: NSObject, ObservableObject {
             return url.standardizedFileURL.path
         }
         return nil
+    }
+
+    private static func coreArguments() -> [String]? {
+        var args: [String] = []
+        if let resURL = Bundle.main.resourceURL {
+            let resModels = resURL.appendingPathComponent("models").path
+            let resPacks = resURL.appendingPathComponent("packs").path
+            if FileManager.default.fileExists(atPath: resModels) {
+                args += ["-models", resModels]
+            }
+            if FileManager.default.fileExists(atPath: resPacks) {
+                args += ["-packs", resPacks]
+            }
+        }
+        if !args.contains("-models") {
+            if let m = ["models", "../models"].first(where: { FileManager.default.fileExists(atPath: $0) }) {
+                args += ["-models", m]
+            }
+        }
+        if !args.contains("-packs") {
+            if let p = ["packs", "../packs"].first(where: { FileManager.default.fileExists(atPath: $0) }) {
+                args += ["-packs", p]
+            }
+        }
+        return args.isEmpty ? nil : args
     }
 
     private func send(_ command: CoreCommand) {
@@ -388,6 +432,7 @@ final class CoreBridge: NSObject, ObservableObject {
             case "ready":
                 let wasReady = coreReady
                 coreReady = true
+                lastError = nil
                 if let v = m.version, !v.isEmpty { coreVersion = v }
                 let active = m.language ?? selectedLanguage
                 status = "Ready"
@@ -410,6 +455,7 @@ final class CoreBridge: NSObject, ObservableObject {
                     failWith("No audio from \(capture.deviceName)")
                 } else {
                     recording = nil
+                    lastError = nil
                     let duration = Double(recordingSamples) / Double(AudioCapture.sampleRate)
                     if !text.isEmpty {
                         var pasted = false
@@ -618,6 +664,15 @@ final class CoreBridge: NSObject, ObservableObject {
         if let env = ProcessInfo.processInfo.environment["DEDUB_VERSION"], !env.isEmpty {
             return env
         }
+        if let resVersion = Bundle.main.resourceURL?.appendingPathComponent("VERSION").path,
+           let text = try? String(contentsOfFile: resVersion, encoding: .utf8) {
+            let v = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !v.isEmpty { return v }
+        }
+        if let infoV = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
+           !infoV.isEmpty {
+            return infoV.hasPrefix("v") ? infoV : "v\(infoV)"
+        }
         for path in ["VERSION", "../VERSION"] {
             if let text = try? String(contentsOfFile: path, encoding: .utf8) {
                 let v = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -628,7 +683,9 @@ final class CoreBridge: NSObject, ObservableObject {
     }
 
     private var menuBarIdleImage: NSImage? {
-        guard let image = Bundle.module.image(forResource: "menubarTemplate") else {
+        let image = Bundle.main.image(forResource: "menubarTemplate")
+            ?? Bundle.module.image(forResource: "menubarTemplate")
+        guard let image else {
             return nil
         }
         image.isTemplate = true
@@ -729,6 +786,19 @@ final class CoreBridge: NSObject, ObservableObject {
         menu.addItem(settingsItem)
 
         menu.addItem(.separator())
+
+        let errItem = NSMenuItem(title: "", action: #selector(openSettings), keyEquivalent: "")
+        errItem.target = self
+        let errHost = NSHostingView(rootView: MenuErrorBannerView(message: "") { [weak self] in
+            self?.statusItem?.menu?.cancelTracking()
+            self?.openSettings()
+        })
+        errHost.frame = NSRect(x: 0, y: 0, width: 252, height: 1)
+        errItem.view = errHost
+        errItem.isHidden = true
+        errorHostingView = errHost
+        errorMenuItem = errItem
+        menu.addItem(errItem)
 
         let infoItem = NSMenuItem(title: status, action: nil, keyEquivalent: "")
         infoItem.isEnabled = false
@@ -955,7 +1025,17 @@ final class CoreBridge: NSObject, ObservableObject {
         evalSummary = "Checking accuracy against audio samples…"
         evalOutput = evalSummary
         DispatchQueue.global(qos: .userInitiated).async {
-            let coreDir = FileManager.default.fileExists(atPath: "core/go.mod") ? "core" : "../core"
+            let coreDir = FileManager.default.fileExists(atPath: "core/go.mod")
+                ? "core"
+                : (FileManager.default.fileExists(atPath: "../core/go.mod") ? "../core" : nil)
+            guard let coreDir else {
+                DispatchQueue.main.async {
+                    self.evalRunning = false
+                    self.evalSummary = "Eval requires launching from the Dedub source repository."
+                    self.evalOutput = self.evalSummary
+                }
+                return
+            }
             let p = Process()
             p.currentDirectoryURL = URL(fileURLWithPath: coreDir)
             p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
@@ -1104,11 +1184,63 @@ extension CoreBridge: NSMenuDelegate {
         }
         let langLabel = Self.supportedLanguages.first(where: { $0.code == selectedLanguage })?.label
             ?? selectedLanguage
+        if let err = lastError, !err.isEmpty {
+            let view = MenuErrorBannerView(message: err) { [weak self] in
+                self?.statusItem?.menu?.cancelTracking()
+                self?.openSettings()
+            }
+            if let host = errorHostingView {
+                host.rootView = view
+                let size = host.fittingSize
+                host.frame = NSRect(x: 0, y: 0, width: 252, height: max(size.height, 30))
+            }
+            errorMenuItem?.isHidden = false
+        } else {
+            errorMenuItem?.isHidden = true
+        }
         statusMenuItem?.title = coreReady
-            ? "\(status) · \(langLabel) · \(capture.deviceName)"
-            : "\(status) · \(capture.deviceName)"
-        statusMenuItem?.image = menuIcon(coreReady ? "checkmark.circle" : "ellipsis.circle")
+            ? "\(status) · \(langLabel)"
+            : status
+        statusMenuItem?.image = menuIcon(
+            lastError != nil ? "exclamationmark.triangle" : (coreReady ? "checkmark.circle" : "ellipsis.circle")
+        )
         rebuildInputMenu()
         rebuildLanguageMenu()
+    }
+}
+
+private struct MenuErrorBannerView: View {
+    let message: String
+    let onTap: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            HStack(alignment: .top, spacing: 8) {
+                Circle()
+                    .fill(Color.orange.opacity(0.9))
+                    .frame(width: 6, height: 6)
+                    .padding(.top, 5)
+                Text(message)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Color.white.opacity(0.9))
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(Color.orange.opacity(0.11))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(Color.orange.opacity(0.28), lineWidth: 0.5)
+                    )
+            )
+            .padding(.horizontal, 10)
+            .padding(.vertical, 3)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
