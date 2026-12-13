@@ -147,7 +147,11 @@ final class HistoryStore: ObservableObject {
 
 enum PackCatalog {
     static func loadAll() -> [LanguagePackInfo] {
-        let candidates = ["packs", "../packs"]
+        var candidates: [String] = []
+        if let resPacks = Bundle.main.resourceURL?.appendingPathComponent("packs").path {
+            candidates.append(resPacks)
+        }
+        candidates.append(contentsOf: ["packs", "../packs"])
         guard let dir = candidates.first(where: { FileManager.default.fileExists(atPath: $0) }) else {
             return defaults
         }
