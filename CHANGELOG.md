@@ -14,6 +14,21 @@ The active version number lives in [VERSION](VERSION) and is stamped into every 
 
 ---
 
+## v0.6.1 (2026-12-14)
+
+### Added & Fixed
+
+- **Clear Permission Alerts & One-Click Recovery (`PermissionsManager.swift`)**: Added live tracking for both macOS **Microphone** and **Accessibility** permissions across the app instead of failing silently when permission is missing:
+  - **Permissions needed card (`General`)**: Appears at the top of Settings whenever Microphone or Accessibility needs attention, shows a pulsing dot while waiting on System Settings, detects stale build entries (`"Still off? Ask again"`), detects when Accessibility was turned on mid-session so `CGPreflightPostEventAccess()` still needs a relaunch (`"Turns on when Dedub restarts"` + **`Restart Dedub`** button), and brings Settings cleanly back to front once granted.
+  - **Inline notices on `Words on screen` & `Paste into the active app`**: Both features now explain in place when Accessibility permission is off or waiting on restart and offer an immediate **`Allow`** or **`Restart Dedub`** button right inside their rows.
+  - **Menu bar warning (`Permissions needed…`)**: Shows a clickable warning item in the menu bar dropdown whenever permissions need setup or a restart.
+
+### How it was before
+
+- In `v0.6.0`, **Words on screen** silently returned no words when macOS Accessibility was turned off, and **General Settings** had no top-level **Permissions needed** section showing why Accessibility or Microphone access was inactive or prompting a restart when granted mid-session.
+
+---
+
 ## v0.6.0 (2026-12-14)
 
 ### Added

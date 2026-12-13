@@ -23,6 +23,10 @@
   - `vad.go` + `silero_vad.onnx` in `justfile`: Silero VAD (`0.4` threshold, `160ms` min speech) with adaptive 20 ms DC-removed noise-floor fallback (`SpeechFrames`), `DigitalSilence()` short-circuit, and `TrimWhisperEdges()` (`350ms` margins).
   - `chunks.go` + `transcriber.go`: background `PauseSegmenter` (`>=5s` min piece, `650ms`/`480ms` pauses, up to 2 in-flight chunks) plus `SeamWindows()` `?`-seam re-decoding across boundaries and temporary `session_vocab` merging.
   - `ScreenVocabulary.swift` + `CoreBridge.swift` + `SettingsView.swift`: `Labs > Words on screen` AX reader (`25ms` budget, top 24 document/identifier terms) wired into `session_vocab` at dictation start. Bumped `VERSION` and `CHANGELOG.md` to `v0.6.0`.
+- [x] Accessibility & Microphone Permissions UX (`v0.6.1`, `PermissionsManager.swift` + `SettingsView.swift` + `CoreBridge.swift` + `DedubApp.swift`):
+  - Full permission state machine tracking `Microphone` (`AVCaptureDevice`) and `Accessibility` (`AXIsProcessTrusted()` + launch-cached `CGPreflightPostEventAccess()`).
+  - Handles `.needsRequest`, `.needsSettings` (opens `Privacy_Microphone` / `Privacy_Accessibility`), `.waiting` (pulsing dot + auto-bring-window-forward on grant), `.stale` (after 8s still untrusted -> safe bundled `tccutil` reset + re-prompt), and `.needsRestart` (`Restart Dedub` relauncher cleaning up child `dedub-core`).
+  - Top-of-General `Permissions needed` section, inline `Allow` / `Restart Dedub` notices on `Words on screen` (`Labs`) and `Paste into the active app` (`Output`), plus clickable menu bar `Permissions needed…` indicator. Bumped `VERSION` and `CHANGELOG.md` to `v0.6.1`.
 
 ## Reference research notes (.refs, one file at a time, 6 files read)
 
@@ -55,7 +59,7 @@
 
 ## Current step
 
-- All `v0.6.0` upgrades implemented and verified (`just test`, `just smoke`, `just eval`, `just app`, `just run`). Good milestone to commit (`feat: v0.6.0 add VAD edge trimming, hallucination filters, pause-chunking, tech terms, and Words on screen`) once verified.
+- Completed `v0.6.1` Permissions UX and built/verified (`just test`, `just smoke`, `just app`, relaunched via `just run`). Good milestone to commit (`desktop-app: add Permissions needed banner, inline Words on screen warnings, and macOS restart/stale recovery`) once verified.
 
 ## Next step
 
