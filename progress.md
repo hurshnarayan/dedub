@@ -14,6 +14,8 @@
 - [x] Real engine wiring — `core/internal/engine/transcriber.go` replaces the stub: loads both sherpa-onnx recognizers (streaming Zipformer EN for live partials, Whisper small for the commit pass), `Feed()` resamples to 16kHz, decodes streaming with endpoint rules (1.2s/2.4s trailing silence, 15s utterance cap), `Stop()` runs the Whisper commit pass guarded by `minCommitSamples = 128` (64 samples segfaulted the encoder). `just smoke` passes end-to-end: ready → live partials → final text → tiny-audio guard returns empty → pong. Swift app builds and launches with the real engine (`just app` ✓, `just run` ✓).
 - [x] Engine wins from the study — trailing-silence padding (~400 ms of zeros appended before the commit pass, so the last word never clips), filler-word removal (`StripFillers()` at commit, Go port of Hex's `filler_words.rs`, all 6 filler test functions pass), and deduplicated `partial` emissions in `dedub-core`.
 - [x] Mac desktop shell, Metal halo, and text insertion — fixed AppKit `NSStatusItem` menu, floating click-through `NSPanel`, `⌘⌃A` hotkey (`!event.isARepeat` + `.transcribing` lockout), `justfile` `DEDUB_CORE` path (`justfile_directory()`), warm 16 kHz mono `AVCaptureSession` with 300ms preroll and `Input Device` selector (`AudioCapture.swift`), 120fps Metal counter-rotating hexagon cursor halo and pill jewel (`CursorHalo.swift`, `OverlayView.swift`), and clipboard-restoring simulated `Cmd+V` insertion (`TextInserter.swift`).
+- [x] Vocabulary boosting, language packs, and eval harness — `core/internal/engine/vocab.go` (spelling/spacing/hyphen normalization + phonetic/fuzzy recovery + optional `models/ctc/` acoustic pass), `core/internal/packs/` + `packs/{en,es,pt,hi,hinglish}.yaml` + `dicts/*.txt`, `core/internal/eval/` + `core/cmd/dedub-eval` (`just eval` runs `tests/en/` at 3.90% WER vs 8.00% threshold), and `Language Pack` + `Custom Vocabulary…` menus in `CoreBridge.swift` wired to `dedub-core` `pack` / `vocab` protocol commands.
+- [x] Versioning and changelog — `VERSION` (`v0.4.0`), `core/internal/version/version.go` injected via `-ldflags` in `justfile`, `-version` flags + `"version"` field in `ready` handshake (shown as `Dedub v0.4.0` header and status line in the menu bar context menu), plain-English `CHANGELOG.md` covering `v0.1.0` (`711b866`) through `v0.4.0`, and SemVer + `core/go.mod` `/vN` rules added identically to `Agents.md`, `Qwen.md`, and `Gemini.md`.
 
 ## Reference research notes (.refs, one file at a time, 6 files read)
 
@@ -46,12 +48,14 @@
 
 ## Current step
 
-- Mac desktop app dictation loop verified end-to-end (live partials, Whisper commit, Metal halo, and auto-paste into focused app).
-- Committing and pushing milestone to `origin/main` per user request.
+- Completed `v0.4.0` build: vocabulary boosting, language packs, `just eval` gate, `VERSION` stamping, SemVer + `go.mod` rules, and plain-English `CHANGELOG.md` (`just test`, `just smoke`, `just eval`, and `just app` all pass).
+- Good milestone to commit (`feat: core/desktop-app ...`) once reviewed.
 
 ## Next step
 
-- Vocabulary boosting (second CTC pass) and language packs / eval harness per `ARCHITECTURE.md`.
+- Record/add audio fixtures for `es`, `pt`, `hi`, and `hinglish` packs so `just eval` gates all five launch languages.
+- Hard-clip detector + cloud turbo fallback (or local tiny-LLM Pro cleanup pass) per `ARCHITECTURE.md` sections 2 and 4.
+- Phone shells (`gomobile` static-lib linking) after desktop core + packs stabilize.
 - Reference names stay out of source code; they live only in rule/doc files (`Qwen.md`, `Gemini.md`, `Agents.md`, `progress.md`, and the positioning docs).
 
 ## Blockers / pending decisions

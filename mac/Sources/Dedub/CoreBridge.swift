@@ -39,11 +39,34 @@ private struct CoreCommand: Encodable {
     let type: String
     let sampleRate: Int?
     let pcm: [Float]?
+    let words: [String]?
+    let language: String?
+
+    init(
+        type: String,
+        sampleRate: Int? = nil,
+        pcm: [Float]? = nil,
+        words: [String]? = nil,
+        language: String? = nil
+    ) {
+        self.type = type
+        self.sampleRate = sampleRate
+        self.pcm = pcm
+        self.words = words
+        self.language = language
+    }
 }
 
 struct CoreMessage: Decodable {
     let type: String
     let text: String?
+    let language: String?
+    let version: String?
+}
+
+private struct LanguagePackOption {
+    let code: String
+    let label: String
 }
 
 @MainActor
@@ -56,12 +79,24 @@ final class CoreBridge: NSObject, ObservableObject {
     /// True while the menu's "Show overlay" action is peeking.
     @Published var peeking = false
     @Published private(set) var selectedDeviceUID: String?
+    @Published private(set) var selectedLanguage: String
+    @Published private(set) var customVocabulary: [String]
 
     private static let devicePrefKey = "dedub.inputDeviceUID"
+    private static let languagePrefKey = "dedub.language"
+    private static let vocabPrefKey = "dedub.vocabulary"
+    private static let supportedLanguages: [LanguagePackOption] = [
+        LanguagePackOption(code: "en", label: "English"),
+        LanguagePackOption(code: "es", label: "Español"),
+        LanguagePackOption(code: "pt", label: "Português"),
+        LanguagePackOption(code: "hi", label: "Hindi"),
+        LanguagePackOption(code: "hinglish", label: "Hinglish"),
+    ]
 
     private var process: Process?
     private var stdinHandle: FileHandle?
     private var coreReady = false
+    private var coreVersion = ""
     private var readBuffer = Data()
     private let writeQueue = DispatchQueue(label: "dedub.core.write")
     private let jsonEncoder = JSONEncoder()
@@ -74,8 +109,11 @@ final class CoreBridge: NSObject, ObservableObject {
     private var hotKeyMonitors: [Any] = []
     private var overlayPanel: NSPanel?
     private var statusItem: NSStatusItem?
+    private var toggleMenuItem: NSMenuItem?
     private var statusMenuItem: NSMenuItem?
+    private var versionMenuItem: NSMenuItem?
     private var inputMenu: NSMenu?
+    private var languageMenu: NSMenu?
     private var cancellables = Set<AnyCancellable>()
 
     private let capture = AudioCapture()
@@ -84,6 +122,8 @@ final class CoreBridge: NSObject, ObservableObject {
 
     override init() {
         self.selectedDeviceUID = UserDefaults.standard.string(forKey: Self.devicePrefKey)
+        self.selectedLanguage = UserDefaults.standard.string(forKey: Self.languagePrefKey) ?? "en"
+        self.customVocabulary = UserDefaults.standard.stringArray(forKey: Self.vocabPrefKey) ?? []
         super.init()
         // A closed-pipe write must not kill the app.
         signal(SIGPIPE, SIG_IGN)
@@ -242,8 +282,19 @@ final class CoreBridge: NSObject, ObservableObject {
             }
             switch m.type {
             case "ready":
+                let wasReady = coreReady
                 coreReady = true
-                status = "connected"
+                if let v = m.version, !v.isEmpty { coreVersion = v }
+                let active = m.language ?? selectedLanguage
+                status = coreVersion.isEmpty ? "connected (\(active))" : "\(coreVersion) · \(active)"
+                if !wasReady {
+                    if selectedLanguage != active {
+                        send(CoreCommand(type: "pack", language: selectedLanguage))
+                    }
+                    if !customVocabulary.isEmpty {
+                        send(CoreCommand(type: "vocab", words: customVocabulary))
+                    }
+                }
             case "partial":
                 guard state == .recording else { continue }
                 recording?.emit(m.text ?? "")
@@ -402,11 +453,31 @@ final class CoreBridge: NSObject, ObservableObject {
 
     // MARK: - Status item
 
+    private var displayVersion: String {
+        if !coreVersion.isEmpty { return coreVersion }
+        if let env = ProcessInfo.processInfo.environment["DEDUB_VERSION"], !env.isEmpty {
+            return env
+        }
+        for path in ["VERSION", "../VERSION"] {
+            if let text = try? String(contentsOfFile: path, encoding: .utf8) {
+                let v = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !v.isEmpty { return v }
+            }
+        }
+        return "v0.4.0"
+    }
+
     private func installStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.image = NSImage(systemSymbolName: "mic", accessibilityDescription: "Dedub")
         let menu = NSMenu()
         menu.delegate = self
+
+        let headerItem = NSMenuItem(title: "Dedub \(displayVersion)", action: nil, keyEquivalent: "")
+        headerItem.isEnabled = false
+        versionMenuItem = headerItem
+        menu.addItem(headerItem)
+        menu.addItem(.separator())
 
         let toggleItem = NSMenuItem(
             title: "Start dictation",
@@ -414,6 +485,7 @@ final class CoreBridge: NSObject, ObservableObject {
             keyEquivalent: ""
         )
         toggleItem.target = self
+        toggleMenuItem = toggleItem
         menu.addItem(toggleItem)
 
         let overlayItem = NSMenuItem(
@@ -429,6 +501,20 @@ final class CoreBridge: NSObject, ObservableObject {
         inputParent.submenu = sub
         inputMenu = sub
         menu.addItem(inputParent)
+
+        let langParent = NSMenuItem(title: "Language Pack", action: nil, keyEquivalent: "")
+        let langSub = NSMenu()
+        langParent.submenu = langSub
+        languageMenu = langSub
+        menu.addItem(langParent)
+
+        let vocabItem = NSMenuItem(
+            title: "Custom Vocabulary…",
+            action: #selector(menuEditVocabulary),
+            keyEquivalent: ""
+        )
+        vocabItem.target = self
+        menu.addItem(vocabItem)
 
         menu.addItem(.separator())
 
@@ -516,6 +602,70 @@ final class CoreBridge: NSObject, ObservableObject {
         selectInputDevice(uid: uid)
     }
 
+    @objc @MainActor private func menuSelectLanguage(_ sender: NSMenuItem) {
+        guard let code = sender.representedObject as? String else { return }
+        selectLanguage(code)
+    }
+
+    @objc @MainActor private func menuEditVocabulary() {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Custom Vocabulary"
+        alert.informativeText = "Enter names, jargon, or exact spellings (one per line or comma-separated)."
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: 120))
+        scroll.hasVerticalScroller = true
+        scroll.borderType = .bezelBorder
+        let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 320, height: 120))
+        textView.font = .systemFont(ofSize: 13)
+        textView.string = customVocabulary.joined(separator: "\n")
+        scroll.documentView = textView
+        alert.accessoryView = scroll
+
+        if alert.runModal() == .alertFirstButtonReturn {
+            let parsed = textView.string
+                .components(separatedBy: CharacterSet(charactersIn: "\n,"))
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            updateVocabulary(parsed)
+        }
+    }
+
+    func selectLanguage(_ code: String) {
+        selectedLanguage = code
+        UserDefaults.standard.set(code, forKey: Self.languagePrefKey)
+        if process != nil {
+            status = "switching pack…"
+            send(CoreCommand(type: "pack", language: code))
+        }
+    }
+
+    func updateVocabulary(_ words: [String]) {
+        customVocabulary = words
+        UserDefaults.standard.set(words, forKey: Self.vocabPrefKey)
+        if coreReady {
+            send(CoreCommand(type: "vocab", words: words))
+        }
+    }
+
+    private func rebuildLanguageMenu() {
+        guard let languageMenu else { return }
+        languageMenu.removeAllItems()
+        for opt in Self.supportedLanguages {
+            let item = NSMenuItem(
+                title: "\(opt.label) (\(opt.code))",
+                action: #selector(menuSelectLanguage(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = opt.code
+            item.state = selectedLanguage == opt.code ? .on : .off
+            languageMenu.addItem(item)
+        }
+    }
+
     // MARK: - Hotkey
 
     private func installHotKeys() {
@@ -543,7 +693,8 @@ final class CoreBridge: NSObject, ObservableObject {
 
 extension CoreBridge: NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
-        if let toggleItem = menu.items.first {
+        versionMenuItem?.title = "Dedub \(displayVersion)"
+        if let toggleItem = toggleMenuItem {
             switch state {
             case .recording:
                 toggleItem.title = "Stop dictation"
@@ -558,5 +709,6 @@ extension CoreBridge: NSMenuDelegate {
         }
         statusMenuItem?.title = "\(status) · \(capture.deviceName)"
         rebuildInputMenu()
+        rebuildLanguageMenu()
     }
 }
