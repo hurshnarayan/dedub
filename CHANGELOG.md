@@ -14,7 +14,24 @@ The active version number lives in [VERSION](VERSION) and is stamped into every 
 
 ---
 
-## v0.4.0 (2026-12-14)
+## v0.5.0 (2026-12-14)
+
+### Added
+
+- **Native Configuration Window (`Settings…`, `⌘,`)**: Built a dark split-sidebar configuration window in SwiftUI (`SettingsView.swift`) matching the five-pane layout:
+  - **General**: Shows the `⌘ ⌃ A` shortcut badge, lets you switch **Shortcut mode** (`Toggle` or `Hold to talk`), switch **Speech model / Language pack**, edit **Vocabulary**, pick your **Microphone** with a live signal indicator, toggle **Turn off the mic when not dictating** (stops the warm capture session between dictations), toggle **Launch at login** (`SMAppService`), and expand **Advanced** controls.
+  - **Output**: Toggle **Auto-paste into focused app**, **Restore previous clipboard**, and **Remove filler words** (`dedub-core` `fillers` command), edit custom vocabulary, and inspect the commit pipeline.
+  - **History**: Persisted local dictation history (`history.jsonl`) with search, language badges, duration, one-click Copy, individual delete, and two-step guarded **Clear All**.
+  - **Language Packs**: Lists every YAML language pack manifest, its models, WER threshold, and dictionary terms, with a **Run Eval** button that executes `dedub-eval` right inside the window.
+  - **Labs**: Experimental toggles for **Quiet microphone gain boost** (`vDSP` up to 8x), **120fps Metal cursor halo**, and live runtime diagnostics.
+
+### How it was before
+
+- In `v0.4.0`, configuration lived only inside a flat menu bar dropdown with no dedicated window, no persistent dictation history, no hold-to-talk shortcut mode, and no toggle for microphone warm-idle mode or filler-word stripping.
+
+---
+
+## v0.4.0 (2026-12-14, commits `162d528`, `bea3ffe`, `0cb0899`)
 
 ### Added
 

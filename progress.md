@@ -15,7 +15,8 @@
 - [x] Engine wins from the study — trailing-silence padding (~400 ms of zeros appended before the commit pass, so the last word never clips), filler-word removal (`StripFillers()` at commit, Go port of Hex's `filler_words.rs`, all 6 filler test functions pass), and deduplicated `partial` emissions in `dedub-core`.
 - [x] Mac desktop shell, Metal halo, and text insertion — fixed AppKit `NSStatusItem` menu, floating click-through `NSPanel`, `⌘⌃A` hotkey (`!event.isARepeat` + `.transcribing` lockout), `justfile` `DEDUB_CORE` path (`justfile_directory()`), warm 16 kHz mono `AVCaptureSession` with 300ms preroll and `Input Device` selector (`AudioCapture.swift`), 120fps Metal counter-rotating hexagon cursor halo and pill jewel (`CursorHalo.swift`, `OverlayView.swift`), and clipboard-restoring simulated `Cmd+V` insertion (`TextInserter.swift`).
 - [x] Vocabulary boosting, language packs, and eval harness — `core/internal/engine/vocab.go` (spelling/spacing/hyphen normalization + phonetic/fuzzy recovery + optional `models/ctc/` acoustic pass), `core/internal/packs/` + `packs/{en,es,pt,hi,hinglish}.yaml` + `dicts/*.txt`, `core/internal/eval/` + `core/cmd/dedub-eval` (`just eval` runs `tests/en/` at 3.90% WER vs 8.00% threshold), and `Language Pack` + `Custom Vocabulary…` menus in `CoreBridge.swift` wired to `dedub-core` `pack` / `vocab` protocol commands.
-- [x] Versioning and changelog — `VERSION` (`v0.4.0`), `core/internal/version/version.go` injected via `-ldflags` in `justfile`, `-version` flags + `"version"` field in `ready` handshake (shown as `Dedub v0.4.0` header and status line in the menu bar context menu), plain-English `CHANGELOG.md` covering `v0.1.0` (`711b866`) through `v0.4.0`, and SemVer + `core/go.mod` `/vN` rules added identically to `Agents.md`, `Qwen.md`, and `Gemini.md`.
+- [x] Versioning and changelog — `VERSION` (`v0.4.0` -> `v0.5.0`), `core/internal/version/version.go` injected via `-ldflags` in `justfile`, `-version` flags + `"version"` field in `ready` handshake (shown as `Dedub v0.5.0` header and status line in the menu bar context menu), plain-English `CHANGELOG.md` covering `v0.1.0` (`711b866`) through `v0.5.0`, and SemVer + `core/go.mod` `/vN` rules added identically to `Agents.md`, `Qwen.md`, and `Gemini.md`.
+- [x] SwiftUI Configuration Window (`v0.5.0`) — built `mac/Sources/Dedub/SettingsView.swift` and `HistoryStore.swift` matching the dark split-sidebar layout (`General`, `Output`, `History`, `Language Packs`, `Labs`): `⌘ ⌃ A` Toggle / Hold-to-talk shortcut mode, Language & Speech model switcher, inline Vocabulary sheet, CoreAudio Microphone picker, warm/idle mic toggle (`AudioCapture.setWarm`), Launch at login (`SMAppService`), Auto-paste & clipboard restore toggles, `Remove filler words` wired to `dedub-core` `fillers` command, persisted JSONL dictation history with search & two-step Clear, `Run Eval` UI runner, and Labs quiet-mic boost (`vDSP` up to 8x).
 
 ## Reference research notes (.refs, one file at a time, 6 files read)
 
@@ -48,12 +49,16 @@
 
 ## Current step
 
-- Completed `v0.4.0` build: vocabulary boosting, language packs, `just eval` gate, `VERSION` stamping, SemVer + `go.mod` rules, and plain-English `CHANGELOG.md` (`just test`, `just smoke`, `just eval`, and `just app` all pass).
-- Good milestone to commit (`feat: core/desktop-app ...`) once reviewed.
+- Fixed intermittent switch/button unclickability and added fluid morphing transitions in `SettingsView.swift` and `CoreBridge.swift`:
+  - Replaced AppKit `NSSwitch` (`Toggle`) with pure-SwiftUI spring-animated `CapsuleSwitch` backed by direct `$core.*` `@Published` bindings and removed `.transaction { $0.animation = nil }` from `detailPane` so every click registers cleanly.
+  - Replaced the full-screen `Color.black.opacity(0.001)` popover blocker with `OutsideClickWatcher` (`NSEvent.addLocalMonitorForEvents`), closing open popovers while letting clicks pass straight through to other controls on the first click.
+  - Added two-phase `popoverShown` / `vocabShown` morph animations (`scale(0.86 -> 1.0)` at `.topTrailing`, `-6pt` slide, `opacity`, subtle blur `2.5 -> 0` with `.spring(duration: 0.24, bounce: 0.08)`).
+  - Added `NoScrollBars` (`NSScrollView.hasVerticalScroller = false`, `hasHorizontalScroller = false`) inside every `ScrollView` so macOS "Always show scroll bars" never paints a scrollbar track while wheel/trackpad scrolling keeps working.
+- `just test`, `just smoke`, and `just app` pass with zero warnings; relaunched via `just run`. Good milestone to commit (`desktop-app: ...`) once verified.
 
 ## Next step
 
-- Record/add audio fixtures for `es`, `pt`, `hi`, and `hinglish` packs so `just eval` gates all five launch languages.
+- Verify `just test`, `just app`, and launch updated `Dedub` with Settings window (`⌘,`).
 - Hard-clip detector + cloud turbo fallback (or local tiny-LLM Pro cleanup pass) per `ARCHITECTURE.md` sections 2 and 4.
 - Phone shells (`gomobile` static-lib linking) after desktop core + packs stabilize.
 - Reference names stay out of source code; they live only in rule/doc files (`Qwen.md`, `Gemini.md`, `Agents.md`, `progress.md`, and the positioning docs).
