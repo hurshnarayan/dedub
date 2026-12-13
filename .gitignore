@@ -1,4 +1,5 @@
 /dedub-core
 mac/.build/
+models/
 .refs/
 .DS_Store

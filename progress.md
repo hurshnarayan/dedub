@@ -11,14 +11,15 @@
 - [x] Scaffold `mac/` — SwiftUI menu-bar app (`DedubApp`) + floating overlay (`OverlayView`) + `CoreBridge` (@MainActor) that spawns the Go core, taps the mic via AVAudioEngine (1024-frame chunks), and speaks JSON-lines over stdio. Builds; app launches and stays alive.
 - [x] Build tooling — `justfile` (core/app/run/smoke/clean) per project rules; `mise.toml` pins Go; `.gitignore` for build outputs.
 - [x] Git — repo initialized on `main`; origin set to https://github.com/hurshnarayan/dedub.git. First commit awaiting user permission.
+- [x] Real engine wiring — `core/internal/engine/transcriber.go` replaces the stub: loads both sherpa-onnx recognizers (streaming Zipformer EN for live partials, Whisper small for the commit pass), `Feed()` resamples to 16kHz, decodes streaming with endpoint rules (1.2s/2.4s trailing silence, 15s utterance cap), `Stop()` runs the Whisper commit pass guarded by `minCommitSamples = 128` (64 samples segfaulted the encoder). `just smoke` passes end-to-end: ready → live partials → final text → tiny-audio guard returns empty → pong. Swift app builds and launches with the real engine (`just app` ✓, `just run` ✓).
 
 ## Current step
 
-- Nothing in flight. Scaffold complete and verified: Go build ✓, `just smoke` ✓, Swift build ✓, GUI launch ✓.
+- Nothing in flight. Full pipeline verified: Go build ✓, `just smoke` ✓, Swift build ✓, GUI launch ✓.
 
 ## Next step
 
-- Replace the stub transcriber in `core/` with the real engine: wire sherpa-onnx (streaming Zipformer for live partials, best-model commit pass) and the two-pass `StreamingRouter` from ARCHITECTURE.md §2.
+- Decide what to build next: polish the Mac shell (recording UX, overlay behavior), or start the language-pack / eval-harness work from ARCHITECTURE.md. Awaiting user direction.
 
 ## Blockers / pending decisions
 

@@ -12,6 +12,7 @@ final class CoreBridge: ObservableObject {
     private var readBuffer = Data()
     private let writeQueue = DispatchQueue(label: "dedub.core.write")
     private let audio = AVAudioEngine()
+    private var micSampleRate = 48000
 
     func toggle() {
         if listening {
@@ -23,7 +24,8 @@ final class CoreBridge: ObservableObject {
 
     func start() {
         ensureRunning()
-        send(["type": "start"])
+        liveText = ""
+        send(["type": "start", "sampleRate": micSampleRate])
         listening = true
         status = "listening"
     }
@@ -69,6 +71,9 @@ final class CoreBridge: ObservableObject {
     private func installAudioTap() {
         let input = audio.inputNode
         let format = input.outputFormat(forBus: 0)
+        if format.sampleRate > 0 {
+            micSampleRate = Int(format.sampleRate)
+        }
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
             guard let ch = buffer.floatChannelData?[0] else { return }
             let frames = Array(UnsafeBufferPointer(start: ch, count: Int(buffer.frameLength)))
@@ -95,6 +100,8 @@ final class CoreBridge: ObservableObject {
             switch m.type {
             case "ready":
                 status = "connected"
+            case "partial":
+                liveText = m.text ?? ""
             case "final":
                 liveText = m.text ?? ""
             case "error":

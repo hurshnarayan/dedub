@@ -1,0 +1,8 @@
+github.com/k2-fsa/sherpa-onnx-go-linux/v2 v2.0.4 h1:3Y99Faw727TAtHZ0dgTphZb2h6PQNRFfDadZm1FhlUQ=
+github.com/k2-fsa/sherpa-onnx-go-linux/v2 v2.0.4/go.mod h1:zfoI5ANNAiKCZFyWC9NfZATijClmbT1UqZ+ycvcMKCY=
+github.com/k2-fsa/sherpa-onnx-go-macos/v2 v2.0.4 h1:2lPadLF4xH+vdgN3gYperd7DdDx6zbq+0JpxRI9ktDM=
+github.com/k2-fsa/sherpa-onnx-go-macos/v2 v2.0.4/go.mod h1:RnFSuUrQNs+AlqEV7WiO0UIBZ1L4Ka2X5QxW8A0wCbY=
+github.com/k2-fsa/sherpa-onnx-go-windows/v2 v2.0.4 h1:adG6n5TKRBVWX1lcUFwq74ytrxzouieW1QfwmgDrv6g=
+github.com/k2-fsa/sherpa-onnx-go-windows/v2 v2.0.4/go.mod h1:4T8q8/N4uaTxf7acMYaJrafG69HJRdlDRDstAODHz2Q=
+github.com/k2-fsa/sherpa-onnx-go/v2 v2.0.4 h1:E2mKpeF6JtkOgMAThzwHnglap1zXOzePbeppY/Ma51I=
+github.com/k2-fsa/sherpa-onnx-go/v2 v2.0.4/go.mod h1:z20ScY/1Vuj/zAWC9wsTVKxsKf13kakUVBU8ynYPzLo=
