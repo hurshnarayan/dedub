@@ -58,3 +58,12 @@ and `Gemini.md`.
   `https://raw.githubusercontent.com/FortAwesome/Font-Awesome/6.x/svgs/solid/<name>.svg`.
 - Write plain prose: no em dashes or en dashes as separators. Use commas,
   colons, and periods instead.
+
+## 7. Versioning and changelog
+
+- Follow Semantic Versioning (`vMAJOR.MINOR.PATCH`) and Go module rules (`core/go.mod`):
+  - `MAJOR`: breaking changes to the Go core API, stdio JSON-lines protocol, or pack schema. For `v2.0.0` and above, append `/vN` to the module path in `core/go.mod`.
+  - `MINOR`: new user-facing features or milestones that stay backwards-compatible (including `v0.X.0` feature builds before `v1.0.0`).
+  - `PATCH`: backwards-compatible bug fixes, performance or UI polish, and test or doc updates.
+- Keep the single source of truth in **`VERSION`** at the project root (`just` injects it into builds via `-ldflags`).
+- Maintain **`CHANGELOG.md`** at the project root for every version and build, written in plain English so normal users understand what was added, what was fixed, and how it behaved before. Always update `VERSION` and `CHANGELOG.md` together.
