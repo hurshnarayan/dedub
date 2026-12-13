@@ -17,6 +17,12 @@
 - [x] Vocabulary boosting, language packs, and eval harness — `core/internal/engine/vocab.go` (spelling/spacing/hyphen normalization + phonetic/fuzzy recovery + optional `models/ctc/` acoustic pass), `core/internal/packs/` + `packs/{en,es,pt,hi,hinglish}.yaml` + `dicts/*.txt`, `core/internal/eval/` + `core/cmd/dedub-eval` (`just eval` runs `tests/en/` at 3.90% WER vs 8.00% threshold), and `Language Pack` + `Custom Vocabulary…` menus in `CoreBridge.swift` wired to `dedub-core` `pack` / `vocab` protocol commands.
 - [x] Versioning and changelog — `VERSION` (`v0.4.0` -> `v0.5.0`), `core/internal/version/version.go` injected via `-ldflags` in `justfile`, `-version` flags + `"version"` field in `ready` handshake (shown as `Dedub v0.5.0` header and status line in the menu bar context menu), plain-English `CHANGELOG.md` covering `v0.1.0` (`711b866`) through `v0.5.0`, and SemVer + `core/go.mod` `/vN` rules added identically to `Agents.md`, `Qwen.md`, and `Gemini.md`.
 - [x] SwiftUI Configuration Window (`v0.5.0`) — built `mac/Sources/Dedub/SettingsView.swift` and `HistoryStore.swift` matching the dark split-sidebar layout (`General`, `Output`, `History`, `Language Packs`, `Labs`): `⌘ ⌃ A` Toggle / Hold-to-talk shortcut mode, Language & Speech model switcher, inline Vocabulary sheet, CoreAudio Microphone picker, warm/idle mic toggle (`AudioCapture.setWarm`), Launch at login (`SMAppService`), Auto-paste & clipboard restore toggles, `Remove filler words` wired to `dedub-core` `fillers` command, persisted JSONL dictation history with search & two-step Clear, `Run Eval` UI runner, and Labs quiet-mic boost (`vDSP` up to 8x).
+- [x] Engine & Screen-Context upgrades (`v0.6.0`, `core/internal/engine/` + `mac/`):
+  - `hallucinations.go`: suffix-only `StripSubtitleCredits()` and VAD-gated `DropSilencePhrase()` (`"Thank you."`, `"Okay."`, `"You"`, etc.).
+  - `techwords.go`: `ApplyTechWords()` joining spelled-out acronyms (`"a p i"` -> `"API"`), spoken pairs (`"mac os"` -> `"macOS"`), and dev brand casing cleanly.
+  - `vad.go` + `silero_vad.onnx` in `justfile`: Silero VAD (`0.4` threshold, `160ms` min speech) with adaptive 20 ms DC-removed noise-floor fallback (`SpeechFrames`), `DigitalSilence()` short-circuit, and `TrimWhisperEdges()` (`350ms` margins).
+  - `chunks.go` + `transcriber.go`: background `PauseSegmenter` (`>=5s` min piece, `650ms`/`480ms` pauses, up to 2 in-flight chunks) plus `SeamWindows()` `?`-seam re-decoding across boundaries and temporary `session_vocab` merging.
+  - `ScreenVocabulary.swift` + `CoreBridge.swift` + `SettingsView.swift`: `Labs > Words on screen` AX reader (`25ms` budget, top 24 document/identifier terms) wired into `session_vocab` at dictation start. Bumped `VERSION` and `CHANGELOG.md` to `v0.6.0`.
 
 ## Reference research notes (.refs, one file at a time, 6 files read)
 
@@ -49,11 +55,7 @@
 
 ## Current step
 
-- Applied Dedub menu bar template logo (`menubarTemplate.png` / `@2x` / `@3x` at `22x18 pt`), web exports (`assets/web/`), and master/app icon exports (`assets/app/`):
-  - Updated `SettingsView.swift` sidebar footer from `<version> · Local build` to `Dedub <version>` (`Dedub v0.5.0`).
-  - Switched `DedubApp.swift` to `.regular` activation policy with `applicationShouldHandleReopen` so macOS renders the default Dock icon and clicking the Dock icon opens Settings cleanly without attaching a custom Dock image.
-  - Polished the `NSStatusItem` menu in `CoreBridge.swift`: added aligned SF Symbol / brand icons (`menuIcon(...)`) on every menu row (`Dedub v0.5.0`, `Start dictation`, `Show overlay`, `Input Device`, `Language Pack`, `Custom Vocabulary…`, `Settings…`, status, `Shortcut · ⌘ ⌃ A`, `Quit Dedub`), separated actions from settings, and removed duplicate version text from the status line (`Ready · English · <Mic>`).
-- Built and verified (`just app`, `just test`, relaunched via `just run`). Good milestone to commit (`desktop-app: apply custom Dedub menu bar icon, aligned menu icons, Dedub version label, and default Dock icon`) once verified.
+- All `v0.6.0` upgrades implemented and verified (`just test`, `just smoke`, `just eval`, `just app`, `just run`). Good milestone to commit (`feat: v0.6.0 add VAD edge trimming, hallucination filters, pause-chunking, tech terms, and Words on screen`) once verified.
 
 ## Next step
 

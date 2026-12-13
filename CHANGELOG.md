@@ -14,6 +14,23 @@ The active version number lives in [VERSION](VERSION) and is stamped into every 
 
 ---
 
+## v0.6.0 (2026-12-14)
+
+### Added
+
+- **Smart Silence Trimming (`silero_vad.onnx` + adaptive noise floor)**: When you stop speaking, dedub now finds where your voice actually begins and ends (leaving 350 ms of breathing room on each side) and cuts away dead room silence before Whisper runs. If you tap the hotkey by accident with no speech, dedub finishes immediately with nothing pasted instead of guessing random words.
+- **No More Fake "Thank You" or Video Credits (`StripSubtitleCredits`, `DropSilencePhrase`)**: Whisper is trained on subtitled videos and sometimes adds `"Subtitles by the Amara.org community"`, `"Thanks for watching"`, `"Thank you."`, `"Okay."`, or `"You"` when it hears a breath or room noise. dedub now removes known subtitle credits if they show up at the very end, and drops stock polite phrases whenever speech detection hears no actual voice. Real sentences earlier in your dictation stay untouched.
+- **Much Faster Long Dictations (`PauseSegmenter` + seam repair)**: When you talk for more than 5 seconds and pause naturally (for 650 ms, or 480 ms after 18 seconds), dedub starts transcribing the finished sentence in the background while you are still talking. When you hit stop, only the last few words remain. If pausing mid-thought tricked Whisper into adding a fake `?` between two sentences, dedub re-runs just that boundary together so the punctuation heals cleanly.
+- **Automatic Tech Terms Formatting (`ApplyTechWords`)**: Spelled-out letters and common software terms turn into standard spellings automatically in English and Hinglish dictations (for example, `"a p i"` becomes `"API"`, `"p r s"` becomes `"PRs"`, `"ci cd"` becomes `"CI/CD"`, `"mac os"` becomes `"macOS"`, and `"github"` becomes `"GitHub"`). Ambiguous words like `"ram"`, `"cd"`, `"id"`, and `"os"`, plus anything inside backticks or URLs, stay untouched unless you spell them out letter by letter.
+- **Words on Screen (`Labs > Words on screen`, enabled by default)**: Right when you start dictating, dedub takes a fast glance (under 25 ms) at the open window in front of you using macOS Accessibility, picks up to 24 filenames, titles, capitalized names, or code identifiers you are currently looking at, and sends them temporarily for that one recording via `session_vocab`. That helps spell coworker names and open project files right on the first try without cluttering your saved Custom Vocabulary list or storing anything from your screen on disk.
+- **Custom Logo & Cleaner Menu Bar (`menubarTemplate`)**: Replaced the plain microphone icon in your macOS menu bar with the custom Dedub waveform logo, added matching icons next to every menu bar option, removed duplicate version numbers from the status row (`Ready · <Language> · <Mic>`), updated the Settings sidebar footer to `Dedub v0.6.0`, and enabled the standard macOS Dock icon while running.
+
+### How it was before
+
+- In `v0.5.0`, dedub waited until you stopped talking to decode the whole recording in one slow lump, passed silent room noise straight into Whisper (causing occasional `"Thank you."` or subtitle-credit hallucinations), did not convert spelled-out acronyms like `"a p i"`, and had no awareness of filenames or names already visible on your screen.
+
+---
+
 ## v0.5.0 (2026-12-14)
 
 ### Added

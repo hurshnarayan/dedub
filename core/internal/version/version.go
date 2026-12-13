@@ -4,4 +4,4 @@ package version
 
 // Version is the active build version. Override at link time with:
 // -ldflags "-X dedub/core/internal/version.Version=vX.Y.Z"
-var Version = "v0.5.0"
+var Version = "v0.6.0"
