@@ -1,0 +1,4 @@
+# Runtime/tool versions — managed by mise (project rule).
+# Swift comes from the Xcode toolchain on macOS; mise pins what it manages.
+[tools]
+go = "1.27"

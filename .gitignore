@@ -1,0 +1,4 @@
+/dedub-core
+mac/.build/
+.refs/
+.DS_Store
