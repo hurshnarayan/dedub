@@ -33,15 +33,16 @@ const trailingSilenceSamples = SampleRate * 400 / 1000
 // Transcriber owns both recognizer passes (and an optional CTC vocabulary
 // spotter) for the lifetime of the process.
 type Transcriber struct {
-	modelsDir string
-	language  string
-	online    *sherpa.OnlineRecognizer
-	offline   *sherpa.OfflineRecognizer
-	ctc       *sherpa.OfflineRecognizer
-	stream    *sherpa.OnlineStream
-	committed string    // text finalized by endpoint rules within the utterance
-	buf       []float32 // full utterance audio at SampleRate, for the commit pass
-	vocab     *Vocabulary
+	modelsDir    string
+	language     string
+	online       *sherpa.OnlineRecognizer
+	offline      *sherpa.OfflineRecognizer
+	ctc          *sherpa.OfflineRecognizer
+	stream       *sherpa.OnlineStream
+	committed    string    // text finalized by endpoint rules within the utterance
+	buf          []float32 // full utterance audio at SampleRate, for the commit pass
+	vocab        *Vocabulary
+	stripFillers bool
 }
 
 // New loads both recognizers from modelsDir using English defaults.
@@ -65,11 +66,12 @@ func NewWithLanguage(modelsDir, language string) (*Transcriber, error) {
 	}
 	ctc := tryNewCTC(filepath.Join(modelsDir, "ctc"))
 	return &Transcriber{
-		modelsDir: modelsDir,
-		language:  whisperLang(language),
-		online:    online,
-		offline:   offline,
-		ctc:       ctc,
+		modelsDir:    modelsDir,
+		language:     whisperLang(language),
+		online:       online,
+		offline:      offline,
+		ctc:          ctc,
+		stripFillers: true,
 	}, nil
 }
 
@@ -232,6 +234,11 @@ func (t *Transcriber) Feed(samples []float32, srcRate int) string {
 	return strings.TrimSpace(t.committed + " " + t.online.GetResult(t.stream).Text)
 }
 
+// SetStripFillers enables or disables verbal filler removal on commit.
+func (t *Transcriber) SetStripFillers(enabled bool) {
+	t.stripFillers = enabled
+}
+
 // SetVocabulary updates the active boosting dictionary (pass nil/empty to clear).
 func (t *Transcriber) SetVocabulary(words []string) {
 	if len(words) == 0 {
@@ -277,7 +284,11 @@ func (t *Transcriber) Stop() string {
 	defer sherpa.DeleteOfflineStream(s)
 	s.AcceptWaveform(SampleRate, padded)
 	t.offline.Decode(s)
-	text := strings.TrimSpace(StripFillers(s.GetResult().Text))
+	text := s.GetResult().Text
+	if t.stripFillers {
+		text = StripFillers(text)
+	}
+	text = strings.TrimSpace(text)
 
 	var ctcHint string
 	if t.ctc != nil && t.vocab != nil && len(t.vocab.Words()) > 0 {

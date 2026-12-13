@@ -27,6 +27,7 @@ type msg struct {
 	Words      []string  `json:"words,omitempty"`
 	Language   string    `json:"language,omitempty"`
 	Version    string    `json:"version,omitempty"`
+	Enabled    *bool     `json:"enabled,omitempty"`
 }
 
 func main() {
@@ -54,6 +55,7 @@ func main() {
 	srcRate := engine.SampleRate
 	lastPartial := ""
 	activeLang := *defaultLang
+	stripFillers := true
 	var packWords []string
 	var customWords []string
 
@@ -115,10 +117,18 @@ func main() {
 					continue
 				}
 				defer tr.Close()
+				tr.SetStripFillers(stripFillers)
 				merged := append(append([]string(nil), packWords...), customWords...)
 				tr.SetVocabulary(merged)
 			}
 			emit(msg{Type: "ready", Language: activeLang, Version: version.Version})
+		case "fillers":
+			if m.Enabled != nil {
+				stripFillers = *m.Enabled
+				if tr != nil {
+					tr.SetStripFillers(stripFillers)
+				}
+			}
 		case "pack":
 			lang := m.Language
 			if lang == "" {
