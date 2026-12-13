@@ -120,6 +120,9 @@ final class CoreBridge: NSObject, ObservableObject {
             capture.setQuietBoost(quietMicBoostEnabled)
         }
     }
+    @Published var screenVocabularyEnabled: Bool {
+        didSet { UserDefaults.standard.set(screenVocabularyEnabled, forKey: Self.screenVocabKey) }
+    }
     @Published private(set) var availablePacks: [LanguagePackInfo] = PackCatalog.loadAll()
     @Published var evalRunning = false
     @Published var evalOutput = ""
@@ -138,6 +141,7 @@ final class CoreBridge: NSObject, ObservableObject {
     private static let cursorHaloKey = "dedub.cursorHalo"
     private static let overlayPillKey = "dedub.overlayPill"
     private static let quietMicBoostKey = "dedub.quietMicBoost"
+    private static let screenVocabKey = "dedub.screenVocabulary"
     private static let supportedLanguages: [LanguagePackOption] = [
         LanguagePackOption(code: "en", label: "English"),
         LanguagePackOption(code: "es", label: "Español"),
@@ -187,6 +191,7 @@ final class CoreBridge: NSObject, ObservableObject {
         self.cursorHaloEnabled = ud.object(forKey: Self.cursorHaloKey) as? Bool ?? true
         self.overlayPillEnabled = ud.object(forKey: Self.overlayPillKey) as? Bool ?? true
         self.quietMicBoostEnabled = ud.object(forKey: Self.quietMicBoostKey) as? Bool ?? false
+        self.screenVocabularyEnabled = ud.object(forKey: Self.screenVocabKey) as? Bool ?? true
         super.init()
         capture.setWarm(!releaseMicWhenIdle)
         capture.setQuietBoost(quietMicBoostEnabled)
@@ -251,6 +256,19 @@ final class CoreBridge: NSObject, ObservableObject {
         }
         send(CoreCommand(type: "start", sampleRate: AudioCapture.sampleRate, pcm: nil))
         capture.start()
+
+        if screenVocabularyEnabled {
+            let token = stateToken
+            let known = customVocabulary
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let terms = ScreenVocabulary.captureFocusedWindow(known: known)
+                guard !terms.isEmpty else { return }
+                DispatchQueue.main.async {
+                    guard let self, self.state == .recording, self.stateToken == token else { return }
+                    self.send(CoreCommand(type: "session_vocab", words: terms))
+                }
+            }
+        }
     }
 
     func stop() {
@@ -589,7 +607,7 @@ final class CoreBridge: NSObject, ObservableObject {
                 if !v.isEmpty { return v }
             }
         }
-        return "v0.5.0"
+        return "v0.6.0"
     }
 
     private var menuBarIdleImage: NSImage? {

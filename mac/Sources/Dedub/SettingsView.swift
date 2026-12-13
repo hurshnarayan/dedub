@@ -1334,7 +1334,7 @@ private struct LabsPane: View {
     let tab: LabsTab
 
     private var anyLabOn: Bool {
-        core.cursorHaloEnabled || core.quietMicBoostEnabled
+        core.cursorHaloEnabled || core.quietMicBoostEnabled || core.screenVocabularyEnabled
     }
 
     var body: some View {
@@ -1378,6 +1378,20 @@ private struct LabsPane: View {
                                 tag: "Lab"
                             ) {
                                 CapsuleSwitch(isOn: $core.quietMicBoostEnabled)
+                            }
+                        }
+                        if (tab == .discover) ||
+                            ((core.cursorHaloEnabled || core.quietMicBoostEnabled) && core.screenVocabularyEnabled) {
+                            CardDivider()
+                        }
+                        if tab == .discover || core.screenVocabularyEnabled {
+                            SettingsRow(
+                                icon: "text.viewfinder",
+                                title: "Words on screen",
+                                description: "Temporarily boosts names, files, and technical terms visible in your focused window",
+                                tag: "Lab"
+                            ) {
+                                CapsuleSwitch(isOn: $core.screenVocabularyEnabled)
                             }
                         }
                     }
