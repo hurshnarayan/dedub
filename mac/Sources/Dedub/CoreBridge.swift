@@ -359,7 +359,7 @@ final class CoreBridge: NSObject, ObservableObject {
                 coreReady = true
                 if let v = m.version, !v.isEmpty { coreVersion = v }
                 let active = m.language ?? selectedLanguage
-                status = coreVersion.isEmpty ? "connected (\(active))" : "\(coreVersion) · \(active)"
+                status = "Ready"
                 if !wasReady {
                     if selectedLanguage != active {
                         send(CoreCommand(type: "pack", language: selectedLanguage))
@@ -592,14 +592,38 @@ final class CoreBridge: NSObject, ObservableObject {
         return "v0.5.0"
     }
 
+    private var menuBarIdleImage: NSImage? {
+        guard let image = Bundle.module.image(forResource: "menubarTemplate") else {
+            return nil
+        }
+        image.isTemplate = true
+        image.size = NSSize(width: 22, height: 18)
+        return image
+    }
+
+    private func menuIcon(_ symbolName: String) -> NSImage? {
+        let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
+        let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
+            .withSymbolConfiguration(config)
+        img?.isTemplate = true
+        return img
+    }
+
     private func installStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item.button?.image = NSImage(systemSymbolName: "mic", accessibilityDescription: "Dedub")
+        item.button?.image = menuBarIdleImage
+            ?? NSImage(systemSymbolName: "mic", accessibilityDescription: "Dedub")
         let menu = NSMenu()
         menu.delegate = self
 
         let headerItem = NSMenuItem(title: "Dedub \(displayVersion)", action: nil, keyEquivalent: "")
         headerItem.isEnabled = false
+        if let logo = menuBarIdleImage?.copy() as? NSImage {
+            logo.size = NSSize(width: 18, height: 15)
+            headerItem.image = logo
+        } else {
+            headerItem.image = menuIcon("waveform")
+        }
         versionMenuItem = headerItem
         menu.addItem(headerItem)
         menu.addItem(.separator())
@@ -610,6 +634,7 @@ final class CoreBridge: NSObject, ObservableObject {
             keyEquivalent: ""
         )
         toggleItem.target = self
+        toggleItem.image = menuIcon("mic")
         toggleMenuItem = toggleItem
         menu.addItem(toggleItem)
 
@@ -619,15 +644,20 @@ final class CoreBridge: NSObject, ObservableObject {
             keyEquivalent: ""
         )
         overlayItem.target = self
+        overlayItem.image = menuIcon("capsule")
         menu.addItem(overlayItem)
 
+        menu.addItem(.separator())
+
         let inputParent = NSMenuItem(title: "Input Device", action: nil, keyEquivalent: "")
+        inputParent.image = menuIcon("waveform.path")
         let sub = NSMenu()
         inputParent.submenu = sub
         inputMenu = sub
         menu.addItem(inputParent)
 
         let langParent = NSMenuItem(title: "Language Pack", action: nil, keyEquivalent: "")
+        langParent.image = menuIcon("globe")
         let langSub = NSMenu()
         langParent.submenu = langSub
         languageMenu = langSub
@@ -639,6 +669,7 @@ final class CoreBridge: NSObject, ObservableObject {
             keyEquivalent: ""
         )
         vocabItem.target = self
+        vocabItem.image = menuIcon("character.book.closed")
         menu.addItem(vocabItem)
 
         let settingsItem = NSMenuItem(
@@ -647,17 +678,20 @@ final class CoreBridge: NSObject, ObservableObject {
             keyEquivalent: ","
         )
         settingsItem.target = self
+        settingsItem.image = menuIcon("gearshape")
         menu.addItem(settingsItem)
 
         menu.addItem(.separator())
 
         let infoItem = NSMenuItem(title: status, action: nil, keyEquivalent: "")
         infoItem.isEnabled = false
+        infoItem.image = menuIcon("checkmark.circle")
         statusMenuItem = infoItem
         menu.addItem(infoItem)
 
-        let hintItem = NSMenuItem(title: "Hotkey: ⌘ ⌃ A", action: nil, keyEquivalent: "")
+        let hintItem = NSMenuItem(title: "Shortcut · ⌘ ⌃ A", action: nil, keyEquivalent: "")
         hintItem.isEnabled = false
+        hintItem.image = menuIcon("keyboard")
         menu.addItem(hintItem)
 
         menu.addItem(.separator())
@@ -668,6 +702,7 @@ final class CoreBridge: NSObject, ObservableObject {
             keyEquivalent: "q"
         )
         quitItem.target = self
+        quitItem.image = menuIcon("power")
         menu.addItem(quitItem)
 
         item.menu = menu
@@ -680,6 +715,10 @@ final class CoreBridge: NSObject, ObservableObject {
     }
 
     private func updateStatusIcon(for state: OverlayState) {
+        if state == .hidden, let idle = menuBarIdleImage {
+            statusItem?.button?.image = idle
+            return
+        }
         let name: String
         switch state {
         case .recording: name = "mic.fill"
@@ -951,11 +990,7 @@ final class CoreBridge: NSObject, ObservableObject {
 }
 
 extension CoreBridge: NSWindowDelegate {
-    func windowWillClose(_ notification: Notification) {
-        if let win = notification.object as? NSWindow, win == settingsWindow {
-            NSApp.setActivationPolicy(.accessory)
-        }
-    }
+    func windowWillClose(_ notification: Notification) {}
 }
 
 extension CoreBridge: NSMenuDelegate {
@@ -965,16 +1000,24 @@ extension CoreBridge: NSMenuDelegate {
             switch state {
             case .recording:
                 toggleItem.title = "Stop dictation"
+                toggleItem.image = menuIcon("stop.circle.fill")
                 toggleItem.isEnabled = true
             case .transcribing:
                 toggleItem.title = "Transcribing…"
+                toggleItem.image = menuIcon("ellipsis.circle")
                 toggleItem.isEnabled = false
             default:
                 toggleItem.title = "Start dictation"
+                toggleItem.image = menuIcon("mic")
                 toggleItem.isEnabled = true
             }
         }
-        statusMenuItem?.title = "\(status) · \(capture.deviceName)"
+        let langLabel = Self.supportedLanguages.first(where: { $0.code == selectedLanguage })?.label
+            ?? selectedLanguage
+        statusMenuItem?.title = coreReady
+            ? "\(status) · \(langLabel) · \(capture.deviceName)"
+            : "\(status) · \(capture.deviceName)"
+        statusMenuItem?.image = menuIcon(coreReady ? "checkmark.circle" : "ellipsis.circle")
         rebuildInputMenu()
         rebuildLanguageMenu()
     }

@@ -320,7 +320,7 @@ struct SettingsView: View {
             }
             Spacer()
             VStack(alignment: .leading, spacing: 2) {
-                Text("\(core.displayVersion) · Local build")
+                Text("Dedub \(core.displayVersion)")
                     .font(.system(size: 11.5))
                     .foregroundStyle(Palette.textMuted)
                 if !core.isCoreConnected {

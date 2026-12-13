@@ -49,12 +49,11 @@
 
 ## Current step
 
-- Fixed intermittent switch/button unclickability and added fluid morphing transitions in `SettingsView.swift` and `CoreBridge.swift`:
-  - Replaced AppKit `NSSwitch` (`Toggle`) with pure-SwiftUI spring-animated `CapsuleSwitch` backed by direct `$core.*` `@Published` bindings and removed `.transaction { $0.animation = nil }` from `detailPane` so every click registers cleanly.
-  - Replaced the full-screen `Color.black.opacity(0.001)` popover blocker with `OutsideClickWatcher` (`NSEvent.addLocalMonitorForEvents`), closing open popovers while letting clicks pass straight through to other controls on the first click.
-  - Added two-phase `popoverShown` / `vocabShown` morph animations (`scale(0.86 -> 1.0)` at `.topTrailing`, `-6pt` slide, `opacity`, subtle blur `2.5 -> 0` with `.spring(duration: 0.24, bounce: 0.08)`).
-  - Added `NoScrollBars` (`NSScrollView.hasVerticalScroller = false`, `hasHorizontalScroller = false`) inside every `ScrollView` so macOS "Always show scroll bars" never paints a scrollbar track while wheel/trackpad scrolling keeps working.
-- `just test`, `just smoke`, and `just app` pass with zero warnings; relaunched via `just run`. Good milestone to commit (`desktop-app: ...`) once verified.
+- Applied Dedub menu bar template logo (`menubarTemplate.png` / `@2x` / `@3x` at `22x18 pt`), web exports (`assets/web/`), and master/app icon exports (`assets/app/`):
+  - Updated `SettingsView.swift` sidebar footer from `<version> · Local build` to `Dedub <version>` (`Dedub v0.5.0`).
+  - Switched `DedubApp.swift` to `.regular` activation policy with `applicationShouldHandleReopen` so macOS renders the default Dock icon and clicking the Dock icon opens Settings cleanly without attaching a custom Dock image.
+  - Polished the `NSStatusItem` menu in `CoreBridge.swift`: added aligned SF Symbol / brand icons (`menuIcon(...)`) on every menu row (`Dedub v0.5.0`, `Start dictation`, `Show overlay`, `Input Device`, `Language Pack`, `Custom Vocabulary…`, `Settings…`, status, `Shortcut · ⌘ ⌃ A`, `Quit Dedub`), separated actions from settings, and removed duplicate version text from the status line (`Ready · English · <Mic>`).
+- Built and verified (`just app`, `just test`, relaunched via `just run`). Good milestone to commit (`desktop-app: apply custom Dedub menu bar icon, aligned menu icons, Dedub version label, and default Dock icon`) once verified.
 
 ## Next step
 

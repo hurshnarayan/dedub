@@ -18,8 +18,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var core: CoreBridge?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // Menu bar only: no Dock icon, no main window.
-        NSApp.setActivationPolicy(.accessory)
+        // Show standard default Dock icon alongside the menu bar item.
+        NSApp.setActivationPolicy(.regular)
         core = CoreBridge()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            Task { @MainActor in
+                core?.openSettings()
+            }
+        }
+        return true
     }
 }
