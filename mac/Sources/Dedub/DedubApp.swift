@@ -23,6 +23,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         core = CoreBridge()
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        Task { @MainActor in
+            core?.shutdown()
+        }
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !flag {
             Task { @MainActor in

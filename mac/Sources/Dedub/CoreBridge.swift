@@ -129,6 +129,7 @@ final class CoreBridge: NSObject, ObservableObject {
     @Published var evalSummary = ""
 
     let history = HistoryStore()
+    let permissions = PermissionsManager()
 
     private static let devicePrefKey = "dedub.inputDeviceUID"
     private static let languagePrefKey = "dedub.language"
@@ -170,6 +171,7 @@ final class CoreBridge: NSObject, ObservableObject {
     private var toggleMenuItem: NSMenuItem?
     private var statusMenuItem: NSMenuItem?
     private var versionMenuItem: NSMenuItem?
+    private var permissionsMenuItem: NSMenuItem?
     private var inputMenu: NSMenu?
     private var languageMenu: NSMenu?
     private var cancellables = Set<AnyCancellable>()
@@ -193,6 +195,15 @@ final class CoreBridge: NSObject, ObservableObject {
         self.quietMicBoostEnabled = ud.object(forKey: Self.quietMicBoostKey) as? Bool ?? false
         self.screenVocabularyEnabled = ud.object(forKey: Self.screenVocabKey) as? Bool ?? true
         super.init()
+        permissions.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+        permissions.onReturnAfterGrant = { [weak self] in
+            self?.openSettings()
+        }
+        permissions.onRestartRequested = { [weak self] in
+            self?.restartApp()
+        }
         capture.setWarm(!releaseMicWhenIdle)
         capture.setQuietBoost(quietMicBoostEnabled)
         // A closed-pipe write must not kill the app.
@@ -226,7 +237,9 @@ final class CoreBridge: NSObject, ObservableObject {
     func start() {
         let auth = AudioCapture.authorizationStatus()
         if auth == .denied || auth == .restricted {
-            failWith("Microphone permission denied")
+            permissions.refresh()
+            failWith("Microphone access off; allow in Settings")
+            openSettings()
             return
         }
         if !captureReady {
@@ -402,6 +415,9 @@ final class CoreBridge: NSObject, ObservableObject {
                         var pasted = false
                         if autoPasteEnabled {
                             pasted = TextInserter.insert(text, restoreClipboard: restoreClipboardEnabled)
+                            if !pasted {
+                                permissions.refresh()
+                            }
                             liveText = pasted ? text : "\(text) (copied, allow Accessibility to paste)"
                         } else {
                             let pb = NSPasteboard.general
@@ -568,6 +584,7 @@ final class CoreBridge: NSObject, ObservableObject {
 
     @objc @MainActor func openSettings() {
         NSApp.setActivationPolicy(.regular)
+        permissions.setWatching(true)
         if let win = settingsWindow {
             win.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
@@ -607,7 +624,7 @@ final class CoreBridge: NSObject, ObservableObject {
                 if !v.isEmpty { return v }
             }
         }
-        return "v0.6.0"
+        return "v0.6.1"
     }
 
     private var menuBarIdleImage: NSImage? {
@@ -644,6 +661,18 @@ final class CoreBridge: NSObject, ObservableObject {
         }
         versionMenuItem = headerItem
         menu.addItem(headerItem)
+
+        let permItem = NSMenuItem(
+            title: "Permissions needed…",
+            action: #selector(openSettings),
+            keyEquivalent: ""
+        )
+        permItem.target = self
+        permItem.image = menuIcon("exclamationmark.triangle")
+        permItem.isHidden = !permissions.anyWarning
+        permissionsMenuItem = permItem
+        menu.addItem(permItem)
+
         menu.addItem(.separator())
 
         let toggleItem = NSMenuItem(
@@ -781,6 +810,38 @@ final class CoreBridge: NSObject, ObservableObject {
                 inputMenu.addItem(item)
             }
         }
+    }
+
+    func shutdown() {
+        permissions.setWatching(false)
+        capture.setWarm(false)
+        process?.terminate()
+        process = nil
+    }
+
+    @MainActor func restartApp() {
+        let appURL = Bundle.main.bundleURL.pathExtension == "app"
+            ? Bundle.main.bundleURL
+            : Bundle.main.executableURL
+        let env = ProcessInfo.processInfo.environment
+        shutdown()
+
+        if let url = appURL {
+            if url.pathExtension == "app" {
+                let cfg = NSWorkspace.OpenConfiguration()
+                cfg.createsNewApplicationInstance = true
+                cfg.environment = env
+                NSWorkspace.shared.openApplication(at: url, configuration: cfg) { _, _ in
+                    DispatchQueue.main.async { NSApp.terminate(nil) }
+                }
+                return
+            }
+            let proc = Process()
+            proc.executableURL = url
+            proc.environment = env
+            try? proc.run()
+        }
+        NSApp.terminate(nil)
     }
 
     @objc @MainActor private func menuToggle() { toggle() }
@@ -1008,12 +1069,23 @@ final class CoreBridge: NSObject, ObservableObject {
 }
 
 extension CoreBridge: NSWindowDelegate {
-    func windowWillClose(_ notification: Notification) {}
+    func windowWillClose(_ notification: Notification) {
+        if let win = notification.object as? NSWindow, win == settingsWindow {
+            permissions.setWatching(false)
+        }
+    }
 }
 
 extension CoreBridge: NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         versionMenuItem?.title = "Dedub \(displayVersion)"
+        permissions.refresh()
+        permissionsMenuItem?.isHidden = !permissions.anyWarning
+        if permissions.accessibility == .needsRestart {
+            permissionsMenuItem?.title = "Restart Dedub to finish Accessibility…"
+        } else {
+            permissionsMenuItem?.title = "Permissions needed…"
+        }
         if let toggleItem = toggleMenuItem {
             switch state {
             case .recording:

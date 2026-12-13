@@ -485,6 +485,35 @@ private struct GeneralPane: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
+            if core.permissions.anyWarning {
+                SectionBlock(title: "Permissions needed") {
+                    SettingsCard {
+                        let showMic = !core.permissions.microphone.isReady
+                        let showAx = !core.permissions.accessibility.isReady
+                        if showMic {
+                            PermissionSettingRow(
+                                kind: .microphone,
+                                state: core.permissions.microphone
+                            ) {
+                                core.permissions.request(.microphone)
+                            }
+                        }
+                        if showMic && showAx {
+                            CardDivider()
+                        }
+                        if showAx {
+                            PermissionSettingRow(
+                                kind: .accessibility,
+                                state: core.permissions.accessibility
+                            ) {
+                                core.permissions.request(.accessibility)
+                            }
+                        }
+                    }
+                }
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+
             SettingsCard {
                 SettingsRow(icon: "keyboard", title: "Shortcut") {
                     HStack(spacing: 4) {
@@ -848,6 +877,22 @@ private struct OutputPane: View {
     let onOpenVocabulary: () -> Void
     @State private var trialInput = "um tell de dub about stormy seas, uh"
 
+    private var autoPasteDescription: String {
+        if !core.autoPasteEnabled {
+            return "Copies finished text to the clipboard so you can paste manually"
+        }
+        switch core.permissions.accessibility {
+        case .ready:
+            return "Inserts finished text wherever your cursor is; copies to clipboard if paste access is off"
+        case .needsRestart:
+            return "Accessibility is on, restart Dedub once so auto-paste keystrokes work"
+        case .waiting, .stale:
+            return "Waiting for Accessibility permission in System Settings; copies to clipboard until granted"
+        case .needsRequest, .needsSettings:
+            return "Needs Accessibility permission to paste; copies to clipboard until allowed"
+        }
+    }
+
     private var previewResult: String {
         TextPreview.apply(
             trialInput,
@@ -887,9 +932,18 @@ private struct OutputPane: View {
                     SettingsRow(
                         icon: "doc.on.clipboard",
                         title: "Paste into the active app",
-                        description: "Inserts finished text wherever your cursor is; copies to clipboard if paste access is off"
+                        description: autoPasteDescription
                     ) {
-                        CapsuleSwitch(isOn: $core.autoPasteEnabled)
+                        HStack(spacing: 10) {
+                            if core.autoPasteEnabled && !core.permissions.accessibility.isReady {
+                                Button(core.permissions.accessibility == .needsRestart ? "Restart Dedub" : "Allow") {
+                                    core.permissions.request(.accessibility)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                            CapsuleSwitch(isOn: $core.autoPasteEnabled)
+                        }
                     }
                     CardDivider()
                     SettingsRow(
@@ -1388,10 +1442,21 @@ private struct LabsPane: View {
                             SettingsRow(
                                 icon: "text.viewfinder",
                                 title: "Words on screen",
-                                description: "Temporarily boosts names, files, and technical terms visible in your focused window",
-                                tag: "Lab"
+                                description: !core.permissions.axTrusted
+                                    ? "Needs Accessibility permission to read names, files, and terms from your active window"
+                                    : "Temporarily boosts names, files, and technical terms visible in your focused window",
+                                tag: !core.permissions.axTrusted ? "Permission needed" : "Lab"
                             ) {
-                                CapsuleSwitch(isOn: $core.screenVocabularyEnabled)
+                                HStack(spacing: 10) {
+                                    if !core.permissions.axTrusted {
+                                        Button("Allow") {
+                                            core.permissions.request(.accessibility)
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                    }
+                                    CapsuleSwitch(isOn: $core.screenVocabularyEnabled)
+                                }
                             }
                         }
                     }
@@ -1726,5 +1791,84 @@ private struct FoldingSlot<Content: View>: View {
             .opacity(isOpen ? 1 : 0)
             .allowsHitTesting(isOpen)
             .animation(.spring(duration: 0.26, bounce: 0.0), value: isOpen)
+    }
+}
+
+private struct PermissionSettingRow: View {
+    let kind: PermissionKind
+    let state: PermissionControlState
+    let action: () -> Void
+
+    private var iconName: String {
+        switch kind {
+        case .microphone: return "mic.slash"
+        case .accessibility: return "hand.raised"
+        }
+    }
+
+    private var title: String {
+        switch kind {
+        case .microphone: return "Microphone"
+        case .accessibility: return "Accessibility"
+        }
+    }
+
+    private var subtitle: String {
+        if state == .needsRestart {
+            return "Turns on when Dedub restarts"
+        }
+        if state == .stale {
+            return kind == .accessibility
+                ? "An older Dedub entry in System Settings can keep this off"
+                : "Microphone access is still off in System Settings"
+        }
+        switch kind {
+        case .microphone:
+            return "Dedub cannot hear your voice until microphone access is restored"
+        case .accessibility:
+            return "Lets Dedub auto-paste dictations and read Words on screen"
+        }
+    }
+
+    private var buttonLabel: String {
+        switch state {
+        case .needsRestart: return "Restart Dedub"
+        case .stale: return "Still off? Ask again"
+        case .ready, .needsRequest, .needsSettings, .waiting: return "Allow"
+        }
+    }
+
+    var body: some View {
+        SettingsRow(
+            icon: iconName,
+            title: title,
+            description: subtitle
+        ) {
+            HStack(spacing: 10) {
+                if state == .waiting || state == .stale {
+                    PermissionPulseDot()
+                }
+                Button(buttonLabel, action: action)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+        }
+    }
+}
+
+private struct PermissionPulseDot: View {
+    @State private var pulse = false
+
+    var body: some View {
+        Circle()
+            .fill(Palette.accentBlue)
+            .frame(width: 7, height: 7)
+            .scaleEffect(pulse ? 1.25 : 0.85)
+            .opacity(pulse ? 1.0 : 0.45)
+            .onAppear {
+                withAnimation(.easeInOut(duration: 0.75).repeatForever(autoreverses: true)) {
+                    pulse = true
+                }
+            }
     }
 }
