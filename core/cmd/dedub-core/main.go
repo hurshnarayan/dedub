@@ -37,6 +37,7 @@ func main() {
 
 	var tr *engine.Transcriber
 	srcRate := engine.SampleRate
+	lastPartial := ""
 	for in.Scan() {
 		line := bytes.TrimSpace(in.Bytes())
 		if len(line) == 0 {
@@ -67,17 +68,23 @@ func main() {
 			if m.SampleRate > 0 {
 				srcRate = m.SampleRate
 			}
+			lastPartial = ""
 			tr.Begin()
 		case "audio":
 			if tr == nil {
 				continue
 			}
-			emit(msg{Type: "partial", Text: tr.Feed(m.PCM, srcRate)})
+			text := tr.Feed(m.PCM, srcRate)
+			if text != lastPartial {
+				lastPartial = text
+				emit(msg{Type: "partial", Text: text})
+			}
 		case "stop":
 			if tr == nil {
 				emit(msg{Type: "final", Text: ""})
 				continue
 			}
+			lastPartial = ""
 			emit(msg{Type: "final", Text: tr.Stop()})
 		case "ping":
 			emit(msg{Type: "pong"})

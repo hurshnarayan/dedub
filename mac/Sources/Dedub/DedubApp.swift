@@ -3,44 +3,23 @@ import SwiftUI
 
 @main
 struct DedubApp: App {
-    @StateObject private var core = CoreBridge()
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     var body: some Scene {
-        MenuBarExtra {
-            MenuContent()
-                .environmentObject(core)
-        } label: {
-            Image(systemName: core.listening ? "mic.fill" : "mic")
-        }
-        .menuBarExtraStyle(.menu)
-
-        Window("Dedub overlay", id: "overlay") {
-            OverlayView()
-                .environmentObject(core)
-        }
-        .windowStyle(.hiddenTitleBar)
-        .defaultPosition(.bottom)
-        .defaultSize(width: 520, height: 190)
+        Settings { EmptyView() }
     }
 }
 
-private struct MenuContent: View {
-    @EnvironmentObject var core: CoreBridge
-    @Environment(\.openWindow) private var openWindow
+/// Menu bar app: the delegate creates CoreBridge, which installs the
+/// status item, the overlay panel, and the hotkey monitors. A SwiftUI
+/// `MenuBarExtra` menu was tried first, but its buttons fired no actions,
+/// so the menu is plain AppKit.
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var core: CoreBridge?
 
-    var body: some View {
-        Button {
-            openWindow(id: "overlay")
-            core.toggle()
-        } label: {
-            Text(core.listening ? "Stop dictation" : "Start dictation")
-        }
-        Button("Show overlay") {
-            openWindow(id: "overlay")
-        }
-        Divider()
-        Button("Quit Dedub") {
-            NSApplication.shared.terminate(nil)
-        }
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // Menu bar only: no Dock icon, no main window.
+        NSApp.setActivationPolicy(.accessory)
+        core = CoreBridge()
     }
 }

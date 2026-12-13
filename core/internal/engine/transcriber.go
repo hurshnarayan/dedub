@@ -24,6 +24,11 @@ const SampleRate = 16000
 // from 128 up). Shorter utterances commit empty text.
 const minCommitSamples = 128
 
+// trailingSilenceSamples pads the utterance with ~400ms of silence before
+// the commit pass, so Whisper decodes audio that ends in a natural pause
+// instead of one that cuts off mid-word.
+const trailingSilenceSamples = SampleRate * 400 / 1000
+
 // Transcriber owns both recognizer passes for the lifetime of the process.
 type Transcriber struct {
 	online  *sherpa.OnlineRecognizer
@@ -164,8 +169,9 @@ func (t *Transcriber) Feed(samples []float32, srcRate int) string {
 	return strings.TrimSpace(t.committed + " " + t.online.GetResult(t.stream).Text)
 }
 
-// Stop runs the commit pass: the best model re-decodes the whole utterance
-// and returns the final text. Call after Begin, once per utterance.
+// Stop runs the commit pass: the best model re-decodes the whole utterance,
+// with ~400ms of silence padded onto the end, and returns the final text
+// with filler words stripped. Call after Begin, once per utterance.
 func (t *Transcriber) Stop() string {
 	t.stream = nil
 	t.committed = ""
@@ -174,10 +180,12 @@ func (t *Transcriber) Stop() string {
 	if len(buf) < minCommitSamples {
 		return ""
 	}
+	padded := make([]float32, len(buf)+trailingSilenceSamples)
+	copy(padded, buf)
 	s := sherpa.NewOfflineStream(t.offline)
-	s.AcceptWaveform(SampleRate, buf)
+	s.AcceptWaveform(SampleRate, padded)
 	t.offline.Decode(s)
-	return strings.TrimSpace(s.GetResult().Text)
+	return strings.TrimSpace(StripFillers(s.GetResult().Text))
 }
 
 // Close releases both recognizers.

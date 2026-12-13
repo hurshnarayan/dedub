@@ -1,94 +1,235 @@
+import Accelerate
 import AVFoundation
+import AppKit
+import Combine
 import Foundation
+import SwiftUI
+
+/// The overlay's state machine (ARCHITECTURE.md §12). The UI renders from
+/// state alone; CoreBridge owns every transition:
+/// Hidden -> Recording -> Transcribing -> Completed -> Failed -> Hidden.
+enum OverlayState: Equatable {
+    case hidden
+    case recording
+    case transcribing
+    case completed
+    case failed
+}
+
+/// Publisher-owned live text: the recording owns its live text and tells its
+/// watchers on every change. Dropping the recording tears the subscription
+/// down, so no ending can leave stale text on screen.
+@MainActor
+final class Recording {
+    private let subject = PassthroughSubject<String, Never>()
+    private var subscription: AnyCancellable?
+
+    init(watch: @escaping @MainActor (String) -> Void) {
+        subscription = subject.sink { [watch] text in
+            MainActor.assumeIsolated { watch(text) }
+        }
+    }
+
+    func emit(_ text: String) {
+        subject.send(text)
+    }
+}
+
+private struct CoreCommand: Encodable {
+    let type: String
+    let sampleRate: Int?
+    let pcm: [Float]?
+}
+
+struct CoreMessage: Decodable {
+    let type: String
+    let text: String?
+}
 
 @MainActor
-final class CoreBridge: ObservableObject {
-    @Published var listening = false
+final class CoreBridge: NSObject, ObservableObject {
+    @Published var state: OverlayState = .hidden
     @Published var liveText = ""
-    @Published var status = "core not running"
+    /// 0...1 microphone level from the warm capture session.
+    @Published var micLevel = 0.0
+    @Published var status = "starting core…"
+    /// True while the menu's "Show overlay" action is peeking.
+    @Published var peeking = false
+    @Published private(set) var selectedDeviceUID: String?
+
+    private static let devicePrefKey = "dedub.inputDeviceUID"
 
     private var process: Process?
     private var stdinHandle: FileHandle?
+    private var coreReady = false
     private var readBuffer = Data()
     private let writeQueue = DispatchQueue(label: "dedub.core.write")
-    private let audio = AVAudioEngine()
-    private var micSampleRate = 48000
+    private let jsonEncoder = JSONEncoder()
+
+    private var recording: Recording?
+    private var recordingPeak: Float = 0
+    private var recordingSamples = 0
+    private var stateToken = 0
+
+    private var hotKeyMonitors: [Any] = []
+    private var overlayPanel: NSPanel?
+    private var statusItem: NSStatusItem?
+    private var statusMenuItem: NSMenuItem?
+    private var inputMenu: NSMenu?
+    private var cancellables = Set<AnyCancellable>()
+
+    private let capture = AudioCapture()
+    private var captureReady = false
+    private let halo = CursorHalo()
+
+    override init() {
+        self.selectedDeviceUID = UserDefaults.standard.string(forKey: Self.devicePrefKey)
+        super.init()
+        // A closed-pipe write must not kill the app.
+        signal(SIGPIPE, SIG_IGN)
+        halo.prepare()
+        installOverlayPanel()
+        installStatusItem()
+        installHotKeys()
+        ensureRunning()
+        setupAudioCapture()
+    }
+
+    var listening: Bool { state == .recording }
 
     func toggle() {
-        if listening {
-            stop()
-        } else {
+        switch state {
+        case .hidden, .completed, .failed:
             start()
+        case .recording:
+            stop()
+        case .transcribing:
+            // Ignore hotkey while commit pass runs so sessions never overlap.
+            break
         }
     }
 
     func start() {
+        let auth = AudioCapture.authorizationStatus()
+        if auth == .denied || auth == .restricted {
+            failWith("Microphone permission denied")
+            return
+        }
+        if !captureReady {
+            configureCapture(deviceUID: selectedDeviceUID)
+            guard captureReady else {
+                failWith("No microphone available")
+                return
+            }
+        }
         ensureRunning()
+        guard process != nil else {
+            failWith(status)
+            return
+        }
+
+        stateToken += 1
+        recordingPeak = 0
+        recordingSamples = 0
+        peeking = false
         liveText = ""
-        send(["type": "start", "sampleRate": micSampleRate])
-        listening = true
-        status = "listening"
+        recording = Recording { [weak self] text in
+            self?.liveText = text
+        }
+        state = .recording
+        halo.show(busy: false, hot: false)
+        send(CoreCommand(type: "start", sampleRate: AudioCapture.sampleRate, pcm: nil))
+        capture.start()
     }
 
     func stop() {
-        send(["type": "stop"])
-        listening = false
-        status = "idle"
+        guard state == .recording else { return }
+        capture.stop()
+        recording = nil
+        liveText = ""
+        stateToken += 1
+        state = .transcribing
+        halo.show(busy: true, hot: true)
+        send(CoreCommand(type: "stop", sampleRate: nil, pcm: nil))
     }
 
+    private func failWith(_ message: String) {
+        capture.stop()
+        recording = nil
+        liveText = ""
+        status = message
+        stateToken += 1
+        state = .failed
+        halo.hide(now: true)
+        autoHide(after: 1.8, from: .failed, token: stateToken)
+    }
+
+    // MARK: - Core process
+
     private func ensureRunning() {
-        if process != nil { return }
+        guard process == nil else { return }
         guard let path = Self.findCoreBinary() else {
-            status = "core binary not found — run `just core` then `just run`"
+            status = "core binary not found; run `just run`"
             return
         }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: path)
-        let inPipe = Pipe()
-        let outPipe = Pipe()
-        p.standardInput = inPipe
-        p.standardOutput = outPipe
+        let stdin = Pipe()
+        let stdout = Pipe()
+        p.standardInput = stdin
+        p.standardOutput = stdout
         p.terminationHandler = { [weak self] _ in
-            DispatchQueue.main.async { self?.status = "core exited" }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.status = "core exited"
+                self.process = nil
+                self.stdinHandle = nil
+                self.coreReady = false
+                if self.state == .recording || self.state == .transcribing {
+                    self.failWith("core exited")
+                }
+            }
         }
-        outPipe.fileHandleForReading.readabilityHandler = { [weak self] fh in
-            let data = fh.availableData
+        stdout.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
             guard !data.isEmpty else { return }
             DispatchQueue.main.async { self?.consume(data) }
         }
         do {
             try p.run()
             process = p
-            stdinHandle = inPipe.fileHandleForWriting
-            status = "starting core…"
-            send(["type": "hello"])
-            installAudioTap()
+            stdinHandle = stdin.fileHandleForWriting
+            coreReady = false
+            status = "loading models…"
+            send(CoreCommand(type: "hello", sampleRate: nil, pcm: nil))
         } catch {
             status = "failed to start core: \(error.localizedDescription)"
         }
     }
 
-    private func installAudioTap() {
-        let input = audio.inputNode
-        let format = input.outputFormat(forBus: 0)
-        if format.sampleRate > 0 {
-            micSampleRate = Int(format.sampleRate)
+    private static func findCoreBinary() -> String? {
+        if let env = ProcessInfo.processInfo.environment["DEDUB_CORE"],
+           FileManager.default.isExecutableFile(atPath: env) {
+            return env
         }
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
-            guard let ch = buffer.floatChannelData?[0] else { return }
-            let frames = Array(UnsafeBufferPointer(start: ch, count: Int(buffer.frameLength)))
-            DispatchQueue.main.async {
-                guard let self, self.listening else { return }
-                self.send(["type": "audio", "pcm": frames])
-            }
+        let candidates = ["dedub-core", "../dedub-core"]
+        for c in candidates where FileManager.default.isExecutableFile(atPath: c) {
+            let url = URL(
+                fileURLWithPath: c,
+                relativeTo: URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            )
+            return url.standardizedFileURL.path
         }
-        try? audio.start()
+        return nil
     }
 
-    private func send(_ object: [String: Any]) {
-        guard let handle = stdinHandle,
-              let data = try? JSONSerialization.data(withJSONObject: object) else { return }
-        writeQueue.async { handle.write(data) }
+    private func send(_ command: CoreCommand) {
+        guard let handle = stdinHandle else { return }
+        guard var line = try? jsonEncoder.encode(command) else { return }
+        line.append(0x0a)
+        writeQueue.async {
+            try? handle.write(contentsOf: line)
+        }
     }
 
     private func consume(_ data: Data) {
@@ -96,37 +237,326 @@ final class CoreBridge: ObservableObject {
         while let nl = readBuffer.firstIndex(of: 0x0a) {
             let line = readBuffer[readBuffer.startIndex..<nl]
             readBuffer = Data(readBuffer[readBuffer.index(after: nl)...])
-            guard let m = try? JSONDecoder().decode(CoreMessage.self, from: Data(line)) else { continue }
+            guard let m = try? JSONDecoder().decode(CoreMessage.self, from: Data(line)) else {
+                continue
+            }
             switch m.type {
             case "ready":
+                coreReady = true
                 status = "connected"
             case "partial":
-                liveText = m.text ?? ""
+                guard state == .recording else { continue }
+                recording?.emit(m.text ?? "")
             case "final":
-                liveText = m.text ?? ""
+                guard state == .transcribing else { continue }
+                let text = (m.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if text.isEmpty && (recordingSamples == 0 || recordingPeak < 0.00005) {
+                    failWith("No audio from \(capture.deviceName)")
+                } else {
+                    recording = nil
+                    if !text.isEmpty {
+                        let pasted = TextInserter.insert(text)
+                        liveText = pasted ? text : "\(text) (copied, allow Accessibility to paste)"
+                    } else {
+                        liveText = ""
+                    }
+                    stateToken += 1
+                    state = .completed
+                    halo.hide()
+                    autoHide(after: 0.9, from: .completed, token: stateToken)
+                }
             case "error":
-                status = m.text ?? "error"
+                failWith(m.text ?? "error")
             default:
                 break
             }
         }
     }
 
-    private struct CoreMessage: Decodable {
-        let type: String
-        let text: String?
+    private func autoHide(after seconds: Double, from expected: OverlayState, token: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
+            guard let self, self.state == expected, self.stateToken == token else { return }
+            self.state = .hidden
+            self.peeking = false
+            self.liveText = ""
+        }
     }
 
-    private static func findCoreBinary() -> String? {
-        let candidates = [
-            ProcessInfo.processInfo.environment["DEDUB_CORE"],
-            "dedub-core",
-            "../dedub-core",
-            "../../dedub-core",
-        ].compactMap { $0 }
-        for c in candidates where FileManager.default.isExecutableFile(atPath: c) {
-            return c
+    // MARK: - Audio
+
+    private func setupAudioCapture() {
+        capture.onLevel = { [weak self] level in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if self.state == .recording || self.peeking {
+                    self.micLevel = level
+                    self.halo.setLevel(level)
+                }
+            }
         }
-        return nil
+        capture.onSamples = { [weak self] chunk in
+            var chunkPeak: Float = 0
+            vDSP_maxmgv(chunk, 1, &chunkPeak, vDSP_Length(chunk.count))
+            DispatchQueue.main.async {
+                guard let self, self.state == .recording else { return }
+                self.recordingPeak = max(self.recordingPeak, chunkPeak)
+                self.recordingSamples += chunk.count
+                self.send(CoreCommand(type: "audio", sampleRate: nil, pcm: chunk))
+            }
+        }
+
+        AudioCapture.requestPermission { [weak self] granted in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if granted {
+                    self.configureCapture(deviceUID: self.selectedDeviceUID)
+                } else {
+                    self.status = "microphone permission denied"
+                }
+            }
+        }
+    }
+
+    private func configureCapture(deviceUID: String?) {
+        do {
+            try capture.configure(deviceUID: deviceUID)
+            captureReady = true
+        } catch {
+            captureReady = false
+            status = error.localizedDescription
+        }
+    }
+
+    func selectInputDevice(uid: String?) {
+        selectedDeviceUID = uid
+        if let uid {
+            UserDefaults.standard.set(uid, forKey: Self.devicePrefKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: Self.devicePrefKey)
+        }
+        configureCapture(deviceUID: uid)
+    }
+
+    // MARK: - Overlay panel
+
+    private func installOverlayPanel() {
+        let hosting = NSHostingView(rootView: OverlayView().environmentObject(self))
+        let frame = NSRect(x: 0, y: 0, width: 600, height: 84)
+        hosting.frame = frame
+        let panel = NSPanel(
+            contentRect: frame,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.contentView = hosting
+        panel.level = .floating
+        panel.backgroundColor = .clear
+        panel.isOpaque = false
+        panel.hasShadow = false
+        panel.ignoresMouseEvents = true
+        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary]
+        panel.hidesOnDeactivate = false
+        if let screen = NSScreen.main {
+            let vf = screen.visibleFrame
+            panel.setFrame(
+                NSRect(
+                    x: vf.midX - frame.width / 2,
+                    y: vf.minY + 96,
+                    width: frame.width,
+                    height: frame.height
+                ),
+                display: true
+            )
+        }
+        panel.orderFrontRegardless()
+        overlayPanel = panel
+    }
+
+    func showOverlay() {
+        guard let panel = overlayPanel else { return }
+        if let screen = NSScreen.main {
+            let vf = screen.visibleFrame
+            panel.setFrame(
+                NSRect(
+                    x: vf.midX - panel.frame.width / 2,
+                    y: vf.minY + 96,
+                    width: panel.frame.width,
+                    height: panel.frame.height
+                ),
+                display: true
+            )
+        }
+        panel.orderFrontRegardless()
+        guard state == .hidden else { return }
+        peeking = true
+        halo.show(busy: false, hot: false)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak self] in
+            guard let self else { return }
+            if self.state == .hidden {
+                self.peeking = false
+                self.halo.hide()
+            }
+        }
+    }
+
+    // MARK: - Status item
+
+    private func installStatusItem() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item.button?.image = NSImage(systemSymbolName: "mic", accessibilityDescription: "Dedub")
+        let menu = NSMenu()
+        menu.delegate = self
+
+        let toggleItem = NSMenuItem(
+            title: "Start dictation",
+            action: #selector(menuToggle),
+            keyEquivalent: ""
+        )
+        toggleItem.target = self
+        menu.addItem(toggleItem)
+
+        let overlayItem = NSMenuItem(
+            title: "Show overlay",
+            action: #selector(menuShowOverlay),
+            keyEquivalent: ""
+        )
+        overlayItem.target = self
+        menu.addItem(overlayItem)
+
+        let inputParent = NSMenuItem(title: "Input Device", action: nil, keyEquivalent: "")
+        let sub = NSMenu()
+        inputParent.submenu = sub
+        inputMenu = sub
+        menu.addItem(inputParent)
+
+        menu.addItem(.separator())
+
+        let infoItem = NSMenuItem(title: status, action: nil, keyEquivalent: "")
+        infoItem.isEnabled = false
+        statusMenuItem = infoItem
+        menu.addItem(infoItem)
+
+        let hintItem = NSMenuItem(title: "Hotkey: ⌘ ⌃ A", action: nil, keyEquivalent: "")
+        hintItem.isEnabled = false
+        menu.addItem(hintItem)
+
+        menu.addItem(.separator())
+
+        let quitItem = NSMenuItem(
+            title: "Quit Dedub",
+            action: #selector(menuQuit),
+            keyEquivalent: "q"
+        )
+        quitItem.target = self
+        menu.addItem(quitItem)
+
+        item.menu = menu
+        statusItem = item
+
+        $state
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] state in self?.updateStatusIcon(for: state) }
+            .store(in: &cancellables)
+    }
+
+    private func updateStatusIcon(for state: OverlayState) {
+        let name: String
+        switch state {
+        case .recording: name = "mic.fill"
+        case .transcribing: name = "ellipsis.circle"
+        case .completed: name = "checkmark.circle"
+        case .failed: name = "mic.slash"
+        case .hidden: name = "mic"
+        }
+        statusItem?.button?.image = NSImage(
+            systemSymbolName: name,
+            accessibilityDescription: "Dedub"
+        )
+    }
+
+    private func rebuildInputMenu() {
+        guard let inputMenu else { return }
+        inputMenu.removeAllItems()
+
+        let defaultName = AVCaptureDevice.default(for: .audio)?.localizedName ?? "None"
+        let sysItem = NSMenuItem(
+            title: "System Default (\(defaultName))",
+            action: #selector(menuSelectDevice(_:)),
+            keyEquivalent: ""
+        )
+        sysItem.target = self
+        sysItem.representedObject = nil
+        sysItem.state = selectedDeviceUID == nil ? .on : .off
+        inputMenu.addItem(sysItem)
+
+        let devices = InputDevice.all()
+        if !devices.isEmpty {
+            inputMenu.addItem(.separator())
+            for dev in devices {
+                let item = NSMenuItem(
+                    title: dev.name,
+                    action: #selector(menuSelectDevice(_:)),
+                    keyEquivalent: ""
+                )
+                item.target = self
+                item.representedObject = dev.uid
+                item.state = selectedDeviceUID == dev.uid ? .on : .off
+                inputMenu.addItem(item)
+            }
+        }
+    }
+
+    @objc @MainActor private func menuToggle() { toggle() }
+    @objc @MainActor private func menuShowOverlay() { showOverlay() }
+    @objc @MainActor private func menuQuit() { NSApplication.shared.terminate(nil) }
+
+    @objc @MainActor private func menuSelectDevice(_ sender: NSMenuItem) {
+        let uid = sender.representedObject as? String
+        selectInputDevice(uid: uid)
+    }
+
+    // MARK: - Hotkey
+
+    private func installHotKeys() {
+        let global = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            MainActor.assumeIsolated { self?.handleKeyDown(event) }
+        }
+        let local = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            MainActor.assumeIsolated { self?.handleKeyDown(event) }
+            return event
+        }
+        hotKeyMonitors = [global, local].compactMap { $0 }
+    }
+
+    private func handleKeyDown(_ event: NSEvent) {
+        guard !event.isARepeat else { return }
+        guard event.charactersIgnoringModifiers?.lowercased() == "a" else { return }
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        guard flags.contains(.command),
+              flags.contains(.control),
+              !flags.contains(.option),
+              !flags.contains(.shift) else { return }
+        toggle()
+    }
+}
+
+extension CoreBridge: NSMenuDelegate {
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        if let toggleItem = menu.items.first {
+            switch state {
+            case .recording:
+                toggleItem.title = "Stop dictation"
+                toggleItem.isEnabled = true
+            case .transcribing:
+                toggleItem.title = "Transcribing…"
+                toggleItem.isEnabled = false
+            default:
+                toggleItem.title = "Start dictation"
+                toggleItem.isEnabled = true
+            }
+        }
+        statusMenuItem?.title = "\(status) · \(capture.deviceName)"
+        rebuildInputMenu()
     }
 }

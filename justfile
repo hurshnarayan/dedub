@@ -13,7 +13,7 @@ app:
 
 # Build the core, then launch the app with the core wired in
 run: core models
-	DEDUB_CORE={{justfile()}}/{{CORE_BIN}} swift run --package-path mac
+	DEDUB_CORE={{justfile_directory()}}/{{CORE_BIN}} swift run --package-path mac
 
 # Download the transcription models into models/ (gitignored):
 # streaming zipformer EN for live partials, whisper small for the commit pass

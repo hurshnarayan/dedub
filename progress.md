@@ -1,7 +1,7 @@
 # dedub — progress
 
 > Read this first when resuming work (along with `Agents.md`, `Qwen.md`, `Gemini.md`).
-> Last updated: 2026-12-13.
+> Last updated: 2026-12-14.
 
 ## Completed steps
 
@@ -10,19 +10,51 @@
 - [x] Scaffold `core/` — Go module `dedub/core`; `dedub-core` stdio JSON-lines server (hello/start/audio/stop/ping) with a stub transcriber. Builds clean; `just smoke` passes.
 - [x] Scaffold `mac/` — SwiftUI menu-bar app (`DedubApp`) + floating overlay (`OverlayView`) + `CoreBridge` (@MainActor) that spawns the Go core, taps the mic via AVAudioEngine (1024-frame chunks), and speaks JSON-lines over stdio. Builds; app launches and stays alive.
 - [x] Build tooling — `justfile` (core/app/run/smoke/clean) per project rules; `mise.toml` pins Go; `.gitignore` for build outputs.
-- [x] Git — repo initialized on `main`; origin set to https://github.com/hurshnarayan/dedub.git. First commit awaiting user permission.
+- [x] Git — repo initialized on `main`; origin set to https://github.com/hurshnarayan/dedub.git. Initial scaffold pushed as `711b866`; engine milestone pushed as `b799537`.
 - [x] Real engine wiring — `core/internal/engine/transcriber.go` replaces the stub: loads both sherpa-onnx recognizers (streaming Zipformer EN for live partials, Whisper small for the commit pass), `Feed()` resamples to 16kHz, decodes streaming with endpoint rules (1.2s/2.4s trailing silence, 15s utterance cap), `Stop()` runs the Whisper commit pass guarded by `minCommitSamples = 128` (64 samples segfaulted the encoder). `just smoke` passes end-to-end: ready → live partials → final text → tiny-audio guard returns empty → pong. Swift app builds and launches with the real engine (`just app` ✓, `just run` ✓).
+- [x] Engine wins from the study — trailing-silence padding (~400 ms of zeros appended before the commit pass, so the last word never clips), filler-word removal (`StripFillers()` at commit, Go port of Hex's `filler_words.rs`, all 6 filler test functions pass), and deduplicated `partial` emissions in `dedub-core`.
+- [x] Mac desktop shell, Metal halo, and text insertion — fixed AppKit `NSStatusItem` menu, floating click-through `NSPanel`, `⌘⌃A` hotkey (`!event.isARepeat` + `.transcribing` lockout), `justfile` `DEDUB_CORE` path (`justfile_directory()`), warm 16 kHz mono `AVCaptureSession` with 300ms preroll and `Input Device` selector (`AudioCapture.swift`), 120fps Metal counter-rotating hexagon cursor halo and pill jewel (`CursorHalo.swift`, `OverlayView.swift`), and clipboard-restoring simulated `Cmd+V` insertion (`TextInserter.swift`).
+
+## Reference research notes (.refs, one file at a time, 6 files read)
+
+- `.refs/hex/src/rune_hud/classic.rs`: capsule lifecycle driven by spring fields
+  (opacity/scale) initialized via `Spring::at()`, never plain animation.
+  Constants: `HIDDEN_SCALE=0.82`, `PROCESSING_MORPH_DURATION=250ms`,
+  `COMPLETED_VISIBLE_DURATION=240ms`, `RECORDING_FLASH_HALF_LIFE=280ms`,
+  `CAPSULE_WIDTH=56`. Events jump fields (`opacity.jump(0)`, `scale.jump(HIDDEN_SCALE)`)
+  then springs carry them to target. Maps to: entrance spring from 0.82 scale,
+  completion flash half-life ~280ms.
+- `.refs/hex/src/rune_hud/spring.rs`: frame-rate independent spring physics
+  (`Spec(duration, bounce)`); SwiftUI mapping is `spring(duration:bounce:)`.
+  Confirms overlay entrance/flash should use `.spring(duration:bounce:)`, not
+  `.easeInOut`.
+- `.refs/hex/src/rune_hud/dot_scope.rs`: the indicator is a braided oscilloscope
+  dot field whose width/opacity/scale/softness/cool/fail are all Spring fields
+  with a `Processing` mode enum (Sweep/Flow/Pulse). Takeaway: the dot is
+  state-driven (recording vs processing vs done), not a static pulsing circle.
+- `.refs/hex/src/rune_ui/live_text.rs`: overlay plate pre-warmed at
+  `SIZE=(560, 44)` so first show is instant. Takeaway: create the NSPanel once
+  at launch (already done) and size content to fit a 560x44 plate.
+- `.refs/raymarch-transcribe-master/.../Capture.swift`: warm audio capture with
+  a preroll buffer, vDSP normalization, and silence detection before start.
+  Takeaway: our AVAudioEngine tap is already warm; preroll is optional polish.
+- `.refs/raymarch/Sources/Raymarch/CursorHalo.swift`: Metal-shader glowing
+  hexagon at the cursor, `show(busy:)`/`hide()` API, fade-in 0.08s scaling from
+  1.4x, fade-out 0.25s, two counter-rotating hexagons, blue->red on busy,
+  120fps. Takeaway: the jewel must animate scale+color on state change with a
+  short fade-in, not sit static behind a Capsule.
 
 ## Current step
 
-- Nothing in flight. Full pipeline verified: Go build ✓, `just smoke` ✓, Swift build ✓, GUI launch ✓.
+- Mac desktop app dictation loop verified end-to-end (live partials, Whisper commit, Metal halo, and auto-paste into focused app).
+- Committing and pushing milestone to `origin/main` per user request.
 
 ## Next step
 
-- Decide what to build next: polish the Mac shell (recording UX, overlay behavior), or start the language-pack / eval-harness work from ARCHITECTURE.md. Awaiting user direction.
+- Vocabulary boosting (second CTC pass) and language packs / eval harness per `ARCHITECTURE.md`.
+- Reference names stay out of source code; they live only in rule/doc files (`Qwen.md`, `Gemini.md`, `Agents.md`, `progress.md`, and the positioning docs).
 
 ## Blockers / pending decisions
 
-- First commit + push awaiting user permission (rule: never commit without explicit OK).
 - Cloud turbo default provider (Groq-class?) and BYO-key UX — undecided (ARCHITECTURE.md §11).
 - Phone shells (gomobile static-lib linking) come after the Mac app is polished.

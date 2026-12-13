@@ -285,11 +285,32 @@ The same protocol works over gomobile FFI on phones (same Go code, different tra
 
 **Why stdio + spawn instead of linking now:** the core is a separate process today, so it can be restarted, debugged, and swapped (`just smoke` pipes JSON to it directly) while the engine is still stubs. When sherpa-onnx lands, the process boundary stays — it costs microseconds and buys crash isolation. (gomobile static-lib linking comes with the phone apps.)
 
-**UI plan — stealing from the references:**
+**UI plan — the steal, and dedub's spin:**
 
 - **raymarch-transcribe** is Swift, the same language as the shell: steal code directly (mic capture, model warm-up, and its `serve` stdin/stdout JSON-lines protocol shape — our protocol mirrors it).
 - **Hex** is TypeScript in a webview: steal *design*, not code — layout, motion, spacing, translated into SwiftUI. Native SwiftUI is also the faster choice for an overlay pill: instant pop, native hotkeys, text lands in the focused app with no webview boot.
 - **Wispr Flow**: the product spec — hold-to-talk overlay, live text while speaking, text typed into the focused field.
+
+**Overlay design (synthesized Dec 2026, after the full reference study):**
+
+The overlay is a **state-machine capsule**, not a static panel. Three steals, one spin each:
+
+1. **Event-driven state (Hex `dictation/indicator.rs`):** the overlay renders from a state machine — `Hidden → Recording → Transcribing → Completed → Failed → Hidden` — never from booleans. Every transition is an event; the UI derives its appearance from state alone. Time is injected, never read from the clock, so the animation is replayable in tests.
+2. **Publisher-owned live text (Hex `dictation/live_text.rs`):** the recording owns a publisher for its live text. When the recording ends — release, short tap, lost mic — dropping the publisher clears the text, so no ending can leave stale text on screen. Watchers are told on every change and never block.
+3. **Spring motion (Hex `rune_hud.wgsl` + raymarch `CursorHalo.swift`):** the indicator is a spring-animated dot whose brightness tracks the live mic level, not a static green circle. Raymarch's three visual states map onto dedub's states: recording = calm blue pulse, committing = faster shimmer, done = brief warm confirmation flash, then auto-hide.
+
+**Dedub's spin:**
+
+- **One capsule, not a 520×190 rectangle.** A bottom-of-screen pill that grows with live text and shrinks back on completion.
+- **Click-through while idle/listening.** The user never touches the overlay; a hotkey drives everything. It becomes interactive only on completion (copy / dismiss).
+- **Auto-dismiss.** Completed holds ~700 ms, Failed ~600 ms, then returns to Hidden (Hex's timings). No "dismiss" button in the happy path.
+
+**Engine wins from the study (to land next):**
+
+- **Trailing-silence padding** before the commit pass (~400 ms of silence appended, Hex `pad_gguf_samples`): the last word never gets clipped by the model's window edge.
+- **Filler-word removal** at commit ("um", "uh", "like"): Hex's `filler_words` module and raymarch-transcribe both strip fillers; dedub does it in the commit post-process.
+- **Warm mic tap:** keep `AVAudioEngine` running between recordings (raymarch-transcribe `--warm`) so the first word doesn't wait for audio hardware startup.
+- **Vocabulary boosting** via a second CTC model (raymarch-transcribe): deferred until the boosting dict ships.
 
 **Build & run:**
 
@@ -300,4 +321,4 @@ just run     # launches the menu-bar app + overlay with the core wired in
 just smoke   # pipes JSON through the core from a terminal
 ```
 
-Next steps in order: wire sherpa-onnx into the core (streaming Zipformer for live partials), global hotkey + text insertion into the focused app, vocabulary boosting, then the phone shells.
+Next steps in order: land the overlay redesign (state-machine capsule, spring motion, publisher-owned text), engine wins (trailing-silence padding, filler removal, warm mic), global hotkey + text insertion into the focused app, vocabulary boosting, then the phone shells.
