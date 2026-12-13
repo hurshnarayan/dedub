@@ -1,0 +1,232 @@
+import Foundation
+
+enum ShortcutMode: String, CaseIterable, Identifiable {
+    case toggle = "toggle"
+    case hold = "hold"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .toggle: return "Toggle"
+        case .hold: return "Hold to talk"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .toggle: return "Press ⌘ ⌃ A to start and press again to stop"
+        case .hold: return "Hold ⌘ ⌃ A while speaking and release to finish"
+        }
+    }
+}
+
+struct DictationEntry: Codable, Identifiable, Equatable {
+    let id: UUID
+    let date: Date
+    let language: String
+    let durationSeconds: Double
+    let text: String
+    let pasted: Bool
+}
+
+struct LanguagePackInfo: Identifiable, Equatable {
+    var id: String { language }
+    let language: String
+    let displayName: String
+    let streamingModel: String
+    let finalModel: String
+    let boostingDict: String
+    let werThreshold: Double
+    let dictWords: [String]
+
+    var friendlySummary: String {
+        switch language.lowercased() {
+        case "en": return "Live preview while speaking with high-accuracy English finish"
+        case "es": return "Offline Spanish dictation"
+        case "pt": return "Offline Portuguese dictation"
+        case "hi": return "Offline Hindi dictation"
+        case "hinglish": return "Mixed Hindi and English in the same sentence"
+        default: return "Offline speech pack"
+        }
+    }
+
+    var accuracyGoalLabel: String {
+        let pct = Int((1.0 - werThreshold) * 100)
+        return "Target \(pct)%+ accuracy"
+    }
+}
+
+enum TextPreview {
+    private static let fillers = ["um", "uh", "uhm", "er", "erm", "ah", "hmm", "mm"]
+
+    /// Live preview of filler removal and custom vocabulary spelling for Output's "Try it" box.
+    static func apply(_ input: String, stripFillers: Bool, vocabulary: [String]) -> String {
+        var out = input
+        if stripFillers {
+            for word in fillers {
+                let pattern = "(?i)(^|\\s)" + NSRegularExpression.escapedPattern(for: word) + "[,\\.]?(?=\\s|$)"
+                if let re = try? NSRegularExpression(pattern: pattern) {
+                    out = re.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: "$1")
+                }
+            }
+            out = out.replacingOccurrences(of: "\\s{2,}", with: " ", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        for term in vocabulary.sorted(by: { $0.count > $1.count }) {
+            let chars = term.filter { !$0.isWhitespace && $0 != "-" }
+                .map { NSRegularExpression.escapedPattern(for: String($0)) }
+            guard !chars.isEmpty else { continue }
+            let pattern = "(?<![\\p{L}\\p{N}])" + chars.joined(separator: "[\\s\\-]?") + "(?![\\p{L}\\p{N}])"
+            if let re = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) {
+                let escaped = NSRegularExpression.escapedTemplate(for: term)
+                out = re.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: escaped)
+            }
+        }
+        return out
+    }
+}
+
+@MainActor
+final class HistoryStore: ObservableObject {
+    @Published private(set) var entries: [DictationEntry] = []
+
+    private let fileURL: URL
+
+    init() {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser
+        let dir = base.appendingPathComponent("dedub", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        self.fileURL = dir.appendingPathComponent("history.jsonl")
+        load()
+    }
+
+    func append(_ entry: DictationEntry) {
+        entries.insert(entry, at: 0)
+        if entries.count > 250 {
+            entries = Array(entries.prefix(250))
+        }
+        persistAll()
+    }
+
+    func delete(id: UUID) {
+        entries.removeAll { $0.id == id }
+        persistAll()
+    }
+
+    func clear() {
+        entries.removeAll()
+        try? FileManager.default.removeItem(at: fileURL)
+    }
+
+    private func load() {
+        guard let data = try? Data(contentsOf: fileURL),
+              let text = String(data: data, encoding: .utf8) else { return }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        var loaded: [DictationEntry] = []
+        for line in text.split(separator: "\n") {
+            guard let item = try? decoder.decode(DictationEntry.self, from: Data(line.utf8)) else { continue }
+            loaded.append(item)
+        }
+        entries = loaded.reversed()
+    }
+
+    private func persistAll() {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let lines = entries.reversed().compactMap { entry -> String? in
+            guard let data = try? encoder.encode(entry) else { return nil }
+            return String(data: data, encoding: .utf8)
+        }
+        let body = lines.joined(separator: "\n") + (lines.isEmpty ? "" : "\n")
+        try? body.write(to: fileURL, atomically: true, encoding: .utf8)
+    }
+}
+
+enum PackCatalog {
+    static func loadAll() -> [LanguagePackInfo] {
+        let candidates = ["packs", "../packs"]
+        guard let dir = candidates.first(where: { FileManager.default.fileExists(atPath: $0) }) else {
+            return defaults
+        }
+        let root = URL(fileURLWithPath: dir).deletingLastPathComponent().path
+        guard let files = try? FileManager.default.contentsOfDirectory(atPath: dir) else {
+            return defaults
+        }
+        var parsed: [LanguagePackInfo] = []
+        for file in files where file.hasSuffix(".yaml") {
+            let full = (dir as NSString).appendingPathComponent(file)
+            if let info = parsePack(at: full, root: root) {
+                parsed.append(info)
+            }
+        }
+        if parsed.isEmpty { return defaults }
+        return parsed.sorted { a, b in
+            if a.language == "en" { return true }
+            if b.language == "en" { return false }
+            return a.language < b.language
+        }
+    }
+
+    private static func parsePack(at path: String, root: String) -> LanguagePackInfo? {
+        guard let raw = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
+        var language = ""
+        var displayName = ""
+        var streaming = ""
+        var finalModel = ""
+        var dictPath = ""
+        var wer = 0.12
+
+        for line in raw.components(separatedBy: .newlines) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || trimmed.hasPrefix("#") || trimmed.hasPrefix("-") { continue }
+            guard let colon = trimmed.firstIndex(of: ":") else { continue }
+            let key = trimmed[..<colon].trimmingCharacters(in: .whitespaces)
+            var val = trimmed[trimmed.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            if let hash = val.firstIndex(of: "#") {
+                val = String(val[..<hash]).trimmingCharacters(in: .whitespaces)
+            }
+            val = val.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+            switch key {
+            case "language": language = val
+            case "display_name": displayName = val
+            case "streaming_model": streaming = val
+            case "final_model": finalModel = val
+            case "boosting_dict": dictPath = val
+            case "wer_threshold": wer = Double(val) ?? wer
+            default: break
+            }
+        }
+        guard !language.isEmpty else { return nil }
+        var words: [String] = []
+        if !dictPath.isEmpty {
+            let fullDict = dictPath.hasPrefix("/") ? dictPath : (root as NSString).appendingPathComponent(dictPath)
+            if let dictRaw = try? String(contentsOfFile: fullDict, encoding: .utf8) {
+                words = dictRaw.components(separatedBy: .newlines).compactMap { line in
+                    let noComment = line.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
+                    let w = noComment.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return w.isEmpty ? nil : w
+                }
+            }
+        }
+        return LanguagePackInfo(
+            language: language,
+            displayName: displayName.isEmpty ? language.uppercased() : displayName,
+            streamingModel: streaming,
+            finalModel: finalModel,
+            boostingDict: dictPath,
+            werThreshold: wer,
+            dictWords: words
+        )
+    }
+
+    private static let defaults: [LanguagePackInfo] = [
+        LanguagePackInfo(language: "en", displayName: "English", streamingModel: "streaming-zipformer-en-20M", finalModel: "whisper-small", boostingDict: "dicts/en.txt", werThreshold: 0.08, dictWords: []),
+        LanguagePackInfo(language: "es", displayName: "Español", streamingModel: "streaming-zipformer-en-20M", finalModel: "whisper-small", boostingDict: "dicts/es.txt", werThreshold: 0.08, dictWords: []),
+        LanguagePackInfo(language: "pt", displayName: "Português", streamingModel: "streaming-zipformer-en-20M", finalModel: "whisper-small", boostingDict: "dicts/pt.txt", werThreshold: 0.08, dictWords: []),
+        LanguagePackInfo(language: "hi", displayName: "Hindi", streamingModel: "whisper-small-chunked", finalModel: "whisper-small", boostingDict: "dicts/hi.txt", werThreshold: 0.12, dictWords: []),
+        LanguagePackInfo(language: "hinglish", displayName: "Hinglish", streamingModel: "whisper-small-chunked", finalModel: "whisper-small", boostingDict: "dicts/hinglish.txt", werThreshold: 0.12, dictWords: []),
+    ]
+}

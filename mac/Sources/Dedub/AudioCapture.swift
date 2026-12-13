@@ -99,6 +99,8 @@ final class AudioCapture: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate
     private let lock = NSLock()
 
     private var recording = false
+    private var warm = true
+    private var quietBoost = false
     private var preroll: [Float] = []
     private(set) var deviceName = "No Microphone"
     private(set) var activeDeviceUID: String?
@@ -170,17 +172,44 @@ final class AudioCapture: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate
         preroll.removeAll(keepingCapacity: true)
         deviceName = captureDevice.localizedName
         activeDeviceUID = captureDevice.uniqueID
+        let shouldRunWarm = warm
         lock.unlock()
 
         controlQueue.async { [session] in
-            if !session.isRunning { session.startRunning() }
+            if shouldRunWarm && !session.isRunning {
+                session.startRunning()
+            } else if !shouldRunWarm && session.isRunning {
+                session.stopRunning()
+            }
         }
+    }
+
+    func setWarm(_ enabled: Bool) {
+        lock.lock()
+        warm = enabled
+        let isRec = recording
+        if !enabled { preroll.removeAll(keepingCapacity: true) }
+        lock.unlock()
+
+        controlQueue.async { [session] in
+            if enabled && !session.isRunning {
+                session.startRunning()
+            } else if !enabled && !isRec && session.isRunning {
+                session.stopRunning()
+            }
+        }
+    }
+
+    func setQuietBoost(_ enabled: Bool) {
+        lock.lock()
+        quietBoost = enabled
+        lock.unlock()
     }
 
     /// Starts streaming samples (immediately flushing the warm preroll buffer).
     func start() {
         lock.lock()
-        let initial = preroll
+        let initial = warm ? preroll : []
         preroll.removeAll(keepingCapacity: true)
         recording = true
         lock.unlock()
@@ -196,7 +225,13 @@ final class AudioCapture: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate
     func stop() {
         lock.lock()
         recording = false
+        let keepRunning = warm
         lock.unlock()
+        if !keepRunning {
+            controlQueue.async { [session] in
+                if session.isRunning { session.stopRunning() }
+            }
+        }
     }
 
     func captureOutput(
@@ -216,18 +251,30 @@ final class AudioCapture: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate
 
         var rms: Float = 0
         vDSP_rmsqv(chunk, 1, &rms, vDSP_Length(count))
+
+        lock.lock()
+        let applyBoost = quietBoost
+        let isRecording = recording
+        let keepWarm = warm
+        lock.unlock()
+
+        if applyBoost && rms > 0.0005 && rms < 0.04 {
+            var gain = min(8.0, 0.08 / rms)
+            vDSP_vsmul(chunk, 1, &gain, &chunk, 1, vDSP_Length(count))
+            vDSP_rmsqv(chunk, 1, &rms, vDSP_Length(count))
+        }
+
         let level = min(1.0, Double(rms) * 10.0)
         onLevel?(level)
 
-        lock.lock()
-        let isRecording = recording
-        if !isRecording {
+        if !isRecording && keepWarm {
+            lock.lock()
             preroll.append(contentsOf: chunk)
             if preroll.count > Self.prerollCount {
                 preroll.removeFirst(preroll.count - Self.prerollCount)
             }
+            lock.unlock()
         }
-        lock.unlock()
 
         if isRecording {
             onSamples?(chunk)

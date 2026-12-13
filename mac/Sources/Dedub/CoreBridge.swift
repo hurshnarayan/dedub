@@ -41,19 +41,22 @@ private struct CoreCommand: Encodable {
     let pcm: [Float]?
     let words: [String]?
     let language: String?
+    let enabled: Bool?
 
     init(
         type: String,
         sampleRate: Int? = nil,
         pcm: [Float]? = nil,
         words: [String]? = nil,
-        language: String? = nil
+        language: String? = nil,
+        enabled: Bool? = nil
     ) {
         self.type = type
         self.sampleRate = sampleRate
         self.pcm = pcm
         self.words = words
         self.language = language
+        self.enabled = enabled
     }
 }
 
@@ -81,10 +84,60 @@ final class CoreBridge: NSObject, ObservableObject {
     @Published private(set) var selectedDeviceUID: String?
     @Published private(set) var selectedLanguage: String
     @Published private(set) var customVocabulary: [String]
+    @Published private(set) var shortcutMode: ShortcutMode
+    @Published var releaseMicWhenIdle: Bool {
+        didSet {
+            UserDefaults.standard.set(releaseMicWhenIdle, forKey: Self.releaseMicKey)
+            capture.setWarm(!releaseMicWhenIdle)
+        }
+    }
+    @Published var autoPasteEnabled: Bool {
+        didSet { UserDefaults.standard.set(autoPasteEnabled, forKey: Self.autoPasteKey) }
+    }
+    @Published var restoreClipboardEnabled: Bool {
+        didSet { UserDefaults.standard.set(restoreClipboardEnabled, forKey: Self.restoreClipboardKey) }
+    }
+    @Published var stripFillersEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(stripFillersEnabled, forKey: Self.stripFillersKey)
+            if coreReady {
+                send(CoreCommand(type: "fillers", enabled: stripFillersEnabled))
+            }
+        }
+    }
+    @Published var cursorHaloEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(cursorHaloEnabled, forKey: Self.cursorHaloKey)
+            if !cursorHaloEnabled { halo.hide(now: true) }
+        }
+    }
+    @Published var overlayPillEnabled: Bool {
+        didSet { UserDefaults.standard.set(overlayPillEnabled, forKey: Self.overlayPillKey) }
+    }
+    @Published var quietMicBoostEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(quietMicBoostEnabled, forKey: Self.quietMicBoostKey)
+            capture.setQuietBoost(quietMicBoostEnabled)
+        }
+    }
+    @Published private(set) var availablePacks: [LanguagePackInfo] = PackCatalog.loadAll()
+    @Published var evalRunning = false
+    @Published var evalOutput = ""
+    @Published var evalSummary = ""
+
+    let history = HistoryStore()
 
     private static let devicePrefKey = "dedub.inputDeviceUID"
     private static let languagePrefKey = "dedub.language"
     private static let vocabPrefKey = "dedub.vocabulary"
+    private static let shortcutModeKey = "dedub.shortcutMode"
+    private static let releaseMicKey = "dedub.releaseMicWhenIdle"
+    private static let autoPasteKey = "dedub.autoPaste"
+    private static let restoreClipboardKey = "dedub.restoreClipboard"
+    private static let stripFillersKey = "dedub.stripFillers"
+    private static let cursorHaloKey = "dedub.cursorHalo"
+    private static let overlayPillKey = "dedub.overlayPill"
+    private static let quietMicBoostKey = "dedub.quietMicBoost"
     private static let supportedLanguages: [LanguagePackOption] = [
         LanguagePackOption(code: "en", label: "English"),
         LanguagePackOption(code: "es", label: "Español"),
@@ -108,6 +161,7 @@ final class CoreBridge: NSObject, ObservableObject {
 
     private var hotKeyMonitors: [Any] = []
     private var overlayPanel: NSPanel?
+    private var settingsWindow: NSWindow?
     private var statusItem: NSStatusItem?
     private var toggleMenuItem: NSMenuItem?
     private var statusMenuItem: NSMenuItem?
@@ -121,10 +175,21 @@ final class CoreBridge: NSObject, ObservableObject {
     private let halo = CursorHalo()
 
     override init() {
-        self.selectedDeviceUID = UserDefaults.standard.string(forKey: Self.devicePrefKey)
-        self.selectedLanguage = UserDefaults.standard.string(forKey: Self.languagePrefKey) ?? "en"
-        self.customVocabulary = UserDefaults.standard.stringArray(forKey: Self.vocabPrefKey) ?? []
+        let ud = UserDefaults.standard
+        self.selectedDeviceUID = ud.string(forKey: Self.devicePrefKey)
+        self.selectedLanguage = ud.string(forKey: Self.languagePrefKey) ?? "en"
+        self.customVocabulary = ud.stringArray(forKey: Self.vocabPrefKey) ?? []
+        self.shortcutMode = ShortcutMode(rawValue: ud.string(forKey: Self.shortcutModeKey) ?? "") ?? .toggle
+        self.releaseMicWhenIdle = ud.object(forKey: Self.releaseMicKey) as? Bool ?? false
+        self.autoPasteEnabled = ud.object(forKey: Self.autoPasteKey) as? Bool ?? true
+        self.restoreClipboardEnabled = ud.object(forKey: Self.restoreClipboardKey) as? Bool ?? true
+        self.stripFillersEnabled = ud.object(forKey: Self.stripFillersKey) as? Bool ?? true
+        self.cursorHaloEnabled = ud.object(forKey: Self.cursorHaloKey) as? Bool ?? true
+        self.overlayPillEnabled = ud.object(forKey: Self.overlayPillKey) as? Bool ?? true
+        self.quietMicBoostEnabled = ud.object(forKey: Self.quietMicBoostKey) as? Bool ?? false
         super.init()
+        capture.setWarm(!releaseMicWhenIdle)
+        capture.setQuietBoost(quietMicBoostEnabled)
         // A closed-pipe write must not kill the app.
         signal(SIGPIPE, SIG_IGN)
         halo.prepare()
@@ -136,6 +201,10 @@ final class CoreBridge: NSObject, ObservableObject {
     }
 
     var listening: Bool { state == .recording }
+    var isCoreConnected: Bool { coreReady }
+    var activeMicName: String { capture.deviceName }
+    var systemDefaultMicName: String { AVCaptureDevice.default(for: .audio)?.localizedName ?? "None" }
+    var availableInputDevices: [InputDevice] { InputDevice.all() }
 
     func toggle() {
         switch state {
@@ -177,7 +246,9 @@ final class CoreBridge: NSObject, ObservableObject {
             self?.liveText = text
         }
         state = .recording
-        halo.show(busy: false, hot: false)
+        if cursorHaloEnabled {
+            halo.show(busy: false, hot: false)
+        }
         send(CoreCommand(type: "start", sampleRate: AudioCapture.sampleRate, pcm: nil))
         capture.start()
     }
@@ -189,7 +260,9 @@ final class CoreBridge: NSObject, ObservableObject {
         liveText = ""
         stateToken += 1
         state = .transcribing
-        halo.show(busy: true, hot: true)
+        if cursorHaloEnabled {
+            halo.show(busy: true, hot: true)
+        }
         send(CoreCommand(type: "stop", sampleRate: nil, pcm: nil))
     }
 
@@ -294,6 +367,7 @@ final class CoreBridge: NSObject, ObservableObject {
                     if !customVocabulary.isEmpty {
                         send(CoreCommand(type: "vocab", words: customVocabulary))
                     }
+                    send(CoreCommand(type: "fillers", enabled: stripFillersEnabled))
                 }
             case "partial":
                 guard state == .recording else { continue }
@@ -305,9 +379,28 @@ final class CoreBridge: NSObject, ObservableObject {
                     failWith("No audio from \(capture.deviceName)")
                 } else {
                     recording = nil
+                    let duration = Double(recordingSamples) / Double(AudioCapture.sampleRate)
                     if !text.isEmpty {
-                        let pasted = TextInserter.insert(text)
-                        liveText = pasted ? text : "\(text) (copied, allow Accessibility to paste)"
+                        var pasted = false
+                        if autoPasteEnabled {
+                            pasted = TextInserter.insert(text, restoreClipboard: restoreClipboardEnabled)
+                            liveText = pasted ? text : "\(text) (copied, allow Accessibility to paste)"
+                        } else {
+                            let pb = NSPasteboard.general
+                            pb.clearContents()
+                            pb.setString(text, forType: .string)
+                            liveText = text
+                        }
+                        history.append(
+                            DictationEntry(
+                                id: UUID(),
+                                date: Date(),
+                                language: selectedLanguage,
+                                durationSeconds: duration,
+                                text: text,
+                                pasted: pasted
+                            )
+                        )
                     } else {
                         liveText = ""
                     }
@@ -426,7 +519,7 @@ final class CoreBridge: NSObject, ObservableObject {
 
     func showOverlay() {
         guard let panel = overlayPanel else { return }
-        if let screen = NSScreen.main {
+        if let screen = settingsWindow?.screen ?? NSScreen.main ?? NSScreen.screens.first {
             let vf = screen.visibleFrame
             panel.setFrame(
                 NSRect(
@@ -441,7 +534,9 @@ final class CoreBridge: NSObject, ObservableObject {
         panel.orderFrontRegardless()
         guard state == .hidden else { return }
         peeking = true
-        halo.show(busy: false, hot: false)
+        if cursorHaloEnabled {
+            halo.show(busy: false, hot: false)
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak self] in
             guard let self else { return }
             if self.state == .hidden {
@@ -451,9 +546,39 @@ final class CoreBridge: NSObject, ObservableObject {
         }
     }
 
+    // MARK: - Settings window
+
+    @objc @MainActor func openSettings() {
+        NSApp.setActivationPolicy(.regular)
+        if let win = settingsWindow {
+            win.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        let hosting = NSHostingView(rootView: SettingsView().environmentObject(self))
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 920, height: 600),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        win.title = "Dedub"
+        win.titleVisibility = .hidden
+        win.titlebarAppearsTransparent = true
+        win.backgroundColor = NSColor(red: 0.051, green: 0.051, blue: 0.059, alpha: 1.0)
+        win.minSize = NSSize(width: 760, height: 500)
+        win.isReleasedWhenClosed = false
+        win.contentView = hosting
+        win.delegate = self
+        win.center()
+        win.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        settingsWindow = win
+    }
+
     // MARK: - Status item
 
-    private var displayVersion: String {
+    var displayVersion: String {
         if !coreVersion.isEmpty { return coreVersion }
         if let env = ProcessInfo.processInfo.environment["DEDUB_VERSION"], !env.isEmpty {
             return env
@@ -464,7 +589,7 @@ final class CoreBridge: NSObject, ObservableObject {
                 if !v.isEmpty { return v }
             }
         }
-        return "v0.4.0"
+        return "v0.5.0"
     }
 
     private func installStatusItem() {
@@ -515,6 +640,14 @@ final class CoreBridge: NSObject, ObservableObject {
         )
         vocabItem.target = self
         menu.addItem(vocabItem)
+
+        let settingsItem = NSMenuItem(
+            title: "Settings…",
+            action: #selector(openSettings),
+            keyEquivalent: ","
+        )
+        settingsItem.target = self
+        menu.addItem(settingsItem)
 
         menu.addItem(.separator())
 
@@ -650,6 +783,109 @@ final class CoreBridge: NSObject, ObservableObject {
         }
     }
 
+    func setShortcutMode(_ mode: ShortcutMode) {
+        shortcutMode = mode
+        UserDefaults.standard.set(mode.rawValue, forKey: Self.shortcutModeKey)
+    }
+
+    func setReleaseMicWhenIdle(_ enabled: Bool) {
+        releaseMicWhenIdle = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.releaseMicKey)
+        capture.setWarm(!enabled)
+    }
+
+    func setAutoPasteEnabled(_ enabled: Bool) {
+        autoPasteEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.autoPasteKey)
+    }
+
+    func setRestoreClipboardEnabled(_ enabled: Bool) {
+        restoreClipboardEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.restoreClipboardKey)
+    }
+
+    func setStripFillersEnabled(_ enabled: Bool) {
+        stripFillersEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.stripFillersKey)
+        if coreReady {
+            send(CoreCommand(type: "fillers", enabled: enabled))
+        }
+    }
+
+    func setCursorHaloEnabled(_ enabled: Bool) {
+        cursorHaloEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.cursorHaloKey)
+        if !enabled {
+            halo.hide(now: true)
+        }
+    }
+
+    func setOverlayPillEnabled(_ enabled: Bool) {
+        overlayPillEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.overlayPillKey)
+    }
+
+    func setQuietMicBoostEnabled(_ enabled: Bool) {
+        quietMicBoostEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.quietMicBoostKey)
+        capture.setQuietBoost(enabled)
+    }
+
+    func runEval() {
+        guard !evalRunning else { return }
+        evalRunning = true
+        evalSummary = "Checking accuracy against audio samples…"
+        evalOutput = evalSummary
+        DispatchQueue.global(qos: .userInitiated).async {
+            let coreDir = FileManager.default.fileExists(atPath: "core/go.mod") ? "core" : "../core"
+            let p = Process()
+            p.currentDirectoryURL = URL(fileURLWithPath: coreDir)
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            p.arguments = ["go", "run", "./cmd/dedub-eval", "-packs", "../packs", "-models", "../models"]
+            let pipe = Pipe()
+            p.standardOutput = pipe
+            p.standardError = pipe
+            var text = ""
+            var statusCode: Int32 = 0
+            do {
+                try p.run()
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                p.waitUntilExit()
+                statusCode = p.terminationStatus
+                text = String(decoding: data, as: UTF8.self)
+                if statusCode != 0 && text.isEmpty {
+                    text = "Accuracy check exited with status \(statusCode)"
+                }
+            } catch {
+                statusCode = 1
+                text = "Could not run accuracy check: \(error.localizedDescription)"
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.evalSummary = Self.summarizeEval(text, exitCode: statusCode)
+                self.evalOutput = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                self.evalRunning = false
+            }
+        }
+    }
+
+    private static func summarizeEval(_ raw: String, exitCode: Int32) -> String {
+        let lines = raw.components(separatedBy: .newlines)
+        let passed = lines.filter { $0.hasPrefix("PASS ") }
+        let failed = lines.filter { $0.hasPrefix("FAIL ") }
+        if !failed.isEmpty {
+            return "Accuracy check found \(failed.count) language(s) below target."
+        }
+        if let first = passed.first,
+           let werRange = first.range(of: "WER="),
+           let pctEnd = first[werRange.upperBound...].firstIndex(of: "%"),
+           let wer = Double(first[werRange.upperBound..<pctEnd]) {
+            let accuracy = String(format: "%.1f%%", max(0, 100.0 - wer))
+            return "Passed \(passed.count) language check (\(accuracy) word accuracy)."
+        }
+        return exitCode == 0 ? "Accuracy check finished." : "Accuracy check failed."
+    }
+
     private func rebuildLanguageMenu() {
         guard let languageMenu else { return }
         languageMenu.removeAllItems()
@@ -669,25 +905,56 @@ final class CoreBridge: NSObject, ObservableObject {
     // MARK: - Hotkey
 
     private func installHotKeys() {
-        let global = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            MainActor.assumeIsolated { self?.handleKeyDown(event) }
+        let mask: NSEvent.EventTypeMask = [.keyDown, .keyUp, .flagsChanged]
+        let global = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
+            MainActor.assumeIsolated { self?.handleKeyEvent(event) }
         }
-        let local = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            MainActor.assumeIsolated { self?.handleKeyDown(event) }
+        let local = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
+            MainActor.assumeIsolated { self?.handleKeyEvent(event) }
             return event
         }
         hotKeyMonitors = [global, local].compactMap { $0 }
     }
 
-    private func handleKeyDown(_ event: NSEvent) {
-        guard !event.isARepeat else { return }
-        guard event.charactersIgnoringModifiers?.lowercased() == "a" else { return }
+    private func handleKeyEvent(_ event: NSEvent) {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        guard flags.contains(.command),
-              flags.contains(.control),
-              !flags.contains(.option),
-              !flags.contains(.shift) else { return }
-        toggle()
+        switch event.type {
+        case .keyDown:
+            guard !event.isARepeat else { return }
+            guard event.charactersIgnoringModifiers?.lowercased() == "a" else { return }
+            guard flags.contains(.command),
+                  flags.contains(.control),
+                  !flags.contains(.option),
+                  !flags.contains(.shift) else { return }
+            switch shortcutMode {
+            case .toggle:
+                toggle()
+            case .hold:
+                if state != .recording && state != .transcribing {
+                    start()
+                }
+            }
+        case .keyUp:
+            guard shortcutMode == .hold, state == .recording else { return }
+            if event.charactersIgnoringModifiers?.lowercased() == "a" {
+                stop()
+            }
+        case .flagsChanged:
+            guard shortcutMode == .hold, state == .recording else { return }
+            if !flags.contains(.command) || !flags.contains(.control) {
+                stop()
+            }
+        default:
+            break
+        }
+    }
+}
+
+extension CoreBridge: NSWindowDelegate {
+    func windowWillClose(_ notification: Notification) {
+        if let win = notification.object as? NSWindow, win == settingsWindow {
+            NSApp.setActivationPolicy(.accessory)
+        }
     }
 }
 

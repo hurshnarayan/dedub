@@ -17,12 +17,12 @@ enum TextInserter {
     /// granted. Returns true when auto-paste was posted, false when copied
     /// only (waiting on Accessibility permission).
     @discardableResult
-    static func insert(_ text: String) -> Bool {
+    static func insert(_ text: String, restoreClipboard: Bool = true) -> Bool {
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         let canPaste = AXIsProcessTrustedWithOptions(options)
 
         let pb = NSPasteboard.general
-        let saved = canPaste ? snapshot(pb) : []
+        let saved = (canPaste && restoreClipboard) ? snapshot(pb) : []
 
         pb.clearContents()
         pb.setString(text, forType: .string)
@@ -35,6 +35,7 @@ enum TextInserter {
         let ours = pb.changeCount
 
         waitForModifiersThenPaste {
+            guard restoreClipboard else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                 guard pb.changeCount == ours else { return }
                 pb.clearContents()

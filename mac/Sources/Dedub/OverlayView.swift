@@ -6,7 +6,9 @@ import SwiftUI
 struct OverlayView: View {
     @EnvironmentObject var core: CoreBridge
 
-    private var visible: Bool { core.state != .hidden || core.peeking }
+    private var visible: Bool {
+        core.overlayPillEnabled && (core.state != .hidden || core.peeking)
+    }
 
     private var strokeColor: Color {
         switch core.state {

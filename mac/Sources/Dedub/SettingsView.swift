@@ -1,0 +1,1716 @@
+import AppKit
+import ServiceManagement
+import SwiftUI
+
+enum SettingsPane: String, CaseIterable, Identifiable {
+    case general = "General"
+    case output = "Output"
+    case history = "History"
+    case packs = "Languages"
+    case labs = "Labs"
+
+    var id: String { rawValue }
+
+    var icon: String {
+        switch self {
+        case .general: return "slider.horizontal.3"
+        case .output: return "list.bullet.rectangle"
+        case .history: return "clock.arrow.circlepath"
+        case .packs: return "globe"
+        case .labs: return "flask"
+        }
+    }
+}
+
+private enum LabsTab: String, CaseIterable, Identifiable {
+    case discover = "Discover"
+    case enabled = "Enabled"
+    var id: String { rawValue }
+}
+
+private enum ActivePopover: Hashable {
+    case shortcutMode
+    case language
+    case microphone
+}
+
+private enum Palette {
+    static let sidebarBg = Color(red: 0.028, green: 0.028, blue: 0.032)
+    static let canvasBg = Color(red: 0.051, green: 0.051, blue: 0.059)
+    static let cardBg = Color(red: 0.078, green: 0.078, blue: 0.090)
+    static let modalBg = Color(red: 0.072, green: 0.072, blue: 0.084)
+    static let keycapBg = Color(red: 0.130, green: 0.130, blue: 0.148)
+    static let selectionBg = Color(red: 0.135, green: 0.135, blue: 0.150)
+    static let hoverBg = Color.white.opacity(0.055)
+    static let border = Color.white.opacity(0.09)
+    static let borderStrong = Color.white.opacity(0.14)
+    static let divider = Color.white.opacity(0.065)
+    static let textPrimary = Color(red: 0.945, green: 0.945, blue: 0.965)
+    static let textMuted = Color(red: 0.56, green: 0.56, blue: 0.60)
+    static let accentBlue = Color(red: 0.38, green: 0.62, blue: 1.0)
+}
+
+private struct PopoverFramesKey: PreferenceKey {
+    static var defaultValue: [ActivePopover: CGRect] = [:]
+    static func reduce(value: inout [ActivePopover: CGRect], nextValue: () -> [ActivePopover: CGRect]) {
+        value.merge(nextValue()) { _, new in new }
+    }
+}
+
+private struct OpenPopoverRectKey: PreferenceKey {
+    static var defaultValue: CGRect = .zero
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
+        let next = nextValue()
+        if next != .zero { value = next }
+    }
+}
+
+struct SettingsView: View {
+    @EnvironmentObject var core: CoreBridge
+    @State private var selectedPane: SettingsPane = .general
+    @State private var labsTab: LabsTab = .discover
+    @State private var activePopover: ActivePopover?
+    @State private var popoverShown = false
+    @State private var popoverToken = 0
+    @State private var popoverFrames: [ActivePopover: CGRect] = [:]
+    @State private var openPopoverRect: CGRect = .zero
+    @State private var showVocabulary = false
+    @State private var vocabShown = false
+    @State private var vocabToken = 0
+    @State private var clearHistoryArmed = false
+    @Namespace private var navNamespace
+
+    var body: some View {
+        ZStack {
+            HStack(spacing: 0) {
+                sidebar
+                    .frame(width: 200)
+                    .background(Palette.sidebarBg)
+                    .animation(.spring(duration: 0.22, bounce: 0.0), value: selectedPane)
+                Rectangle()
+                    .fill(Palette.border)
+                    .frame(width: 1)
+                detailPane
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Palette.canvasBg)
+            }
+
+            if let popover = activePopover, let rect = popoverFrames[popover] {
+                ZStack(alignment: .topLeading) {
+                    Color.clear
+                        .allowsHitTesting(false)
+
+                    popoverContent(for: popover)
+                        .background(
+                            GeometryReader { proxy in
+                                Color.clear.preference(
+                                    key: OpenPopoverRectKey.self,
+                                    value: proxy.frame(in: .named("settingsRoot"))
+                                )
+                            }
+                        )
+                        .scaleEffect(popoverShown ? 1.0 : 0.86, anchor: .topTrailing)
+                        .offset(
+                            x: max(16, rect.maxX - popoverWidth(for: popover)),
+                            y: max(16, rect.minY - 6) + (popoverShown ? 0 : -6)
+                        )
+                        .opacity(popoverShown ? 1 : 0)
+                        .blur(radius: popoverShown ? 0 : 2.5)
+                        .allowsHitTesting(popoverShown)
+                }
+                .ignoresSafeArea(.container, edges: .top)
+                .zIndex(20)
+            }
+
+            if showVocabulary {
+                Color.black.opacity(vocabShown ? 0.50 : 0)
+                    .ignoresSafeArea()
+                    .onTapGesture { closeVocabulary() }
+                    .allowsHitTesting(vocabShown)
+                    .zIndex(30)
+
+                VocabularyModal(
+                    words: core.customVocabulary,
+                    onSave: { words in
+                        core.updateVocabulary(words)
+                        closeVocabulary()
+                    },
+                    onClose: { closeVocabulary() }
+                )
+                .scaleEffect(vocabShown ? 1.0 : 0.94, anchor: .center)
+                .opacity(vocabShown ? 1 : 0)
+                .blur(radius: vocabShown ? 0 : 2)
+                .allowsHitTesting(vocabShown)
+                .zIndex(31)
+            }
+        }
+        .background(
+            OutsideClickWatcher(
+                enabled: activePopover != nil,
+                insideRects: {
+                    var rects = [openPopoverRect]
+                    if let pop = activePopover, let trig = popoverFrames[pop] {
+                        rects.append(trig)
+                    }
+                    return rects
+                },
+                onOutsideClick: { closePopover() }
+            )
+            .allowsHitTesting(false)
+        )
+        .coordinateSpace(name: "settingsRoot")
+        .onPreferenceChange(PopoverFramesKey.self) { frames in
+            if frames != popoverFrames {
+                popoverFrames = frames
+            }
+        }
+        .onPreferenceChange(OpenPopoverRectKey.self) { rect in
+            if rect != openPopoverRect {
+                openPopoverRect = rect
+            }
+        }
+        .onExitCommand {
+            if showVocabulary {
+                closeVocabulary()
+            } else if activePopover != nil {
+                closePopover()
+            }
+        }
+        .ignoresSafeArea(.container, edges: .top)
+        .preferredColorScheme(.dark)
+    }
+
+    private func popoverWidth(for popover: ActivePopover) -> CGFloat {
+        switch popover {
+        case .shortcutMode: return 240
+        case .language: return 250
+        case .microphone: return 290
+        }
+    }
+
+    @ViewBuilder
+    private func popoverContent(for popover: ActivePopover) -> some View {
+        switch popover {
+        case .shortcutMode:
+            GlassPopoverShell(width: 240) {
+                ForEach(ShortcutMode.allCases) { mode in
+                    PopoverRow(
+                        title: mode.title,
+                        subtitle: mode == .toggle ? "Press to start and stop" : "Hold while speaking",
+                        selected: core.shortcutMode == mode
+                    ) {
+                        core.setShortcutMode(mode)
+                        closePopover()
+                    }
+                }
+            }
+        case .language:
+            GlassPopoverShell(width: 250) {
+                ForEach(core.availablePacks) { pack in
+                    PopoverRow(
+                        title: pack.displayName,
+                        subtitle: nil,
+                        selected: core.selectedLanguage == pack.language
+                    ) {
+                        core.selectLanguage(pack.language)
+                        closePopover()
+                    }
+                }
+            }
+        case .microphone:
+            GlassPopoverShell(width: 290) {
+                PopoverRow(
+                    title: "System Default",
+                    subtitle: core.systemDefaultMicName,
+                    selected: core.selectedDeviceUID == nil
+                ) {
+                    core.selectInputDevice(uid: nil)
+                    closePopover()
+                }
+                if !core.availableInputDevices.isEmpty {
+                    Rectangle()
+                        .fill(Palette.divider)
+                        .frame(height: 1)
+                        .padding(.vertical, 4)
+                    ForEach(core.availableInputDevices, id: \.uid) { dev in
+                        PopoverRow(
+                            title: dev.name,
+                            subtitle: dev.builtIn ? "Built-in" : nil,
+                            selected: core.selectedDeviceUID == dev.uid
+                        ) {
+                            core.selectInputDevice(uid: dev.uid)
+                            closePopover()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func togglePopover(_ popover: ActivePopover) {
+        if activePopover == popover && popoverShown {
+            closePopover()
+            return
+        }
+        popoverToken += 1
+        let token = popoverToken
+        popoverShown = false
+        activePopover = popover
+        DispatchQueue.main.async {
+            guard self.popoverToken == token else { return }
+            withAnimation(.spring(duration: 0.24, bounce: 0.08)) {
+                self.popoverShown = true
+            }
+        }
+    }
+
+    private func closePopover() {
+        guard activePopover != nil else { return }
+        popoverToken += 1
+        let token = popoverToken
+        withAnimation(.spring(duration: 0.16, bounce: 0.0)) {
+            popoverShown = false
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.17) {
+            guard self.popoverToken == token else { return }
+            self.activePopover = nil
+        }
+    }
+
+    private func openVocabulary() {
+        if activePopover != nil { closePopover() }
+        vocabToken += 1
+        let token = vocabToken
+        vocabShown = false
+        showVocabulary = true
+        DispatchQueue.main.async {
+            guard self.vocabToken == token else { return }
+            withAnimation(.spring(duration: 0.24, bounce: 0.04)) {
+                self.vocabShown = true
+            }
+        }
+    }
+
+    private func closeVocabulary() {
+        guard showVocabulary else { return }
+        vocabToken += 1
+        let token = vocabToken
+        withAnimation(.spring(duration: 0.17, bounce: 0.0)) {
+            vocabShown = false
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+            guard self.vocabToken == token else { return }
+            self.showVocabulary = false
+        }
+    }
+
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            WindowDragArea()
+                .frame(height: 40)
+            ForEach(SettingsPane.allCases) { pane in
+                SidebarRow(
+                    pane: pane,
+                    selected: selectedPane == pane,
+                    namespace: navNamespace
+                ) {
+                    if activePopover != nil { closePopover() }
+                    selectedPane = pane
+                }
+            }
+            Spacer()
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(core.displayVersion) · Local build")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Palette.textMuted)
+                if !core.isCoreConnected {
+                    Text("Loading speech models…")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Palette.textMuted.opacity(0.75))
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 12)
+        }
+        .padding(.horizontal, 8)
+    }
+
+    @ViewBuilder
+    private var detailPane: some View {
+        VStack(spacing: 0) {
+            paneHeader
+            Rectangle()
+                .fill(Palette.border)
+                .frame(height: 1)
+            if selectedPane == .history {
+                HistoryPane()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 24) {
+                        switch selectedPane {
+                        case .general:
+                            GeneralPane(
+                                activePopover: popoverShown ? activePopover : nil,
+                                onTogglePopover: togglePopover,
+                                onOpenVocabulary: openVocabulary
+                            )
+                        case .output:
+                            OutputPane(onOpenVocabulary: openVocabulary)
+                        case .history:
+                            EmptyView()
+                        case .packs:
+                            LanguagesPane()
+                        case .labs:
+                            LabsPane(tab: labsTab)
+                        }
+                    }
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 22)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(NoScrollBars())
+                }
+                .scrollIndicators(.hidden)
+            }
+        }
+    }
+
+    private var paneHeader: some View {
+        ZStack {
+            WindowDragArea()
+            HStack(spacing: 14) {
+                Text(selectedPane.rawValue)
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(Palette.textPrimary)
+                if selectedPane == .labs {
+                    Picker("", selection: $labsTab) {
+                        ForEach(LabsTab.allCases) { tab in
+                            Text(tab.rawValue).tag(tab)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 170)
+                }
+                Spacer()
+                if selectedPane == .packs {
+                    Button(core.evalRunning ? "Checking…" : "Check Accuracy") {
+                        core.runEval()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(core.evalRunning)
+                } else if selectedPane == .history && !core.history.entries.isEmpty {
+                    if clearHistoryArmed {
+                        Button("Cancel") {
+                            withAnimation(.spring(duration: 0.2, bounce: 0.0)) {
+                                clearHistoryArmed = false
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        Button("Confirm clear") {
+                            core.history.clear()
+                            withAnimation(.spring(duration: 0.2, bounce: 0.0)) {
+                                clearHistoryArmed = false
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.red)
+                        .controlSize(.small)
+                    } else {
+                        Button("Clear all…") {
+                            withAnimation(.spring(duration: 0.2, bounce: 0.0)) {
+                                clearHistoryArmed = true
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+            }
+            .padding(.horizontal, 24)
+        }
+        .frame(height: 56)
+    }
+}
+
+private struct SidebarRow: View {
+    let pane: SettingsPane
+    let selected: Bool
+    let namespace: Namespace.ID
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: pane.icon)
+                    .font(.system(size: 13.5, weight: .regular))
+                    .frame(width: 18)
+                    .foregroundStyle(selected ? Palette.textPrimary : Palette.textMuted)
+                Text(pane.rawValue)
+                    .font(.system(size: 13.5, weight: selected ? .medium : .regular))
+                    .foregroundStyle(selected ? Palette.textPrimary : Palette.textMuted)
+                Spacer()
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 32)
+            .background {
+                if selected {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(Palette.selectionBg)
+                        .matchedGeometryEffect(id: "activeNav", in: namespace)
+                } else if hovered {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(Palette.hoverBg)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+    }
+}
+
+// MARK: - General
+
+private struct GeneralPane: View {
+    @EnvironmentObject var core: CoreBridge
+    let activePopover: ActivePopover?
+    let onTogglePopover: (ActivePopover) -> Void
+    let onOpenVocabulary: () -> Void
+    @State private var showAdvanced = false
+    @State private var loginStatusNote: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            SettingsCard {
+                SettingsRow(icon: "keyboard", title: "Shortcut") {
+                    HStack(spacing: 4) {
+                        KeycapBadge(label: "⌘")
+                        KeycapBadge(label: "⌃")
+                        KeycapBadge(label: "A")
+                    }
+                }
+                CardDivider()
+                SettingsRow(icon: "hand.raised", title: "Shortcut mode") {
+                    ValueDisclosureButton(
+                        text: core.shortcutMode.title,
+                        hiddenWhileOpen: activePopover == .shortcutMode
+                    ) {
+                        onTogglePopover(.shortcutMode)
+                    }
+                    .anchorFrame(for: .shortcutMode)
+                }
+                CardDivider()
+                SettingsRow(icon: "waveform", title: "Language") {
+                    ValueDisclosureButton(
+                        text: activeLanguageLabel,
+                        hiddenWhileOpen: activePopover == .language
+                    ) {
+                        onTogglePopover(.language)
+                    }
+                    .anchorFrame(for: .language)
+                }
+                CardDivider()
+                SettingsRow(icon: "character.book.closed", title: "Vocabulary") {
+                    ValueDisclosureButton(
+                        text: core.customVocabulary.isEmpty
+                            ? "None"
+                            : "\(core.customVocabulary.count) words",
+                        hiddenWhileOpen: false
+                    ) {
+                        onOpenVocabulary()
+                    }
+                }
+                CardDivider()
+                SettingsRow(icon: "mic", title: "Microphone") {
+                    Button {
+                        onTogglePopover(.microphone)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "waveform.path")
+                                .font(.system(size: 11))
+                            Text(core.activeMicName)
+                                .font(.system(size: 12.5, weight: .medium))
+                                .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 9.5, weight: .medium))
+                                .foregroundStyle(Palette.textMuted)
+                        }
+                        .foregroundStyle(Palette.textPrimary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(Palette.keycapBg)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .strokeBorder(Palette.border, lineWidth: 1)
+                                )
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .opacity(activePopover == .microphone ? 0 : 1)
+                    .anchorFrame(for: .microphone)
+                }
+                CardDivider()
+                SettingsRow(
+                    icon: "bolt",
+                    title: "Turn off the mic when not dictating",
+                    description: core.releaseMicWhenIdle
+                        ? "The mic opens only while you dictate. The first moment can be clipped."
+                        : "The mic stays ready so dictation starts instantly; your system shows it in use"
+                ) {
+                    CapsuleSwitch(isOn: $core.releaseMicWhenIdle)
+                }
+                CardDivider()
+                SettingsRow(
+                    icon: "power",
+                    title: "Launch at login",
+                    description: loginStatusNote
+                ) {
+                    CapsuleSwitch(isOn: Binding(
+                        get: { SMAppService.mainApp.status == .enabled },
+                        set: { enabled in
+                            do {
+                                if enabled {
+                                    try SMAppService.mainApp.register()
+                                } else {
+                                    try SMAppService.mainApp.unregister()
+                                }
+                                loginStatusNote = nil
+                            } catch {
+                                loginStatusNote = "Available when packaged as Dedub.app"
+                            }
+                        }
+                    ))
+                }
+            }
+
+            Button {
+                withAnimation(.spring(duration: 0.26, bounce: 0.0)) {
+                    showAdvanced.toggle()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Text("Advanced")
+                        .font(.system(size: 12.5, weight: .medium))
+                    Image(systemName: "arrowtriangle.right.fill")
+                        .font(.system(size: 7.5))
+                        .rotationEffect(.degrees(showAdvanced ? 90 : 0))
+                }
+                .foregroundStyle(Palette.textMuted)
+                .padding(.leading, 16)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            FoldingSlot(isOpen: showAdvanced) {
+                SettingsCard {
+                    SettingsRow(
+                        icon: "sparkles",
+                        title: "Pointer halo",
+                        description: "Shows glowing rotating hexagons near your pointer while listening"
+                    ) {
+                        CapsuleSwitch(isOn: $core.cursorHaloEnabled)
+                    }
+                    CardDivider()
+                    SettingsRow(
+                        icon: "capsule",
+                        title: "Floating capsule",
+                        description: "Shows live words at the bottom of your screen while you speak"
+                    ) {
+                        CapsuleSwitch(isOn: $core.overlayPillEnabled)
+                    }
+                    CardDivider()
+                    SettingsRow(
+                        icon: "eye",
+                        title: "Preview overlay",
+                        description: "Briefly test how the capsule and pointer halo look on screen"
+                    ) {
+                        Button("Show") {
+                            core.showOverlay()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+            }
+        }
+    }
+
+    private var activeLanguageLabel: String {
+        if let pack = core.availablePacks.first(where: { $0.language == core.selectedLanguage }) {
+            return pack.displayName
+        }
+        return core.selectedLanguage
+    }
+}
+
+private extension View {
+    func anchorFrame(for popover: ActivePopover) -> some View {
+        background(
+            GeometryReader { proxy in
+                Color.clear.preference(
+                    key: PopoverFramesKey.self,
+                    value: [popover: proxy.frame(in: .named("settingsRoot"))]
+                )
+            }
+        )
+    }
+}
+
+// MARK: - Glassy Popovers & Vocabulary Modal
+
+private struct GlassPopoverShell<Content: View>: View {
+    let width: CGFloat
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            content
+        }
+        .padding(6)
+        .frame(width: width, alignment: .topLeading)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(.ultraThinMaterial)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Palette.modalBg.opacity(0.76))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(Palette.borderStrong, lineWidth: 1)
+                )
+        )
+        .shadow(color: .black.opacity(0.55), radius: 24, y: 10)
+    }
+}
+
+private struct PopoverRow: View {
+    let title: String
+    let subtitle: String?
+    let selected: Bool
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Palette.accentBlue)
+                    .opacity(selected ? 1 : 0)
+                    .frame(width: 14)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(.system(size: 13))
+                        .foregroundStyle(Palette.textPrimary)
+                        .lineLimit(1)
+                    if let subtitle, !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(.system(size: 11))
+                            .foregroundStyle(Palette.textMuted)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(hovered ? Palette.hoverBg : .clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+    }
+}
+
+private struct VocabularyModal: View {
+    @State private var text: String
+    let onSave: ([String]) -> Void
+    let onClose: () -> Void
+
+    init(words: [String], onSave: @escaping ([String]) -> Void, onClose: @escaping () -> Void) {
+        self._text = State(initialValue: words.joined(separator: "\n"))
+        self.onSave = onSave
+        self.onClose = onClose
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Vocabulary")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(Palette.textPrimary)
+            Text("Add names, brand spellings, or terms you say often (one per line or separated by commas).")
+                .font(.system(size: 12.5))
+                .foregroundStyle(Palette.textMuted)
+            CleanTextEditor(text: $text)
+                .frame(height: 180)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Palette.cardBg)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(Palette.border, lineWidth: 1)
+                        )
+                )
+            HStack(spacing: 8) {
+                Spacer()
+                Button("Cancel", action: onClose)
+                    .buttonStyle(.bordered)
+                Button("Save") {
+                    let parsed = text
+                        .components(separatedBy: CharacterSet(charactersIn: "\n,"))
+                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .filter { !$0.isEmpty }
+                    onSave(parsed)
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(22)
+        .frame(width: 480)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(.ultraThinMaterial)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(Palette.modalBg.opacity(0.84))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(Palette.borderStrong, lineWidth: 1)
+                )
+        )
+        .shadow(color: .black.opacity(0.6), radius: 32, y: 14)
+    }
+}
+
+private struct CleanTextEditor: NSViewRepresentable {
+    @Binding var text: String
+
+    func makeCoordinator() -> Coordinator { Coordinator(text: $text) }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = false
+        scroll.hasHorizontalScroller = false
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+
+        let tv = NSTextView()
+        tv.delegate = context.coordinator
+        tv.isEditable = true
+        tv.isSelectable = true
+        tv.isRichText = false
+        tv.allowsUndo = true
+        tv.drawsBackground = false
+        tv.font = .systemFont(ofSize: 13)
+        tv.textColor = NSColor(red: 0.945, green: 0.945, blue: 0.965, alpha: 1.0)
+        tv.insertionPointColor = .white
+        tv.textContainerInset = NSSize(width: 8, height: 10)
+        tv.isVerticallyResizable = true
+        tv.isHorizontallyResizable = false
+        tv.autoresizingMask = [.width]
+        tv.textContainer?.widthTracksTextView = true
+        tv.string = text
+
+        scroll.documentView = tv
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        guard let tv = scroll.documentView as? NSTextView, tv.string != text else { return }
+        tv.string = text
+    }
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        @Binding var text: String
+        init(text: Binding<String>) { self._text = text }
+        func textDidChange(_ notification: Notification) {
+            guard let tv = notification.object as? NSTextView else { return }
+            text = tv.string
+        }
+    }
+}
+
+// MARK: - Output
+
+private struct OutputPane: View {
+    @EnvironmentObject var core: CoreBridge
+    let onOpenVocabulary: () -> Void
+    @State private var trialInput = "um tell de dub about stormy seas, uh"
+
+    private var previewResult: String {
+        TextPreview.apply(
+            trialInput,
+            stripFillers: core.stripFillersEnabled,
+            vocabulary: core.customVocabulary
+        )
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            SectionBlock(title: "Cleanup") {
+                SettingsCard {
+                    SettingsRow(
+                        icon: "eraser",
+                        title: "Clean up what I say",
+                        description: "Removes ums, uhs, and verbal pauses automatically"
+                    ) {
+                        CapsuleSwitch(isOn: $core.stripFillersEnabled)
+                    }
+                    CardDivider()
+                    SettingsRow(
+                        icon: "character.book.closed",
+                        title: "Custom words and names",
+                        description: core.customVocabulary.isEmpty
+                            ? "Teach dedub how to spell your names, brands, and technical terms"
+                            : core.customVocabulary.joined(separator: ", ")
+                    ) {
+                        Button(core.customVocabulary.isEmpty ? "Add…" : "Edit…", action: onOpenVocabulary)
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                    }
+                }
+            }
+
+            SectionBlock(title: "Pasting") {
+                SettingsCard {
+                    SettingsRow(
+                        icon: "doc.on.clipboard",
+                        title: "Paste into the active app",
+                        description: "Inserts finished text wherever your cursor is; copies to clipboard if paste access is off"
+                    ) {
+                        CapsuleSwitch(isOn: $core.autoPasteEnabled)
+                    }
+                    CardDivider()
+                    SettingsRow(
+                        icon: "arrow.uturn.backward",
+                        title: "Keep my previous clipboard",
+                        description: "Restores whatever you had copied right after pasting"
+                    ) {
+                        CapsuleSwitch(isOn: $core.restoreClipboardEnabled)
+                    }
+                }
+            }
+
+            SectionBlock(title: "Try it") {
+                SettingsCard {
+                    VStack(alignment: .leading, spacing: 10) {
+                        TextField("Type a spoken phrase to preview cleanup…", text: $trialInput)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 13))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(Color.black.opacity(0.28))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .strokeBorder(Palette.border, lineWidth: 1)
+                                    )
+                            )
+                        HStack(spacing: 8) {
+                            Text("Result")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(Palette.textMuted)
+                            Text(previewResult.isEmpty ? "Nothing left after cleanup" : previewResult)
+                                .font(.system(size: 13))
+                                .foregroundStyle(previewResult.isEmpty ? Palette.textMuted : Palette.textPrimary)
+                                .textSelection(.enabled)
+                        }
+                    }
+                    .padding(14)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - History
+
+private struct HistoryPane: View {
+    @EnvironmentObject var core: CoreBridge
+    @State private var query = ""
+    @State private var selectedID: UUID?
+    @State private var deleteArmedID: UUID?
+    @State private var copiedDetail = false
+    @Namespace private var historyNav
+
+    private var filtered: [DictationEntry] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if q.isEmpty { return core.history.entries }
+        return core.history.entries.filter {
+            $0.text.localizedCaseInsensitiveContains(q) || $0.language.localizedCaseInsensitiveContains(q)
+        }
+    }
+
+    private var selectedEntry: DictationEntry? {
+        if let selectedID, let found = filtered.first(where: { $0.id == selectedID }) {
+            return found
+        }
+        return filtered.first
+    }
+
+    var body: some View {
+        if core.history.entries.isEmpty {
+            VStack(spacing: 8) {
+                Image(systemName: "clock")
+                    .font(.system(size: 26, weight: .light))
+                    .foregroundStyle(Palette.textMuted.opacity(0.7))
+                Text("No dictations retained yet")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(Palette.textPrimary)
+                Text("Press ⌘ ⌃ A to dictate. Everything you say appears here.")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Palette.textMuted)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            HStack(spacing: 0) {
+                listColumn
+                    .frame(width: 280)
+                Rectangle()
+                    .fill(Palette.border)
+                    .frame(width: 1)
+                detailColumn
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .onAppear {
+                if selectedID == nil { selectedID = filtered.first?.id }
+            }
+            .onChange(of: filtered.map(\.id)) { _, ids in
+                if let current = selectedID, ids.contains(current) { return }
+                selectedID = ids.first
+            }
+        }
+    }
+
+    private var listColumn: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Palette.textMuted)
+                TextField("Search history", text: $query)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13))
+                if !query.isEmpty {
+                    Button {
+                        query = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Palette.textMuted)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 28)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(Palette.cardBg)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(Palette.border, lineWidth: 1)
+                    )
+            )
+            .padding(.horizontal, 16)
+            .padding(.top, 16)
+
+            if filtered.isEmpty {
+                VStack(spacing: 6) {
+                    Text("No dictations match")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Palette.textPrimary)
+                    Text("Try another search")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Palette.textMuted)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView(showsIndicators: false) {
+                    LazyVStack(spacing: 2) {
+                        ForEach(filtered) { entry in
+                            let isSelected = selectedEntry?.id == entry.id
+                            HistoryListRow(
+                                entry: entry,
+                                selected: isSelected,
+                                namespace: historyNav,
+                                onSelect: {
+                                    withAnimation(.spring(duration: 0.20, bounce: 0.0)) {
+                                        selectedID = entry.id
+                                        deleteArmedID = nil
+                                        copiedDetail = false
+                                    }
+                                }
+                            )
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 16)
+                    .background(NoScrollBars())
+                }
+                .scrollIndicators(.hidden)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var detailColumn: some View {
+        if let entry = selectedEntry {
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 20) {
+                    Text(entry.text)
+                        .font(.system(size: 14.5))
+                        .lineSpacing(5)
+                        .foregroundStyle(Palette.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        HistoryFactRow(label: "Language", value: languageName(for: entry.language))
+                        if entry.durationSeconds > 0 {
+                            HistoryFactRow(label: "Duration", value: String(format: "%.1f s", entry.durationSeconds))
+                        }
+                        HistoryFactRow(label: "Delivery", value: entry.pasted ? "Pasted into active app" : "Copied to clipboard")
+                        HistoryFactRow(label: "Saved", value: entry.date.formatted(date: .abbreviated, time: .shortened))
+                    }
+                    .padding(.top, 4)
+
+                    HStack(spacing: 8) {
+                        Button(copiedDetail ? "Copied" : "Copy") {
+                            let pb = NSPasteboard.general
+                            pb.clearContents()
+                            pb.setString(entry.text, forType: .string)
+                            copiedDetail = true
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { copiedDetail = false }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        if deleteArmedID == entry.id {
+                            Button("Confirm delete") {
+                                withAnimation(.spring(duration: 0.22, bounce: 0.0)) {
+                                    core.history.delete(id: entry.id)
+                                    deleteArmedID = nil
+                                }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.red)
+                            .controlSize(.small)
+
+                            Button("Cancel") {
+                                withAnimation(.spring(duration: 0.22, bounce: 0.0)) {
+                                    deleteArmedID = nil
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        } else {
+                            Button("Delete…") {
+                                withAnimation(.spring(duration: 0.22, bounce: 0.0)) {
+                                    deleteArmedID = entry.id
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
+                }
+                .id(entry.id)
+                .transition(.opacity)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 20)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(NoScrollBars())
+            }
+            .scrollIndicators(.hidden)
+        }
+    }
+
+    private func languageName(for code: String) -> String {
+        core.availablePacks.first(where: { $0.language == code })?.displayName ?? code.uppercased()
+    }
+}
+
+private struct HistoryListRow: View {
+    let entry: DictationEntry
+    let selected: Bool
+    let namespace: Namespace.ID
+    let onSelect: () -> Void
+    @State private var hovered = false
+    @State private var copied = false
+
+    var body: some View {
+        Button(action: onSelect) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 8) {
+                    Text(entry.text.replacingOccurrences(of: "\n", with: " "))
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Palette.textPrimary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 4)
+                    ZStack(alignment: .trailing) {
+                        Text(relativeAge(from: entry.date))
+                            .font(.system(size: 11).monospacedDigit())
+                            .foregroundStyle(Palette.textMuted)
+                            .opacity(hovered ? 0 : 1)
+                        Button {
+                            let pb = NSPasteboard.general
+                            pb.clearContents()
+                            pb.setString(entry.text, forType: .string)
+                            copied = true
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { copied = false }
+                        } label: {
+                            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                                .font(.system(size: 11))
+                                .foregroundStyle(copied ? Palette.accentBlue : Palette.textMuted)
+                                .frame(width: 22, height: 20)
+                        }
+                        .buttonStyle(.plain)
+                        .opacity(hovered ? 1 : 0)
+                    }
+                    .animation(.easeOut(duration: 0.14), value: hovered)
+                }
+                Text("Dictation · \(entry.language.uppercased())")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Palette.textMuted)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(minHeight: 52, alignment: .leading)
+            .background {
+                if selected {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(Palette.selectionBg)
+                        .matchedGeometryEffect(id: "historySelected", in: namespace)
+                } else if hovered {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(Palette.hoverBg)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+    }
+
+    private func relativeAge(from date: Date) -> String {
+        let secs = max(0, Int(Date().timeIntervalSince(date)))
+        if secs < 60 { return "now" }
+        let mins = secs / 60
+        if mins < 60 { return "\(mins)m" }
+        let hours = mins / 60
+        if hours < 24 { return "\(hours)h" }
+        return "\(hours / 24)d"
+    }
+}
+
+private struct HistoryFactRow: View {
+    let label: String
+    let value: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(label)
+                .font(.system(size: 12))
+                .foregroundStyle(Palette.textMuted)
+                .frame(width: 84, alignment: .leading)
+            Text(value)
+                .font(.system(size: 12.5))
+                .foregroundStyle(Palette.textPrimary)
+        }
+    }
+}
+
+// MARK: - Languages
+
+private struct LanguagesPane: View {
+    @EnvironmentObject var core: CoreBridge
+    @State private var showDetails = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            if !core.evalOutput.isEmpty {
+                SectionBlock(title: "Accuracy check") {
+                    SettingsCard {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(core.evalSummary)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(Palette.textPrimary)
+                            Button(showDetails ? "Hide details" : "Show details") {
+                                withAnimation(.spring(duration: 0.24, bounce: 0.0)) {
+                                    showDetails.toggle()
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 12))
+                            .foregroundStyle(Palette.accentBlue)
+
+                            FoldingSlot(isOpen: showDetails) {
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    Text(core.evalOutput)
+                                        .font(.system(size: 11.5, design: .monospaced))
+                                        .foregroundStyle(Palette.textMuted)
+                                        .textSelection(.enabled)
+                                        .background(NoScrollBars())
+                                }
+                                .scrollIndicators(.hidden)
+                            }
+                        }
+                        .padding(14)
+                    }
+                }
+            }
+
+            SectionBlock(title: "Available languages") {
+                SettingsCard {
+                    ForEach(Array(core.availablePacks.enumerated()), id: \.element.id) { idx, pack in
+                        if idx > 0 { CardDivider() }
+                        let active = core.selectedLanguage == pack.language
+                        HStack(spacing: 12) {
+                            Image(systemName: "globe")
+                                .font(.system(size: 14.5))
+                                .foregroundStyle(active ? Palette.accentBlue : Palette.textMuted)
+                                .frame(width: 18)
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 8) {
+                                    Text(pack.displayName)
+                                        .font(.system(size: 13.5, weight: .medium))
+                                        .foregroundStyle(Palette.textPrimary)
+                                    Text(pack.accuracyGoalLabel)
+                                        .font(.system(size: 10.5, weight: .medium))
+                                        .foregroundStyle(Palette.textMuted)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Capsule().fill(Color.white.opacity(0.06)))
+                                }
+                                Text(pack.friendlySummary)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(Palette.textMuted)
+                            }
+                            Spacer(minLength: 12)
+                            if active {
+                                Text("Active")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(Palette.accentBlue)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 4)
+                                    .background(Capsule().fill(Palette.accentBlue.opacity(0.16)))
+                            } else {
+                                Button("Use") {
+                                    core.selectLanguage(pack.language)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Labs
+
+private struct LabsPane: View {
+    @EnvironmentObject var core: CoreBridge
+    let tab: LabsTab
+
+    private var anyLabOn: Bool {
+        core.cursorHaloEnabled || core.quietMicBoostEnabled
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            if tab == .enabled && !anyLabOn {
+                VStack(spacing: 8) {
+                    Spacer().frame(height: 40)
+                    Image(systemName: "flask")
+                        .font(.system(size: 26, weight: .light))
+                        .foregroundStyle(Palette.textMuted.opacity(0.7))
+                    Text("No labs enabled")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(Palette.textPrimary)
+                    Text("Turn on experimental features in Discover to try them out.")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Palette.textMuted)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 28)
+            } else {
+                SectionBlock(title: tab == .discover ? "New in Labs" : "Enabled labs") {
+                    SettingsCard {
+                        if tab == .discover || core.cursorHaloEnabled {
+                            SettingsRow(
+                                icon: "sparkles",
+                                title: "120fps pointer halo",
+                                description: "Draws glowing rotating hexagons near your cursor while listening",
+                                tag: "Lab"
+                            ) {
+                                CapsuleSwitch(isOn: $core.cursorHaloEnabled)
+                            }
+                        }
+                        if (tab == .discover) || (core.cursorHaloEnabled && core.quietMicBoostEnabled) {
+                            CardDivider()
+                        }
+                        if tab == .discover || core.quietMicBoostEnabled {
+                            SettingsRow(
+                                icon: "waveform.and.magnifyingglass",
+                                title: "Quiet voice boost",
+                                description: "Automatically boosts soft audio when speaking across the room",
+                                tag: "Lab"
+                            ) {
+                                CapsuleSwitch(isOn: $core.quietMicBoostEnabled)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if tab == .discover {
+                SectionBlock(title: "Status") {
+                    SettingsCard {
+                        SettingsRow(
+                            icon: "cpu",
+                            title: "Speech engine",
+                            description: core.isCoreConnected
+                                ? "Ready offline (\(core.displayVersion))"
+                                : "Loading speech models…"
+                        ) {
+                            EmptyView()
+                        }
+                        CardDivider()
+                        SettingsRow(
+                            icon: "mic",
+                            title: "Selected microphone",
+                            description: core.activeMicName
+                        ) {
+                            EmptyView()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Shared Controls
+
+private struct CapsuleSwitch: View {
+    @Binding var isOn: Bool
+
+    var body: some View {
+        Button {
+            withAnimation(.spring(duration: 0.22, bounce: 0.14)) {
+                isOn.toggle()
+            }
+        } label: {
+            ZStack(alignment: isOn ? .trailing : .leading) {
+                Capsule()
+                    .fill(isOn ? Palette.accentBlue : Color.white.opacity(0.14))
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(isOn ? Color.clear : Color.white.opacity(0.12), lineWidth: 1)
+                    )
+                    .frame(width: 34, height: 19)
+                Circle()
+                    .fill(Color.white)
+                    .shadow(color: .black.opacity(0.25), radius: 1.5, y: 0.5)
+                    .frame(width: 15, height: 15)
+                    .padding(2)
+            }
+            .contentShape(Rectangle().inset(by: -6))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(.isToggle)
+        .accessibilityValue(isOn ? "On" : "Off")
+    }
+}
+
+private struct OutsideClickWatcher: NSViewRepresentable {
+    let enabled: Bool
+    let insideRects: () -> [CGRect]
+    let onOutsideClick: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSView {
+        let v = NSView()
+        context.coordinator.hostView = v
+        return v
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.hostView = nsView
+        context.coordinator.insideRects = insideRects
+        context.coordinator.onOutsideClick = onOutsideClick
+        context.coordinator.setEnabled(enabled)
+    }
+
+    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+        coordinator.setEnabled(false)
+    }
+
+    @MainActor
+    final class Coordinator {
+        weak var hostView: NSView?
+        var insideRects: () -> [CGRect] = { [] }
+        var onOutsideClick: () -> Void = {}
+        private var monitor: Any?
+
+        func setEnabled(_ enabled: Bool) {
+            if enabled && monitor == nil {
+                monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+                    self?.handle(event)
+                    return event
+                }
+            } else if !enabled, let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
+            }
+        }
+
+        private func handle(_ event: NSEvent) {
+            guard let view = hostView, let window = view.window, event.window === window else { return }
+            let local = view.convert(event.locationInWindow, from: nil)
+            // NSView uses bottom-left origin when not flipped; convert to top-left SwiftUI coords.
+            let yTop = view.isFlipped ? local.y : (view.bounds.height - local.y)
+            let pt = CGPoint(x: local.x, y: yTop)
+            if !insideRects().contains(where: { $0.contains(pt) }) {
+                onOutsideClick()
+            }
+        }
+    }
+}
+
+private struct NoScrollBars: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView {
+        let v = NSView()
+        DispatchQueue.main.async { strip(from: v) }
+        return v
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async { strip(from: nsView) }
+    }
+
+    private func strip(from view: NSView) {
+        var cur: NSView? = view
+        while let parent = cur {
+            if let sv = parent as? NSScrollView {
+                sv.hasVerticalScroller = false
+                sv.hasHorizontalScroller = false
+                sv.autohidesScrollers = true
+            }
+            cur = parent.superview
+        }
+    }
+}
+
+private struct WindowDragArea: NSViewRepresentable {
+    func makeNSView(context: Context) -> DragNSView { DragNSView() }
+    func updateNSView(_ nsView: DragNSView, context: Context) {}
+
+    final class DragNSView: NSView {
+        override func mouseDown(with event: NSEvent) {
+            window?.performDrag(with: event)
+        }
+    }
+}
+
+private struct SectionBlock<Content: View>: View {
+    let title: String
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Palette.textPrimary)
+            content
+        }
+    }
+}
+
+private struct SettingsCard<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(spacing: 0) {
+            content
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Palette.cardBg)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(Palette.border, lineWidth: 1)
+                )
+        )
+    }
+}
+
+private struct CardDivider: View {
+    var body: some View {
+        Rectangle()
+            .fill(Palette.divider)
+            .frame(height: 1)
+    }
+}
+
+private struct SettingsRow<Accessory: View>: View {
+    let icon: String
+    let title: String
+    let description: String?
+    let tag: String?
+    @ViewBuilder let accessory: Accessory
+
+    init(
+        icon: String,
+        title: String,
+        description: String? = nil,
+        tag: String? = nil,
+        @ViewBuilder accessory: () -> Accessory
+    ) {
+        self.icon = icon
+        self.title = title
+        self.description = description
+        self.tag = tag
+        self.accessory = accessory()
+    }
+
+    var body: some View {
+        HStack(alignment: description == nil ? .center : .top, spacing: 12) {
+            Image(systemName: icon)
+                .font(.system(size: 14, weight: .regular))
+                .foregroundStyle(Palette.textMuted)
+                .frame(width: 18)
+                .padding(.top, description == nil ? 0 : 2)
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(title)
+                        .font(.system(size: 13.5, weight: .regular))
+                        .foregroundStyle(Palette.textPrimary)
+                    if let tag {
+                        Text(tag)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Palette.accentBlue)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill(Palette.accentBlue.opacity(0.16)))
+                    }
+                }
+                if let description, !description.isEmpty {
+                    Text(description)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Palette.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 16)
+            accessory
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, description == nil ? 12 : 13)
+        .frame(minHeight: description == nil ? 44 : 56)
+    }
+}
+
+private struct KeycapBadge: View {
+    let label: String
+
+    var body: some View {
+        Text(label)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(Palette.textPrimary)
+            .frame(minWidth: 24, minHeight: 24)
+            .padding(.horizontal, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Palette.keycapBg)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(Palette.border, lineWidth: 1)
+                    )
+            )
+    }
+}
+
+private struct ValueDisclosureButton: View {
+    let text: String
+    let hiddenWhileOpen: Bool
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Text(text)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(hovered ? .white : Palette.textPrimary)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Palette.textMuted)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(hovered ? Palette.hoverBg : .clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .opacity(hiddenWhileOpen ? 0 : 1)
+        .onHover { hovered = $0 }
+    }
+}
+
+private struct FoldHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+private struct FoldingSlot<Content: View>: View {
+    let isOpen: Bool
+    @ViewBuilder let content: Content
+    @State private var contentHeight: CGFloat = 0
+
+    var body: some View {
+        content
+            .fixedSize(horizontal: false, vertical: true)
+            .background(
+                GeometryReader { proxy in
+                    Color.clear.preference(key: FoldHeightKey.self, value: proxy.size.height)
+                }
+            )
+            .onPreferenceChange(FoldHeightKey.self) { h in
+                if h > 0 { contentHeight = h }
+            }
+            .frame(height: isOpen ? max(contentHeight, 1) : 0, alignment: .top)
+            .clipped()
+            .opacity(isOpen ? 1 : 0)
+            .allowsHitTesting(isOpen)
+            .animation(.spring(duration: 0.26, bounce: 0.0), value: isOpen)
+    }
+}
