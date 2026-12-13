@@ -5,6 +5,9 @@ let package = Package(
     name: "Dedub",
     platforms: [.macOS(.v14)],
     targets: [
-        .executableTarget(name: "Dedub")
+        .executableTarget(
+            name: "Dedub",
+            resources: [.process("Resources")]
+        )
     ]
 )
