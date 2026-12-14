@@ -1,0 +1,146 @@
+{
+  "schema_version": 1,
+  "run_id": "hist-v0.10.0-queued-fix-private-hi-unpaced",
+  "record_type": "imported_historical",
+  "benchmark_type": "historical_private_long",
+  "status": "completed",
+  "started_at": "",
+  "runner_version": "stabilization-isolate-py",
+  "scoring_version": "scoring-v1-nfc",
+  "methodology_version": "pre-methodology-v1",
+  "app_version": "v0.10.0-stabilization",
+  "git_commit": "72e5993-to-8cb5741",
+  "git_dirty": "true",
+  "build_kind": "trace-queued-fix",
+  "provenance_status": "imported_stabilization_artifact",
+  "instrumentation_level": "trace",
+  "hardware_class": "mac16_9-high-36gb",
+  "hardware_kind": "physical",
+  "unified_ram_gib": 36,
+  "logical_cpus": 14,
+  "datasets": [
+    {
+      "dataset_id": "stabilization-artifact",
+      "revision": "2026-12-15",
+      "partition": "historical",
+      "visibility": "private",
+      "recording_count": 2
+    }
+  ],
+  "configurations": [
+    {
+      "config_id": "hist-auto-en_hi-unpaced",
+      "pack_language": "auto",
+      "allowed_languages": [
+        "en",
+        "hi"
+      ],
+      "model_quality": "auto",
+      "pacing": "unpaced"
+    },
+    {
+      "config_id": "hist-hi-unpaced",
+      "pack_language": "hi",
+      "model_quality": "auto",
+      "pacing": "unpaced"
+    }
+  ],
+  "cold_start_ms": 5503.41,
+  "initial_rss_mib": 9293.91,
+  "process_restart_count": 0,
+  "total_evaluations": 2,
+  "unique_audio_count": 2,
+  "ok_count": 2,
+  "failed_count": 0,
+  "groups": [
+    {
+      "config_id": "hist-auto-en_hi-unpaced",
+      "language": "auto",
+      "pacing": "unpaced",
+      "evaluations": 1,
+      "unique_audio_count": 1,
+      "ok_count": 1,
+      "failed_count": 0,
+      "ref_words_total": 144,
+      "ref_chars_total": 630,
+      "strict_wer": 0.4375,
+      "strict_cer": 0.15159944367176634,
+      "normalized_wer": 0.13194444444444445,
+      "normalized_cer": 0.03492063492063492,
+      "legacy_wer": 0.02830188679245283,
+      "legacy_cer": 0.014344262295081968,
+      "exact_match_count": 0,
+      "lid_tested": 0,
+      "lid_correct": 0,
+      "fallback_count": 0,
+      "script_error_count": 0,
+      "truncation_warning_count": 0,
+      "silence_tested": 0,
+      "silence_false_transcriptions": 0,
+      "stop_to_final_latency": {
+        "count": 1,
+        "mean_ms": 14781,
+        "median_ms": 14781,
+        "min_ms": 14781,
+        "max_ms": 14781,
+        "percentile_notes": "p95/p99 omitted (n=1 \u003c 20)"
+      },
+      "wall_latency": {
+        "count": 1,
+        "mean_ms": 15121.74,
+        "median_ms": 15121.74,
+        "min_ms": 15121.74,
+        "max_ms": 15121.74,
+        "percentile_notes": "p95/p99 omitted (n=1 \u003c 20)"
+      },
+      "mean_wall_rtf": 0.1854,
+      "mean_stop_to_final_ratio": 0.1812,
+      "sampled_peak_rss_mib": 10826.72
+    },
+    {
+      "config_id": "hist-hi-unpaced",
+      "language": "hi",
+      "pacing": "unpaced",
+      "evaluations": 1,
+      "unique_audio_count": 1,
+      "ok_count": 1,
+      "failed_count": 0,
+      "ref_words_total": 144,
+      "ref_chars_total": 630,
+      "strict_wer": 0.4375,
+      "strict_cer": 0.15159944367176634,
+      "normalized_wer": 0.13194444444444445,
+      "normalized_cer": 0.03492063492063492,
+      "legacy_wer": 0.02830188679245283,
+      "legacy_cer": 0.014344262295081968,
+      "exact_match_count": 0,
+      "lid_tested": 0,
+      "lid_correct": 0,
+      "fallback_count": 0,
+      "script_error_count": 0,
+      "truncation_warning_count": 0,
+      "silence_tested": 0,
+      "silence_false_transcriptions": 0,
+      "stop_to_final_latency": {
+        "count": 1,
+        "mean_ms": 14027.62,
+        "median_ms": 14027.62,
+        "min_ms": 14027.62,
+        "max_ms": 14027.62,
+        "percentile_notes": "p95/p99 omitted (n=1 \u003c 20)"
+      },
+      "wall_latency": {
+        "count": 1,
+        "mean_ms": 14349.02,
+        "median_ms": 14349.02,
+        "min_ms": 14349.02,
+        "max_ms": 14349.02,
+        "percentile_notes": "p95/p99 omitted (n=1 \u003c 20)"
+      },
+      "mean_wall_rtf": 0.1759,
+      "mean_stop_to_final_ratio": 0.172,
+      "sampled_peak_rss_mib": 10319.73
+    }
+  ],
+  "notes": "81.56s studio Hindi recording (unpaced) on traced queued-fix build; imported from resume-queued-unpaced.jsonl"
+}

@@ -1,5 +1,6 @@
 # dedub — build & run commands
 # Project rule: everything runs through `just` (no make). `just --list` shows recipes.
+set positional-arguments
 
 CORE_BIN := "dedub-core"
 VERSION := trim(read("VERSION"))
@@ -9,9 +10,17 @@ LDFLAGS := "-X dedub/core/internal/version.Version=" + VERSION
 version:
 	@echo "{{VERSION}}"
 
-# Build the Go core binary at ./dedub-core
+# Build the Go core binary at ./dedub-core with build-time provenance
 core:
-	cd core && go build -ldflags "{{LDFLAGS}}" -o ../{{CORE_BIN}} ./cmd/dedub-core
+	#!/usr/bin/env bash
+	set -euo pipefail
+	GIT_COMMIT="$(git rev-parse HEAD 2>/dev/null || true)"
+	GIT_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+	GIT_DIRTY="false"
+	if [ -n "$(git status --porcelain 2>/dev/null)" ]; then GIT_DIRTY="true"; fi
+	BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+	FULL_LDFLAGS="-X dedub/core/internal/version.Version={{VERSION}} -X dedub/core/internal/version.GitCommit=$GIT_COMMIT -X dedub/core/internal/version.GitBranch=$GIT_BRANCH -X dedub/core/internal/version.GitDirty=$GIT_DIRTY -X dedub/core/internal/version.BuildTime=$BUILD_TIME -X dedub/core/internal/version.BuildConfig=production_default"
+	cd core && go build -ldflags "$FULL_LDFLAGS" -o ../{{CORE_BIN}} ./cmd/dedub-core
 
 # Build the Swift macOS app (menu bar + overlay)
 app:
@@ -106,6 +115,42 @@ test:
 # Run language-pack WER/CER evaluation gates against audio fixtures
 eval: models
 	cd core && go run -ldflags "{{LDFLAGS}}" ./cmd/dedub-eval -packs ../packs -models ../models
+
+# Run permanent benchmark suite CLI (pass subcommands/flags, e.g. just bench run --level quick)
+bench *args: core
+	cd core && go run -ldflags "{{LDFLAGS}}" ./cmd/dedub-bench "$@"
+
+# Fast developer benchmark across core tracked fixtures (en, hi, hinglish, auto)
+bench-quick: core
+	cd core && go run -ldflags "{{LDFLAGS}}" ./cmd/dedub-bench run --level quick
+
+# Benchmark a single language mode (en, hi, hinglish, auto)
+bench-lang lang: core
+	cd core && go run -ldflags "{{LDFLAGS}}" ./cmd/dedub-bench run --level targeted --lang {{lang}}
+
+# Benchmark a specific registered dataset
+bench-dataset dataset: core
+	cd core && go run -ldflags "{{LDFLAGS}}" ./cmd/dedub-bench run --level targeted --dataset {{dataset}}
+
+# Validate dataset manifests, SHA-256 checksums, duplicates, and partition isolation
+bench-validate:
+	cd core && go run -ldflags "{{LDFLAGS}}" ./cmd/dedub-bench validate
+
+# Resume an interrupted or stale benchmark run
+bench-resume run_id: core
+	cd core && go run -ldflags "{{LDFLAGS}}" ./cmd/dedub-bench resume {{run_id}}
+
+# Compare matched recordings between two benchmark runs
+bench-compare base cand:
+	cd core && go run -ldflags "{{LDFLAGS}}" ./cmd/dedub-bench compare {{base}} {{cand}}
+
+# Regenerate derived summary JSON/CSV from an existing benchmark run
+bench-report run_id:
+	cd core && go run -ldflags "{{LDFLAGS}}" ./cmd/dedub-bench report {{run_id}}
+
+# Import historical v0.10.0 stabilization evidence into local/imported and releases/
+bench-import-stabilization:
+	cd core && go run -ldflags "{{LDFLAGS}}" ./cmd/dedub-bench import-stabilization
 
 # Build a standalone macOS app bundle at dist/Dedub.app
 bundle: core models

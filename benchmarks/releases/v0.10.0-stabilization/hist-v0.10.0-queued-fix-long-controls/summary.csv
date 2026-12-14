@@ -1,0 +1,3 @@
+run_id,version,git_commit,config_id,language,pacing,evaluations,unique_audio,ok_count,failed_count,ref_words,norm_wer_pct,norm_cer_pct,strict_wer_pct,legacy_wer_pct,lid_correct,lid_tested,stop_median_ms,stop_mean_ms,wall_median_ms,mean_wall_rtf,mean_stop_ratio,sampled_peak_rss_mib
+hist-v0.10.0-queued-fix-long-controls,v0.10.0-stabilization,72e5993-to-8cb5741,hist-hi-unpaced,hi,unpaced,2,2,2,0,0,,,,9.68,0,0,16104.38,16104.38,16373.65,0.2332,0.2293,10239.14
+hist-v0.10.0-queued-fix-long-controls,v0.10.0-stabilization,72e5993-to-8cb5741,hist-hinglish-unpaced,hinglish,unpaced,1,1,1,0,0,,,,7.32,0,0,7273.72,7273.72,7523.15,0.1217,0.1176,12229.55

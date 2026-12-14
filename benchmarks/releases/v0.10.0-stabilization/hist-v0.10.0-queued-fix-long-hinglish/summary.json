@@ -1,0 +1,92 @@
+{
+  "schema_version": 1,
+  "run_id": "hist-v0.10.0-queued-fix-long-hinglish",
+  "record_type": "imported_historical",
+  "benchmark_type": "historical_synthetic_long",
+  "status": "completed",
+  "started_at": "",
+  "runner_version": "stabilization-isolate-py",
+  "scoring_version": "legacy-isolate-py",
+  "methodology_version": "pre-methodology-v1",
+  "app_version": "v0.10.0-stabilization",
+  "git_commit": "72e5993-to-8cb5741",
+  "git_dirty": "true",
+  "build_kind": "trace-queued-fix",
+  "provenance_status": "imported_stabilization_artifact",
+  "instrumentation_level": "trace",
+  "hardware_class": "mac16_9-high-36gb",
+  "hardware_kind": "physical",
+  "unified_ram_gib": 36,
+  "logical_cpus": 14,
+  "datasets": [
+    {
+      "dataset_id": "stabilization-artifact",
+      "revision": "2026-12-15",
+      "partition": "historical",
+      "visibility": "public",
+      "recording_count": 4
+    }
+  ],
+  "configurations": [
+    {
+      "config_id": "hist-hinglish-unpaced",
+      "pack_language": "hinglish",
+      "model_quality": "auto",
+      "pacing": "unpaced"
+    }
+  ],
+  "cold_start_ms": 4965.41,
+  "initial_rss_mib": 9277.03,
+  "process_restart_count": 0,
+  "total_evaluations": 4,
+  "unique_audio_count": 4,
+  "ok_count": 4,
+  "failed_count": 0,
+  "groups": [
+    {
+      "config_id": "hist-hinglish-unpaced",
+      "language": "hinglish",
+      "pacing": "unpaced",
+      "evaluations": 4,
+      "unique_audio_count": 4,
+      "ok_count": 4,
+      "failed_count": 0,
+      "ref_words_total": 0,
+      "ref_chars_total": 0,
+      "strict_wer": null,
+      "strict_cer": null,
+      "normalized_wer": null,
+      "normalized_cer": null,
+      "legacy_wer": 0.6174801362088536,
+      "legacy_cer": 0.5542829873538535,
+      "exact_match_count": 0,
+      "lid_tested": 0,
+      "lid_correct": 0,
+      "fallback_count": 0,
+      "script_error_count": 0,
+      "truncation_warning_count": 0,
+      "silence_tested": 0,
+      "silence_false_transcriptions": 0,
+      "stop_to_final_latency": {
+        "count": 4,
+        "mean_ms": 9231.3,
+        "median_ms": 9547.51,
+        "min_ms": 5311.03,
+        "max_ms": 12519.16,
+        "percentile_notes": "p95/p99 omitted (n=4 \u003c 20)"
+      },
+      "wall_latency": {
+        "count": 4,
+        "mean_ms": 9553.86,
+        "median_ms": 9883.41,
+        "min_ms": 5554.34,
+        "max_ms": 12894.27,
+        "percentile_notes": "p95/p99 omitted (n=4 \u003c 20)"
+      },
+      "mean_wall_rtf": 0.1223,
+      "mean_stop_to_final_ratio": 0.1181,
+      "sampled_peak_rss_mib": 12837.7
+    }
+  ],
+  "notes": "Synthetic 70s/90s Hinglish long-check controls; isolate.py scored using legacy normalization"
+}

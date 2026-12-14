@@ -1,0 +1,2 @@
+dataset_id,revision,partition,visibility,manifest_path,manifest_sha256,recording_count,created_at,notes
+pack-core,v1,regression,public,benchmarks/datasets/manifests/pack-core.jsonl,808d199842f5eba2b7e253089d1fa7576a5f3fa56aefd0a5abcf4f1079702454,16,2026-12-15,Tracked WAV fixtures across tests/en tests/hi tests/hinglish and tests/auto (includes 3 exact duplicate WAV pairs between hi/hinglish and auto)

@@ -1,0 +1,60 @@
+# Dedub Benchmarking Methodology
+
+Version: `methodology-v1` (2026-12-15)
+
+This document is the single authoritative specification for Dedub's benchmarking, evaluation, provenance, dataset management, and privacy rules. All benchmark runners and engineering summaries must follow these rules.
+
+## 1. Core Principles
+
+1. **Exercise production code:** Benchmarks must drive the real `dedub-core` executable over its stdio JSON-lines protocol unless an explicit Go in-process mode is documented and labeled separately.
+2. **Never overwrite immutable history:** Completed runs are immutable. If a run had a scoring or labeling defect, preserve the original run and create a `correction` record referencing `supersedes_run_id`.
+3. **Never fabricate or hide measurements:** Keep unknown metadata explicitly unknown (`""` or `null`). Retain timeouts, crashes, outliers, and warnings. Never omit slow or failed runs from aggregates.
+4. **Separate execution conditions:** Never mix paced vs unpaced runs, cold vs warm runs, core Stop-to-final vs desktop end-to-end latency, or physical hardware vs simulated `ModelPolicy` runs.
+
+## 2. Provenance Rules
+
+- An executable's SHA-256 checksum is always recorded alongside build-time metadata (`version`, `git_commit`, `git_dirty`, `build_time`, `build_config`).
+- Never attribute a binary to the current working tree's Git commit merely because it was invoked from that directory. If the binary does not carry verifiable build-time Git provenance, label it explicitly (`unverified_source` or `external_binary`).
+
+## 3. Scoring Methodology (`scoring-v2`)
+
+Canonical scoring lives in `core/internal/eval/scoring.go` and computes three independent views for every transcript pair:
+
+1. **Strict (NFC):** Unicode NFC normalization, whitespace collapsed to single ASCII spaces; case and all punctuation preserved.
+2. **Normalized (NFC):** Unicode NFC normalization, lowercased; preserves letters, digits, Unicode combining marks (`unicode.IsMark`), symbols (`unicode.IsSymbol`), `#@%`, ZWNJ (`\u200c`), ZWJ (`\u200d`), intra-word punctuation (`'`, `’`, `-`, `‐`, `‑`, `.`, `_`, `/`), and intra-number separators (`,`, `:`, `٫`, `٬`). Other punctuation maps to spaces.
+3. **Legacy:** Pre-stabilization ASCII-oriented tokenization (treats combining marks as separators). Kept strictly for historical comparison against pre-v0.10.0 numbers.
+
+### Rules and Conventions
+
+- **Character counting:** CER counts Unicode code points (`[]rune`), not grapheme clusters, over the normalized/canonical string including single spaces between words.
+- **S/I/D decomposition:** Word-level Levenshtein backtrace reports exact `substitutions`, `insertions`, `deletions`, and `exact_matches` where `substitutions + insertions + deletions == word_edits`.
+- **Corpus aggregation:** Corpus WER and CER sum `word_edits` over summed `ref_words` (and `char_edits` over summed `ref_chars`). Never average per-recording WER percentages to compute corpus WER.
+- **WER > 100%:** When insertions exceed reference length, WER exceeds 1.0 (`100%`). Never report `1.0 - WER` as universal accuracy.
+- **Empty references (silence / non-speech):** When `ref_words == 0`, `wer` is `null` (not `0%` or `100%`). Silence recordings report `false_transcription` rate and hallucinated word/character counts separately.
+- **Reference types:** Manifests distinguish `verbatim` (and `verbatim_uppercase`) transcripts from `formatted` transcripts.
+
+## 4. Latency Definitions
+
+- `cold_start_ms`: Process spawn + `hello` to `ready` receipt.
+- `first_partial_ms`: `start` sent to first non-empty `partial` received (null if none emitted).
+- `wall_ms`: `start` sent to `final` received.
+- `stop_to_final_ms`: `stop` sent to `final` received (core finalization latency over stdio; excludes Swift UI, Apple Intelligence cleanup, and OS text insertion).
+- `wall_rtf`: `wall_ms / (audio_duration_s * 1000)`.
+- `stop_to_final_ratio`: `stop_to_final_ms / (audio_duration_s * 1000)` (kept distinct from processing RTF because background chunks decode during `Feed` in paced mode).
+
+## 5. Memory Measurement Definitions
+
+- `sampled_peak_rss_kib`: Maximum RSS observed by external `ps -o rss=` polling during execution (subject to polling interval).
+- `child_max_rss_bytes`: OS-reported `ru_maxrss` upon child exit (actual OS high-water mark for the `dedub-core` process lifetime).
+
+## 6. Dataset Integrity & Partitions
+
+- Supported partitions: `dev`, `regression`, `validation`, `held_out`, `stress`.
+- `held_out` datasets must remain isolated from routine tuning and hyperparameter/rule iteration.
+- Duplicate audio (`audio_sha256`) and duplicate reference texts (`reference_sha256`) across fixtures or partitions are flagged by `just bench-validate`. Aggregations report `unique_audio_count` alongside `recording_evaluations` so shared fixtures (such as `tests/hi/` and `tests/auto/`) never inflate independent coverage.
+- Reference transcripts are never passed into ASR inference, vocabulary boosting, or cleanup during benchmark execution.
+
+## 7. Comparability & Privacy
+
+- Matched comparisons require identical `recording_id`, `audio_sha256`, `reference_sha256`, `scoring_version`, `pacing`, `hardware_class`, and comparable `instrumentation_level`. Newly added recordings are reported separately from the matched subset.
+- Private audio, transcripts, alignment positions, filenames, local paths, and machine identifiers stay strictly inside gitignored `benchmarks/local/` (or `.testvoices/`) and never enter tracked files or public reports. Public exports use typed allowlisted Go structures only.

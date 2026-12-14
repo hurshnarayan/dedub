@@ -147,6 +147,20 @@ func LoadWAV(path string) ([]float32, int, error) {
 			out[i] = sum / float32(ch)
 		}
 		return out, int(sampleRate), nil
+	case audioFmt == 1 && bitsPerSample == 24:
+		frameBytes := 3 * ch
+		frames := len(data) / frameBytes
+		out := make([]float32, frames)
+		for i := 0; i < frames; i++ {
+			var sum float32
+			for c := 0; c < ch; c++ {
+				off := i*frameBytes + c*3
+				s := int32(data[off]) | int32(data[off+1])<<8 | int32(int8(data[off+2]))<<16
+				sum += float32(s) / 8388608.0
+			}
+			out[i] = sum / float32(ch)
+		}
+		return out, int(sampleRate), nil
 	case audioFmt == 3 && bitsPerSample == 32:
 		frameBytes := 4 * ch
 		frames := len(data) / frameBytes

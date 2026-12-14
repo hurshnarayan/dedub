@@ -71,3 +71,11 @@ and `Gemini.md`.
   - What model, library, or path was upgraded, replaced, or pulled out.
   - Measured results right now: accuracy (WER/CER, language detection) and latency (ms), plus how it behaved before.
 - Always update `VERSION` and `CHANGELOG.md` together, and update `ARCHITECTURE.md` whenever model routing, cleanup stages, or platform architecture changes.
+
+
+## 8. Benchmarking and evidence preservation
+
+- Read [benchmarks/METHODOLOGY.md](benchmarks/METHODOLOGY.md) when modifying transcription, routing, audio processing, cleanup, or performance-critical paths.
+- Back meaningful engine or pipeline changes with appropriate benchmark runs (`just bench-quick`, `just bench-lang`, or `just bench-compare`), and verify dataset integrity with `just bench-validate`.
+- Never overwrite historical benchmark runs, never alter production defaults merely to overfit known test fixtures, and never force comparisons across incompatible scoring versions, pacing modes, or hardware classes.
+- Keep `.testvoices/`, `/hindi-test1-expected-output.txt`, and `benchmarks/local/` strictly private and gitignored. Tracked summaries and public reports must use typed allowlisted exports with zero private transcripts, hashes, or local paths.

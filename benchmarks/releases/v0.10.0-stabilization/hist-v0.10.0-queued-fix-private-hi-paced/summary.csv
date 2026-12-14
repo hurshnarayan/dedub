@@ -1,0 +1,2 @@
+run_id,version,git_commit,config_id,language,pacing,evaluations,unique_audio,ok_count,failed_count,ref_words,norm_wer_pct,norm_cer_pct,strict_wer_pct,legacy_wer_pct,lid_correct,lid_tested,stop_median_ms,stop_mean_ms,wall_median_ms,mean_wall_rtf,mean_stop_ratio,sampled_peak_rss_mib
+hist-v0.10.0-queued-fix-private-hi-paced,v0.10.0-stabilization,72e5993-to-8cb5741,hist-hi-paced,hi,paced,1,1,1,0,144,13.19,3.49,43.75,2.83,0,0,1101.67,1101.67,82706.86,1.0140,0.0135,12083.72

@@ -1,0 +1,142 @@
+{
+  "schema_version": 1,
+  "run_id": "hist-v0.10.0-queued-fix-long-controls",
+  "record_type": "imported_historical",
+  "benchmark_type": "historical_synthetic_long",
+  "status": "completed",
+  "started_at": "",
+  "runner_version": "stabilization-isolate-py",
+  "scoring_version": "legacy-isolate-py",
+  "methodology_version": "pre-methodology-v1",
+  "app_version": "v0.10.0-stabilization",
+  "git_commit": "72e5993-to-8cb5741",
+  "git_dirty": "true",
+  "build_kind": "trace-queued-fix",
+  "provenance_status": "imported_stabilization_artifact",
+  "instrumentation_level": "trace",
+  "hardware_class": "mac16_9-high-36gb",
+  "hardware_kind": "physical",
+  "unified_ram_gib": 36,
+  "logical_cpus": 14,
+  "datasets": [
+    {
+      "dataset_id": "stabilization-artifact",
+      "revision": "2026-12-15",
+      "partition": "historical",
+      "visibility": "public",
+      "recording_count": 3
+    }
+  ],
+  "configurations": [
+    {
+      "config_id": "hist-hi-unpaced",
+      "pack_language": "hi",
+      "model_quality": "auto",
+      "pacing": "unpaced"
+    },
+    {
+      "config_id": "hist-hinglish-unpaced",
+      "pack_language": "hinglish",
+      "model_quality": "auto",
+      "pacing": "unpaced"
+    }
+  ],
+  "cold_start_ms": 4999.33,
+  "initial_rss_mib": 9256.94,
+  "process_restart_count": 0,
+  "total_evaluations": 3,
+  "unique_audio_count": 3,
+  "ok_count": 3,
+  "failed_count": 0,
+  "groups": [
+    {
+      "config_id": "hist-hi-unpaced",
+      "language": "hi",
+      "pacing": "unpaced",
+      "evaluations": 2,
+      "unique_audio_count": 2,
+      "ok_count": 2,
+      "failed_count": 0,
+      "ref_words_total": 0,
+      "ref_chars_total": 0,
+      "strict_wer": null,
+      "strict_cer": null,
+      "normalized_wer": null,
+      "normalized_cer": null,
+      "legacy_wer": 0.0967741935483871,
+      "legacy_cer": 0.09527687296416938,
+      "exact_match_count": 0,
+      "lid_tested": 0,
+      "lid_correct": 0,
+      "fallback_count": 0,
+      "script_error_count": 0,
+      "truncation_warning_count": 0,
+      "silence_tested": 0,
+      "silence_false_transcriptions": 0,
+      "stop_to_final_latency": {
+        "count": 2,
+        "mean_ms": 16104.38,
+        "median_ms": 16104.38,
+        "min_ms": 9900.24,
+        "max_ms": 22308.51,
+        "percentile_notes": "p95/p99 omitted (n=2 \u003c 20)"
+      },
+      "wall_latency": {
+        "count": 2,
+        "mean_ms": 16373.65,
+        "median_ms": 16373.65,
+        "min_ms": 10073.63,
+        "max_ms": 22673.66,
+        "percentile_notes": "p95/p99 omitted (n=2 \u003c 20)"
+      },
+      "mean_wall_rtf": 0.2332,
+      "mean_stop_to_final_ratio": 0.2293,
+      "sampled_peak_rss_mib": 10239.14
+    },
+    {
+      "config_id": "hist-hinglish-unpaced",
+      "language": "hinglish",
+      "pacing": "unpaced",
+      "evaluations": 1,
+      "unique_audio_count": 1,
+      "ok_count": 1,
+      "failed_count": 0,
+      "ref_words_total": 0,
+      "ref_chars_total": 0,
+      "strict_wer": null,
+      "strict_cer": null,
+      "normalized_wer": null,
+      "normalized_cer": null,
+      "legacy_wer": 0.07317073170731707,
+      "legacy_cer": 0.057458563535911604,
+      "exact_match_count": 0,
+      "lid_tested": 0,
+      "lid_correct": 0,
+      "fallback_count": 0,
+      "script_error_count": 0,
+      "truncation_warning_count": 0,
+      "silence_tested": 0,
+      "silence_false_transcriptions": 0,
+      "stop_to_final_latency": {
+        "count": 1,
+        "mean_ms": 7273.72,
+        "median_ms": 7273.72,
+        "min_ms": 7273.72,
+        "max_ms": 7273.72,
+        "percentile_notes": "p95/p99 omitted (n=1 \u003c 20)"
+      },
+      "wall_latency": {
+        "count": 1,
+        "mean_ms": 7523.15,
+        "median_ms": 7523.15,
+        "min_ms": 7523.15,
+        "max_ms": 7523.15,
+        "percentile_notes": "p95/p99 omitted (n=1 \u003c 20)"
+      },
+      "mean_wall_rtf": 0.1217,
+      "mean_stop_to_final_ratio": 0.1176,
+      "sampled_peak_rss_mib": 12229.55
+    }
+  ],
+  "notes": "Synthetic long Hindi/Hinglish controls (45s/90s/60s); isolate.py scored using legacy normalization"
+}

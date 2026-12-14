@@ -1,0 +1,11 @@
+run_id,version,git_commit,config_id,language,pacing,evaluations,unique_audio,ok_count,failed_count,ref_words,norm_wer_pct,norm_cer_pct,strict_wer_pct,legacy_wer_pct,lid_correct,lid_tested,stop_median_ms,stop_mean_ms,wall_median_ms,mean_wall_rtf,mean_stop_ratio,sampled_peak_rss_mib
+hist-v0.10.0-queued-fix-short,v0.10.0-stabilization,72e5993-to-8cb5741,hist-auto-en_es_pt-unpaced,en,unpaced,6,6,6,0,34,0.00,0.00,0.00,0.00,6,6,318.00,317.28,327.52,0.1494,0.1455,
+hist-v0.10.0-queued-fix-short,v0.10.0-stabilization,72e5993-to-8cb5741,hist-auto-en_hi-unpaced,auto,unpaced,2,2,2,0,7,100.00,87.10,100.00,157.14,0,0,753.53,753.53,758.94,0.5345,0.5307,
+hist-v0.10.0-queued-fix-short,v0.10.0-stabilization,72e5993-to-8cb5741,hist-auto-en_hi-unpaced,en,unpaced,6,6,6,0,34,0.00,0.00,0.00,0.00,6,6,372.43,379.41,380.06,0.1770,0.1731,
+hist-v0.10.0-queued-fix-short,v0.10.0-stabilization,72e5993-to-8cb5741,hist-auto-en_hi-unpaced,hi,unpaced,3,3,3,0,21,0.00,0.00,4.76,0.00,3,3,969.35,1032.32,977.15,0.4148,0.4111,
+hist-v0.10.0-queued-fix-short,v0.10.0-stabilization,72e5993-to-8cb5741,hist-auto-en_hi_hinglish-unpaced,auto,unpaced,2,2,2,0,7,100.00,87.10,100.00,157.14,0,0,681.70,681.70,687.33,0.4789,0.4749,
+hist-v0.10.0-queued-fix-short,v0.10.0-stabilization,72e5993-to-8cb5741,hist-auto-en_hi_hinglish-unpaced,en,unpaced,6,6,6,0,34,0.00,0.00,0.00,0.00,6,6,372.63,376.97,380.67,0.1759,0.1721,
+hist-v0.10.0-queued-fix-short,v0.10.0-stabilization,72e5993-to-8cb5741,hist-auto-en_hi_hinglish-unpaced,hi,unpaced,3,3,3,0,21,0.00,0.00,4.76,0.00,3,3,964.37,1082.73,974.15,0.4558,0.4517,
+hist-v0.10.0-queued-fix-short,v0.10.0-stabilization,72e5993-to-8cb5741,hist-en-unpaced,en,unpaced,3,3,3,0,77,1.30,0.23,100.00,1.30,0,0,152.02,333.70,292.44,0.0477,0.0296,
+hist-v0.10.0-queued-fix-short,v0.10.0-stabilization,72e5993-to-8cb5741,hist-hi-unpaced,hi,unpaced,2,2,2,0,18,0.00,0.00,5.56,0.00,0,0,905.09,905.09,917.85,0.2946,0.2905,
+hist-v0.10.0-queued-fix-short,v0.10.0-stabilization,72e5993-to-8cb5741,hist-hinglish-unpaced,hinglish,unpaced,2,2,2,0,7,0.00,0.00,0.00,0.00,0,0,992.32,992.32,997.90,0.7051,0.7012,

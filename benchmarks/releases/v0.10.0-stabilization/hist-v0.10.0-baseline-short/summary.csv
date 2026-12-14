@@ -1,0 +1,11 @@
+run_id,version,git_commit,config_id,language,pacing,evaluations,unique_audio,ok_count,failed_count,ref_words,norm_wer_pct,norm_cer_pct,strict_wer_pct,legacy_wer_pct,lid_correct,lid_tested,stop_median_ms,stop_mean_ms,wall_median_ms,mean_wall_rtf,mean_stop_ratio,sampled_peak_rss_mib
+hist-v0.10.0-baseline-short,v0.10.0-stabilization,72e5993-to-8cb5741,hist-auto-en_es_pt-unpaced,en,unpaced,6,6,6,0,34,0.00,0.00,0.00,0.00,6,6,345.36,344.59,356.62,0.1626,0.1582,
+hist-v0.10.0-baseline-short,v0.10.0-stabilization,72e5993-to-8cb5741,hist-auto-en_hi-unpaced,auto,unpaced,2,2,2,0,7,100.00,87.10,100.00,157.14,0,0,1158.44,1158.44,1164.86,0.8400,0.8355,
+hist-v0.10.0-baseline-short,v0.10.0-stabilization,72e5993-to-8cb5741,hist-auto-en_hi-unpaced,en,unpaced,6,6,6,0,34,0.00,0.00,0.00,0.00,6,6,473.71,474.76,485.73,0.2220,0.2174,
+hist-v0.10.0-baseline-short,v0.10.0-stabilization,72e5993-to-8cb5741,hist-auto-en_hi-unpaced,hi,unpaced,3,3,3,0,21,0.00,0.00,4.76,0.00,3,3,1367.32,1472.45,1373.10,0.6823,0.6778,
+hist-v0.10.0-baseline-short,v0.10.0-stabilization,72e5993-to-8cb5741,hist-auto-en_hi_hinglish-unpaced,auto,unpaced,2,2,2,0,7,100.00,87.10,100.00,157.14,0,0,1075.16,1075.16,1081.54,0.7803,0.7758,
+hist-v0.10.0-baseline-short,v0.10.0-stabilization,72e5993-to-8cb5741,hist-auto-en_hi_hinglish-unpaced,en,unpaced,6,6,6,0,34,0.00,0.00,0.00,0.00,6,6,422.35,442.04,432.85,0.2045,0.1995,
+hist-v0.10.0-baseline-short,v0.10.0-stabilization,72e5993-to-8cb5741,hist-auto-en_hi_hinglish-unpaced,hi,unpaced,3,3,3,0,21,0.00,0.00,4.76,0.00,3,3,1358.92,1356.77,1364.68,0.6440,0.6395,
+hist-v0.10.0-baseline-short,v0.10.0-stabilization,72e5993-to-8cb5741,hist-en-unpaced,en,unpaced,3,3,3,0,77,1.30,0.23,100.00,1.30,0,0,209.98,813.83,368.45,0.0849,0.0629,
+hist-v0.10.0-baseline-short,v0.10.0-stabilization,72e5993-to-8cb5741,hist-hi-unpaced,hi,unpaced,2,2,2,0,18,0.00,0.00,5.56,0.00,0,0,1096.79,1096.79,1112.42,0.3566,0.3517,
+hist-v0.10.0-baseline-short,v0.10.0-stabilization,72e5993-to-8cb5741,hist-hinglish-unpaced,hinglish,unpaced,2,2,2,0,7,0.00,0.00,0.00,0.00,0,0,1634.78,1634.78,1641.29,1.1859,1.1813,

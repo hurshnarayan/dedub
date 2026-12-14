@@ -1,0 +1,213 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-15",
+  "models": [
+    {
+      "model_id": "streaming-zipformer-en-20m",
+      "name": "Streaming Zipformer EN 20M",
+      "family": "zipformer-transducer",
+      "revision": "sherpa-onnx-streaming-zipformer-en-20M-2023-02-17",
+      "quantization": "fp32_and_int8_present_fp32_selected",
+      "params_approx": "20M",
+      "disk_size_bytes": 136398588,
+      "runtime": "sherpa-onnx-v2.0.4/onnxruntime-cpu",
+      "supported_languages": ["en"],
+      "inference_modes": ["online_streaming_preview"],
+      "memory_mib_measured": null,
+      "memory_mib_estimated": 100,
+      "license": "Apache-2.0",
+      "roles": ["preview"],
+      "source_url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17.tar.bz2",
+      "production_eligible": true,
+      "min_ram_gib_policy": 0,
+      "files": [
+        { "path": "models/streaming/encoder-epoch-99-avg-1.onnx", "sha256": "f77a22f4ff94604e1afb2aeb13504d7699363528c047c97d3436087c95c9b659" },
+        { "path": "models/streaming/decoder-epoch-99-avg-1.onnx", "sha256": "45a7f940ecfb53d89fa270ad11b88b961e53a317203eb24b1c8e95ed208b0f30" },
+        { "path": "models/streaming/joiner-epoch-99-avg-1.onnx", "sha256": "343e17dffa4f386ca206e00d3c406908f68f473c3d35968d6c3cddd5b8559a94" },
+        { "path": "models/streaming/tokens.txt", "sha256": "49e3c2646595fd907228b3c6787069658f67b17377c60aeb8619c4551b2316fb" }
+      ],
+      "decision_history": [
+        { "version": "v0.2.0", "status": "selected_preview", "reason": "Sub-500ms streaming partials for English" }
+      ],
+      "known_limitations": ["English only; pickFile prefers fp32 over int8 when both exist on disk"]
+    },
+    {
+      "model_id": "parakeet-tdt-0.6b-v3-int8",
+      "name": "Parakeet TDT 0.6b v3 INT8",
+      "family": "nemo-tdt-transducer",
+      "revision": "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
+      "quantization": "int8",
+      "params_approx": "0.6B",
+      "disk_size_bytes": 672489932,
+      "runtime": "sherpa-onnx-v2.0.4/onnxruntime-cpu",
+      "supported_languages": ["bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it", "lv", "lt", "mt", "pl", "pt", "ro", "ru", "sk", "sl", "es", "sv", "uk"],
+      "inference_modes": ["offline_commit", "live_preview"],
+      "memory_mib_measured": null,
+      "memory_mib_estimated": 900,
+      "license": "CC-BY-4.0",
+      "roles": ["primary_en", "primary_european", "preview"],
+      "source_url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2",
+      "production_eligible": true,
+      "min_ram_gib_policy": 8,
+      "files": [
+        { "path": "models/parakeet/encoder.int8.onnx", "sha256": "269c3819b33395c9a85b68afa6378d76cb52ccb2f38cb9e657285c23e0a1ebe8" },
+        { "path": "models/parakeet/decoder.int8.onnx", "sha256": "0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5" },
+        { "path": "models/parakeet/joiner.int8.onnx", "sha256": "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98" },
+        { "path": "models/parakeet/tokens.txt", "sha256": "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d" }
+      ],
+      "decision_history": [
+        { "version": "v0.7.0", "status": "selected_en_euro", "reason": "1.30% pack WER, fast offline transducer" },
+        { "version": "v0.9.0", "status": "temporarily_pulled_en", "reason": "Tested Qwen3-0.6B for English email/proper-noun formatting" },
+        { "version": "v0.9.1", "status": "reselected_primary_en", "reason": "Non-generative transducer cannot hallucinate sentence completions on clipped questions" }
+      ],
+      "known_limitations": ["Occasional Cyrillic bleed guarded by hasUnexpectedCyrillic", "Requires quality policy (>=16 GiB auto or >=8 GiB explicit quality)"]
+    },
+    {
+      "model_id": "qwen3-asr-0.6b-int8",
+      "name": "Qwen3-ASR 0.6B INT8",
+      "family": "qwen3-asr",
+      "revision": "csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25",
+      "quantization": "int8",
+      "params_approx": "0.6B",
+      "disk_size_bytes": 987015347,
+      "runtime": "sherpa-onnx-v2.0.4/onnxruntime-cpu",
+      "supported_languages": ["en", "hi", "multilingual"],
+      "inference_modes": ["offline_commit", "auto_lang_probe", "live_preview"],
+      "memory_mib_measured": null,
+      "memory_mib_estimated": 1000,
+      "license": "Apache-2.0",
+      "roles": ["auto_probe", "fallback_hi", "preview"],
+      "source_url": "https://huggingface.co/csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25",
+      "production_eligible": true,
+      "min_ram_gib_policy": 8,
+      "files": [
+        { "path": "models/qwen3-asr/conv_frontend.onnx", "sha256": "d22dc4423e0940e49884e903d2ea2f7e5567c14fc1aed97e4e26d6b8f208ef9e" },
+        { "path": "models/qwen3-asr/encoder.int8.onnx", "sha256": "60748d3e6744a57c9c91e1b17424a6c2990567e8adceb0783940c03ed98fa9d9" },
+        { "path": "models/qwen3-asr/decoder.int8.onnx", "sha256": "4f6885be5959ae26af3089d38ee7972c5fafbeeb1cf8d5e76eab6d8b61ca5771" },
+        { "path": "models/qwen3-asr/tokenizer/vocab.json", "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910" }
+      ],
+      "decision_history": [
+        { "version": "v0.8.0", "status": "added_multilingual", "reason": "Avoided Whisper Arabic/Urdu script drift on Hindi/Indian English" },
+        { "version": "v0.9.1", "status": "pulled_from_primary_en", "reason": "Generative decoder could autocomplete clipped English questions; retained as 3.0s Auto probe and sub-24 GiB Hindi fallback" }
+      ],
+      "known_limitations": ["Lower Devanagari accuracy than 1.7B", "May emit <asr_text> prefix stripped by stripQwenASRPrefix"]
+    },
+    {
+      "model_id": "qwen3-asr-1.7b-int8",
+      "name": "Qwen3-ASR 1.7B INT8",
+      "family": "qwen3-asr",
+      "revision": "chinayin/sherpa-onnx-qwen3-asr-1.7B-int8@v26.12.5",
+      "quantization": "int8_dynamic_external_data",
+      "params_approx": "1.7B",
+      "disk_size_bytes": 2404344232,
+      "runtime": "sherpa-onnx-v2.0.4/onnxruntime-cpu",
+      "supported_languages": ["hi", "en", "multilingual"],
+      "inference_modes": ["offline_commit"],
+      "memory_mib_measured": null,
+      "memory_mib_estimated": 2600,
+      "license": "Apache-2.0",
+      "roles": ["primary_hi", "fallback_hinglish"],
+      "source_url": "https://huggingface.co/chinayin/sherpa-onnx-qwen3-asr-1.7B-int8",
+      "production_eligible": true,
+      "min_ram_gib_policy": 24,
+      "files": [
+        { "path": "models/qwen3-asr-1.7b/conv_frontend.onnx", "sha256": "2380318bb3a77d2851e72d7abac7b33ae589da121c21588a8a404cbc13ab49ff" },
+        { "path": "models/qwen3-asr-1.7b/encoder.int8.onnx", "sha256": "c398a0edd089cc457299e5e32136e3293ec83745d55de1eb4e77a82d0ca0e27a" },
+        { "path": "models/qwen3-asr-1.7b/decoder.int8.onnx", "sha256": "9389efd90eb0fcab1d77beb96113f9fce2a351c84affaaa35501293a8ef93f6a" },
+        { "path": "models/qwen3-asr-1.7b/decoder.int8.onnx.data", "sha256": "76b4d62c16265eaeacefdf9ee329b189b94647b70e7c79d74b2978ea6575ca21" },
+        { "path": "models/qwen3-asr-1.7b/tokenizer/vocab.json", "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910" }
+      ],
+      "decision_history": [
+        { "version": "v0.9.0", "status": "selected_hi_hinglish", "reason": "Highest Devanagari accuracy on Hindi" },
+        { "version": "v0.10.0", "status": "kept_hi_pulled_primary_hinglish", "reason": "Converted embedded English tech terms in Hinglish to phonetic Devanagari; moved to Hinglish fallback behind Whisper Turbo" }
+      ],
+      "known_limitations": ["Requires >=24 GiB physical RAM policy", "Can hit 512-token loop on unsplit continuous phrases if pause cuts are lost"]
+    },
+    {
+      "model_id": "whisper-large-v3-turbo-int8",
+      "name": "Whisper Large v3 Turbo INT8",
+      "family": "whisper",
+      "revision": "sherpa-onnx-whisper-turbo",
+      "quantization": "int8",
+      "params_approx": "809M",
+      "disk_size_bytes": 1037438452,
+      "runtime": "sherpa-onnx-v2.0.4/onnxruntime-cpu",
+      "supported_languages": ["multilingual", "hinglish", "en", "hi", "es", "pt"],
+      "inference_modes": ["offline_commit"],
+      "memory_mib_measured": null,
+      "memory_mib_estimated": 1200,
+      "license": "MIT",
+      "roles": ["primary_hinglish", "fallback_commit"],
+      "source_url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-turbo.tar.bz2",
+      "production_eligible": true,
+      "min_ram_gib_policy": 8,
+      "files": [
+        { "path": "models/whisper-turbo/turbo-encoder.int8.onnx", "sha256": "b02dcdf54f348741e93fe732b67d933c8dcb6735655f710640143081db38878b" },
+        { "path": "models/whisper-turbo/turbo-decoder.int8.onnx", "sha256": "20accd02388482eb3a46bd615631adfdc85e1eb2c7db9ea3f02a40ffe6b81547" },
+        { "path": "models/whisper-turbo/turbo-tokens.txt", "sha256": "b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126" }
+      ],
+      "decision_history": [
+        { "version": "v0.7.0", "status": "added_quality_commit", "reason": "Upgraded from Whisper Small for 16 GB+ Macs" },
+        { "version": "v0.10.0", "status": "selected_primary_hinglish", "reason": "Preserves embedded Latin technical terms inside Hindi syntax (reported 35.91% -> 9.15% WER with Qwen3-1.7B fallback)" }
+      ],
+      "known_limitations": ["128-mel architecture incompatible with 80-mel Whisper SLID", "Can drop opening Hinglish clause inside English-dominant chunks", "Long Hinglish controls remain 28.9%-34.7% WER"]
+    },
+    {
+      "model_id": "whisper-small",
+      "name": "Whisper Small",
+      "family": "whisper",
+      "revision": "sherpa-onnx-whisper-small",
+      "quantization": "fp32_and_int8_present_fp32_selected_for_commit_int8_for_slid",
+      "params_approx": "244M",
+      "disk_size_bytes": 1344966809,
+      "runtime": "sherpa-onnx-v2.0.4/onnxruntime-cpu",
+      "supported_languages": ["multilingual"],
+      "inference_modes": ["offline_commit", "slid"],
+      "memory_mib_measured": null,
+      "memory_mib_estimated": 600,
+      "license": "MIT",
+      "roles": ["fallback_compact", "language_identification"],
+      "source_url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-small.tar.bz2",
+      "production_eligible": true,
+      "min_ram_gib_policy": 0,
+      "files": [
+        { "path": "models/whisper/small-encoder.onnx", "sha256": "119bd1e8ba0524baee1687f6b22bf0abd2fe539549cd000734edbca81c66751e" },
+        { "path": "models/whisper/small-decoder.onnx", "sha256": "a4165cca5c77e381938c0e111032a384901b1e434ae2ad948859035392d21d2c" },
+        { "path": "models/whisper/small-encoder.int8.onnx", "sha256": "4cbe7b22fa9026b843b60a68640c747de05bafb1a11b57edc0e66c232d9f33a9" },
+        { "path": "models/whisper/small-decoder.int8.onnx", "sha256": "acad50b5c782696e91b55914cc5ab4f756f1532f76e22aa6fc615f39fb69a8ee" },
+        { "path": "models/whisper/small-tokens.txt", "sha256": "b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126" }
+      ],
+      "decision_history": [
+        { "version": "v0.2.0", "status": "selected_initial_commit", "reason": "Default multilingual commit model" },
+        { "version": "v0.7.0", "status": "demoted_to_compact_and_slid", "reason": "Replaced by Parakeet/Whisper Turbo/Qwen3 on 8GB+ quality modes" }
+      ],
+      "known_limitations": ["sherpa-onnx v2.0.4 Go wrapper comments out SLID result free call when SLID Compute runs"]
+    },
+    {
+      "model_id": "silero-vad",
+      "name": "Silero VAD",
+      "family": "vad",
+      "revision": "silero_vad.onnx",
+      "quantization": "fp32",
+      "params_approx": "0.6M",
+      "disk_size_bytes": 643854,
+      "runtime": "sherpa-onnx-v2.0.4/onnxruntime-cpu",
+      "supported_languages": ["universal"],
+      "inference_modes": ["vad"],
+      "memory_mib_measured": null,
+      "memory_mib_estimated": 20,
+      "license": "MIT",
+      "roles": ["vad"],
+      "source_url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx",
+      "production_eligible": true,
+      "min_ram_gib_policy": 0,
+      "files": [
+        { "path": "models/vad/silero_vad.onnx", "sha256": "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6" }
+      ],
+      "decision_history": [
+        { "version": "v0.6.0", "status": "selected_vad", "reason": "Prevented silence hallucinations" }
+      ],
+      "known_limitations": []
+    }
+  ]
+}

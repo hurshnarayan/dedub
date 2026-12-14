@@ -187,3 +187,40 @@ GODEBUG=gctrace=1 just -f Measure.just isolate "$PWD/diagnose-memory-final" resu
 ```
 
 4. After verifying the latency fix, run focused race and regression tests, complete provisioning and its policy tests, add the exact privacy ignore rule, run the new insertion tests and compatible live application checks, and update README, ARCHITECTURE, agent rules as needed, TODO and changelog. Keep v0.10.0 pending final release verification. Run `just test`, `just smoke`, `just eval` with cached models and downloads disabled, and bundle/signature verification in scratch. A staged bundle must contain real resources and not symlinks back into the workspace. No commit, push, branch change or installed app replacement. The permanent benchmark system remains out of scope.
+
+
+---
+
+## Permanent Benchmarking Infrastructure (Branch `feature/benchmarking-infrastructure`, Base `8cb5741`)
+
+### Current objective & phase
+
+- **Phase 1: Reliable Foundation** (approved by user 2026-12-15).
+- Goal: Establish versioned schemas, dataset manifests, model/hardware registries, verified build provenance, real `dedub-core` stdio benchmark runner with crash/interrupt recovery, extended S/I/D Unicode scorer, matched comparisons, typed allowlisted exports, stabilization evidence import, `justfile` integration, permanent agent rules, and real baseline runs on M4 Max.
+
+### Completed (Phase 1)
+
+- [x] Inspected repository (`8cb5741`, `v0.10.0`) and stabilization artifacts (`/Users/harsh/personal/go-projects/dedub-stabilization.NEnT3Lis/`, 160 files).
+- [x] Architectural proposal approved with 12 required refinements.
+- [x] Step 1: Initialized `benchmarks/` structure, `.gitignore` (`benchmarks/local/`), `benchmarks/METHODOLOGY.md`, `benchmarks/SCHEMA.md`, `benchmarks/CHANGELOG.md`, `benchmarks/hardware.csv`, `benchmarks/models.json` (verified file SHA-256s), `benchmarks/datasets/registry.csv`, `benchmarks/datasets/manifests/pack-core.jsonl` (16 tracked fixtures with SHA-256s and duplicate detection), and `benchmarks/releases/index.csv`.
+
+- [x] Step 2: Extended `core/internal/eval` (`eval.go`, `scoring.go`, `eval_test.go`) with 24-bit PCM stereo/mono WAV loading (`LoadWAV`), Levenshtein DP backtrace (`CompareDetailed`, `DetailedEditCounts`, `ReferenceCoverage`), and parity tests. `go test -v ./internal/eval` passed (6/6 tests).
+
+- [x] Step 3: Added zero-overhead optional `metricsCollector` (`core/internal/engine/observer.go`, `transcriber.go`), `dedub-core -build-info` and optional `hello.metrics` / `ping.stats` protocol extensions (`core/cmd/dedub-core/main.go`), build-time `-ldflags` provenance in `core/internal/version/version.go` and `justfile`. Passed `go test -race ./internal/engine -run "TestMetricsCollector|TestOnlineStreamLifetime"`.
+
+- [x] Step 4: Implemented `core/internal/bench` (`schema.go`, `provenance.go`, `datasets.go`, `lock_recovery.go`, `runner.go`, `aggregate.go`, `compare.go`, `import_stab.go`, `bench_test.go`). Passed `go test -race -v ./internal/bench` (4/4 test suites).
+- [x] Step 5: Wired `core/cmd/dedub-bench/main.go`, `justfile` `bench-*` recipes, and added `§8 Benchmarking and evidence preservation` identically to `Agents.md`, `Qwen.md`, and `Gemini.md`.
+
+- [x] Step 6: Full Phase 1 verification complete:
+  - `just bench-validate`: valid (`1` dataset `pack-core@v1`, `16` recordings, `3` shared `audio_sha256` duplicate groups flagged, `0` errors).
+  - `just bench-import-stabilization`: imported 7 historical stabilization runs into `benchmarks/local/imported/` and `benchmarks/releases/v0.10.0-stabilization/`.
+  - Controlled `v0.10.0` quick baseline (`20261214T230751Z-8cb5741-quick-9524`, 3 reps, `48` evals / `13` unique clips, `metrics` enabled): `48/48` OK (`0` failures, `0` restarts), `auto [en,hi]` `0.00%` NormWER (`18/18` EN LID, `9/9` HI LID), `en` `1.30%` NormWER (`119.0 ms` p50), `hi` `0.00%` (`830.6 ms` p50), `hinglish` `0.00%` (`788.7 ms` p50); sanitized summary published to `benchmarks/releases/v0.10.0/20261214T230751Z-8cb5741-quick-9524/`.
+  - Paired uninstrumented overhead check (`20261214T230841Z-8cb5741-quick-837f`, 3 reps, `--no-metrics`): identical accuracy (`48/48` OK), `en` overall matched `0.90%` NormWER (`232.9 ms` vs `232.7 ms` Stop p50), `hi` `0.00%` (`801.7 ms` vs `787.4 ms`), `hinglish` `0.00%` (`832.0 ms` vs `788.7 ms`) — within normal run-to-run variance, zero measurable instrumentation penalty.
+  - Real `SIGKILL` interruption and resume test (`20261214T231003Z-8cb5741-targeted-6e81`): killed after 2 results, recovered stale lockless `running` state via `resume`, completed `15/15` unique keys with zero duplicates.
+  - Existing production verification: `GOPROXY=off just test` (Go `bench`, `engine`, `eval`, `packs` + 15/15 Swift tests), `GOPROXY=off just smoke`, `GOPROXY=off just eval`, and `go test -race` across `internal/eval`, `internal/bench`, `internal/packs`, and `internal/engine` (`TestMetricsCollector|TestOnlineStreamLifetime|TestReconfigureModelsWithPendingPreview|TestAutoLanguageRealAudioEnVsHi`) all passed.
+  - Privacy audit: `git status` confirms `.testvoices/`, `/hindi-test1-expected-output.txt`, and `benchmarks/local/` remain excluded; `benchmarks/releases/` contains zero transcripts, local paths, or private hashes.
+
+### Phase 1 Milestone & Next
+
+- **Completed**: Phase 1 (Reliable Foundation). Good milestone to review and optionally commit on `feature/benchmarking-infrastructure`.
+- **Next (awaiting user review and approval)**: Begin Phase 2 (Automated Engineering Analysis: per-chunk/per-stage tracing, failure taxonomy & registry, experiment registry, repeated-session memory runner, configurable regression gates, targeted queries, and auto-generated `benchmarks/OVERVIEW.md`).

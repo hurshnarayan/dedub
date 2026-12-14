@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unicode"
 
 	sherpa "github.com/k2-fsa/sherpa-onnx-go/v2/sherpa_onnx"
@@ -72,6 +73,8 @@ type Transcriber struct {
 	sessionWords  []string
 	mergedVocab   atomic.Pointer[Vocabulary]
 	stripFillers  atomic.Bool
+	metrics       atomic.Pointer[metricsCollector]
+	lastRawText   string
 }
 
 const (
@@ -477,6 +480,10 @@ func pickFilePreferInt8(dir, pattern string) (string, error) {
 // cleared temporary screen vocabulary, and background live-preview + pause-chunk workers.
 func (t *Transcriber) Begin() {
 	t.Cancel()
+	if m := t.metrics.Load(); m != nil {
+		m.reset()
+		t.lastRawText = ""
+	}
 	if t.online == nil {
 		return
 	}
@@ -907,6 +914,58 @@ func (t *Transcriber) ActiveModelName() string {
 	}
 }
 
+// SetMetricsEnabled turns optional per-session timing and model-call metrics
+// collection on or off. When disabled (production default), hot paths pay only
+// an atomic pointer nil check with zero allocations.
+func (t *Transcriber) SetMetricsEnabled(enabled bool) {
+	if enabled {
+		if t.metrics.Load() == nil {
+			t.metrics.Store(&metricsCollector{enabled: true})
+		}
+		return
+	}
+	t.metrics.Store(nil)
+	t.lastRawText = ""
+}
+
+// LastMetrics returns the collected metrics and pre-postProcess raw commit text
+// for the most recent Stop() when metrics collection is enabled.
+func (t *Transcriber) LastMetrics() (SessionMetrics, string, bool) {
+	m := t.metrics.Load()
+	if m == nil {
+		return SessionMetrics{}, "", false
+	}
+	return m.snapshot(), t.lastRawText, true
+}
+
+// ResolvedConfig returns the active configuration and resolved model artifact
+// labels currently held by this Transcriber.
+func (t *Transcriber) ResolvedConfig() ResolvedConfig {
+	t.offlineMu.Lock()
+	cfg := ResolvedConfig{
+		PackLanguage:            t.packLanguage,
+		AllowedLanguages:        t.autoLang.Allowed(),
+		QualityMode:             t.qualityMode,
+		ModelPolicy:             t.hw.ModelPolicy(t.qualityMode),
+		Threads:                 t.hw.Threads,
+		StripFillers:            t.stripFillers.Load(),
+		StreamingModel:          modelLabelFromDir(filepath.Join(t.modelsDir, "streaming")),
+		WhisperModel:            modelLabelFromDir(t.whisperDir),
+		ParakeetModel:           modelLabelFromDir(t.parakeetDir),
+		Qwen3Model:              modelLabelFromDir(t.qwen3Dir),
+		Qwen3HiModel:            modelLabelFromDir(t.qwen3HiDir),
+		SileroVADLoaded:         t.vad != nil && t.vad.vad != nil,
+		SileroThreshold:         sileroThreshold,
+		MaxOfflineSeconds:       maxOfflineSeconds,
+		QwenMaxTotalLen:         1024,
+		QwenMaxNewTokens:        qwenMaxNewTokens,
+		WhisperMaxContextTokens: 224,
+		LIDPrefixMaxSeconds:     float64(lidPrefixMaxSamples) / float64(SampleRate),
+	}
+	t.offlineMu.Unlock()
+	return cfg
+}
+
 // LastDetectedLanguage returns the language resolved during the active/last utterance.
 func (t *Transcriber) LastDetectedLanguage() string {
 	return t.sessionLang
@@ -1040,8 +1099,17 @@ func (t *Transcriber) detectSpokenLanguage(samples []float32, preview *liveSessi
 	if len(samples) < minCommitSamples || preview.stopped() {
 		return ""
 	}
+	m := t.metrics.Load()
+	var lockStart time.Time
+	if m != nil {
+		lockStart = time.Now()
+	}
 	t.slidMu.Lock()
 	defer t.slidMu.Unlock()
+	var lockWaitMS float64
+	if m != nil {
+		lockWaitMS = msSince(lockStart)
+	}
 	if t.slid == nil || preview.stopped() {
 		return ""
 	}
@@ -1055,11 +1123,41 @@ func (t *Transcriber) detectSpokenLanguage(samples []float32, preview *liveSessi
 	}
 	defer sherpa.DeleteOfflineStream(s)
 	s.AcceptWaveform(SampleRate, clip)
+	var decodeStart time.Time
+	if m != nil {
+		decodeStart = time.Now()
+	}
 	res := t.slid.Compute(s)
+	var decodeMS float64
+	if m != nil {
+		decodeMS = msSince(decodeStart)
+	}
 	if res == nil {
+		if m != nil {
+			m.recordCall(ModelCallMetric{
+				Model:       "slid",
+				Stage:       "lid",
+				Samples:     len(clip),
+				LockWaitMS:  lockWaitMS,
+				DecodeMS:    decodeMS,
+				Provisional: preview != nil,
+			})
+		}
 		return ""
 	}
-	return NormalizeLanguageCode(res.Lang)
+	lang := NormalizeLanguageCode(res.Lang)
+	if m != nil {
+		m.recordCall(ModelCallMetric{
+			Model:        "slid",
+			Stage:        "lid",
+			Samples:      len(clip),
+			LockWaitMS:   lockWaitMS,
+			DecodeMS:     decodeMS,
+			Provisional:  preview != nil,
+			DetectedLang: lang,
+		})
+	}
+	return lang
 }
 
 func (t *Transcriber) detectAndResolveLanguage(samples []float32) (string, bool) {
@@ -1321,10 +1419,19 @@ func (t *Transcriber) decodeWhisperWithCap(samples []float32, langOpt, maxTokPer
 	const leadingSilenceSamples = SampleRate / 100
 	padded := make([]float32, leadingSilenceSamples+len(samples)+trailingSilenceSamples)
 	copy(padded[leadingSilenceSamples:], samples)
+	m := t.metrics.Load()
+	var lockStart time.Time
+	if m != nil {
+		lockStart = time.Now()
+	}
 	if !t.lockOfflineFor(preview) {
 		return "", ""
 	}
 	defer t.offlineMu.Unlock()
+	var lockWaitMS float64
+	if m != nil {
+		lockWaitMS = msSince(lockStart)
+	}
 	if t.offline == nil {
 		return "", ""
 	}
@@ -1337,9 +1444,30 @@ func (t *Transcriber) decodeWhisperWithCap(samples []float32, langOpt, maxTokPer
 	s.SetOption("max_tokens_per_second", maxTokPerSec)
 	s.SetOption("max_context_tokens", "224")
 	s.AcceptWaveform(SampleRate, padded)
+	var decodeStart time.Time
+	if m != nil {
+		decodeStart = time.Now()
+	}
 	t.offline.Decode(s)
 	r := s.GetResult()
-	return strings.TrimSpace(r.Text), NormalizeLanguageCode(r.Lang)
+	lang := NormalizeLanguageCode(r.Lang)
+	if m != nil {
+		stage := "commit"
+		if preview != nil {
+			stage = "preview"
+		}
+		m.recordCall(ModelCallMetric{
+			Model:        modelLabelFromDir(t.whisperDir),
+			Stage:        stage,
+			Samples:      len(samples),
+			LockWaitMS:   lockWaitMS,
+			DecodeMS:     msSince(decodeStart),
+			Tokens:       len(r.Tokens),
+			Provisional:  preview != nil,
+			DetectedLang: lang,
+		})
+	}
+	return strings.TrimSpace(r.Text), lang
 }
 
 func (t *Transcriber) decodeAutoConstrained(samples []float32, preview *liveSession) (string, string, bool) {
@@ -1557,15 +1685,28 @@ func (t *Transcriber) decodeQwen3With(samples []float32, preferLarge bool, previ
 	const leadingSilenceSamples = SampleRate / 100
 	padded := make([]float32, leadingSilenceSamples+len(samples)+trailingSilenceSamples)
 	copy(padded[leadingSilenceSamples:], samples)
+	m := t.metrics.Load()
+	var lockStart time.Time
+	if m != nil {
+		lockStart = time.Now()
+	}
 	if !t.lockOfflineFor(preview) {
 		return ""
 	}
 	defer t.offlineMu.Unlock()
+	var lockWaitMS float64
+	if m != nil {
+		lockWaitMS = msSince(lockStart)
+	}
 	rec := t.qwen3
+	modelDir := t.qwen3Dir
 	if preferLarge || rec == nil {
-		rec = t.qwen3Hi
-		if rec == nil {
+		if t.qwen3Hi != nil {
+			rec = t.qwen3Hi
+			modelDir = t.qwen3HiDir
+		} else {
 			rec = t.qwen3
+			modelDir = t.qwen3Dir
 		}
 	}
 	if rec == nil {
@@ -1574,8 +1715,29 @@ func (t *Transcriber) decodeQwen3With(samples []float32, preferLarge bool, previ
 	s := sherpa.NewOfflineStream(rec)
 	defer sherpa.DeleteOfflineStream(s)
 	s.AcceptWaveform(SampleRate, padded)
+	var decodeStart time.Time
+	if m != nil {
+		decodeStart = time.Now()
+	}
 	rec.Decode(s)
-	return qwenTranscript(s.GetResult(), preview != nil)
+	r := s.GetResult()
+	if m != nil {
+		stage := "commit"
+		if preview != nil {
+			stage = "preview"
+		}
+		m.recordCall(ModelCallMetric{
+			Model:          modelLabelFromDir(modelDir),
+			Stage:          stage,
+			Samples:        len(samples),
+			LockWaitMS:     lockWaitMS,
+			DecodeMS:       msSince(decodeStart),
+			Tokens:         len(r.Tokens),
+			TruncationWarn: len(r.Tokens) >= qwenMaxNewTokens,
+			Provisional:    preview != nil,
+		})
+	}
+	return qwenTranscript(r, preview != nil)
 }
 
 func inferQwenAutoLang(text string, allowed []string) string {
@@ -1626,19 +1788,48 @@ func (t *Transcriber) tryParakeet(samples []float32, lang string, preview *liveS
 	}
 	padded := make([]float32, len(samples)+trailingSilenceSamples)
 	copy(padded, samples)
+	m := t.metrics.Load()
+	var lockStart time.Time
+	if m != nil {
+		lockStart = time.Now()
+	}
 	if !t.lockOfflineFor(preview) {
 		return "", false
 	}
 	defer t.offlineMu.Unlock()
+	var lockWaitMS float64
+	if m != nil {
+		lockWaitMS = msSince(lockStart)
+	}
 	parakeet := t.parakeet
 	if parakeet == nil {
 		return "", false
 	}
 	s := sherpa.NewOfflineStream(parakeet)
 	s.AcceptWaveform(SampleRate, padded)
+	var decodeStart time.Time
+	if m != nil {
+		decodeStart = time.Now()
+	}
 	parakeet.Decode(s)
 	r := s.GetResult()
 	sherpa.DeleteOfflineStream(s)
+	if m != nil {
+		stage := "commit"
+		if preview != nil {
+			stage = "preview"
+		}
+		m.recordCall(ModelCallMetric{
+			Model:        modelLabelFromDir(t.parakeetDir),
+			Stage:        stage,
+			Samples:      len(samples),
+			LockWaitMS:   lockWaitMS,
+			DecodeMS:     msSince(decodeStart),
+			Tokens:       len(r.Tokens),
+			Provisional:  preview != nil,
+			DetectedLang: NormalizeLanguageCode(lang),
+		})
+	}
 	txt := strings.TrimSpace(r.Text)
 	if txt == "" || hasUnexpectedCyrillic(txt, lang) {
 		return "", false
@@ -1833,6 +2024,9 @@ func (t *Transcriber) Stop() string {
 	if t.stream == nil {
 		return ""
 	}
+	m := t.metrics.Load()
+	var chunkDrainMS, previewJoinMS, assembleMS, postProcessMS float64
+
 	var chunkResults []chunkResult
 	var tailCuts []int
 	sealedEnd := 0
@@ -1842,12 +2036,26 @@ func (t *Transcriber) Stop() string {
 	if t.chunks != nil {
 		sealedEnd = t.chunks.sealedEnd
 		tailCuts = t.chunks.pendingCuts
+		var drainStart time.Time
+		if m != nil {
+			drainStart = time.Now()
+		}
 		chunkResults = t.chunks.finish()
+		if m != nil {
+			chunkDrainMS = msSince(drainStart)
+		}
 		t.chunks = nil
 	}
 
 	if t.live != nil {
+		var joinStart time.Time
+		if m != nil {
+			joinStart = time.Now()
+		}
 		t.live.finish()
+		if m != nil {
+			previewJoinMS = msSince(joinStart)
+		}
 		t.live.mu.Lock()
 		if len(chunkResults) == 0 && t.live.detectedLang != "" && !t.live.fellBack {
 			t.sessionLang = t.live.detectedLang
@@ -1867,6 +2075,10 @@ func (t *Transcriber) Stop() string {
 	}()
 
 	if len(buf) < minCommitSamples || DigitalSilence(buf) {
+		if m != nil {
+			t.lastRawText = ""
+			m.setStopTimings(len(buf), chunkDrainMS, previewJoinMS, 0, 0, len(chunkResults), false)
+		}
 		return ""
 	}
 	buf = NormalizeSpeech(buf)
@@ -1876,6 +2088,10 @@ func (t *Transcriber) Stop() string {
 	fellBack := false
 
 	var text string
+	var assembleStart time.Time
+	if m != nil {
+		assembleStart = time.Now()
+	}
 	if len(chunkResults) == 0 {
 		var heardLang string
 		if isAuto {
@@ -1904,6 +2120,9 @@ func (t *Transcriber) Stop() string {
 			}
 		}
 	}
+	if m != nil {
+		assembleMS = msSince(assembleStart)
+	}
 
 	if isAuto && resolvedLang != "" && !strings.EqualFold(resolvedLang, "auto") {
 		t.sessionLang = resolvedLang
@@ -1915,7 +2134,17 @@ func (t *Transcriber) Stop() string {
 		t.sessionLang = norm
 	}
 
-	return t.postProcess(text, buf, resolvedLang)
+	var postStart time.Time
+	if m != nil {
+		t.lastRawText = text
+		postStart = time.Now()
+	}
+	finalText := t.postProcess(text, buf, resolvedLang)
+	if m != nil {
+		postProcessMS = msSince(postStart)
+		m.setStopTimings(len(buf), chunkDrainMS, previewJoinMS, assembleMS, postProcessMS, len(chunkResults), fellBack || t.sessionFell)
+	}
+	return finalText
 }
 
 func (t *Transcriber) decodeWholeAuto(buf []float32) (string, string, bool) {

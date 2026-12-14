@@ -1,0 +1,92 @@
+{
+  "schema_version": 1,
+  "run_id": "hist-v0.10.0-queued-fix-private-hi-paced",
+  "record_type": "imported_historical",
+  "benchmark_type": "historical_private_long",
+  "status": "completed",
+  "started_at": "",
+  "runner_version": "stabilization-isolate-py",
+  "scoring_version": "scoring-v1-nfc",
+  "methodology_version": "pre-methodology-v1",
+  "app_version": "v0.10.0-stabilization",
+  "git_commit": "72e5993-to-8cb5741",
+  "git_dirty": "true",
+  "build_kind": "trace-queued-fix",
+  "provenance_status": "imported_stabilization_artifact",
+  "instrumentation_level": "trace",
+  "hardware_class": "mac16_9-high-36gb",
+  "hardware_kind": "physical",
+  "unified_ram_gib": 36,
+  "logical_cpus": 14,
+  "datasets": [
+    {
+      "dataset_id": "stabilization-artifact",
+      "revision": "2026-12-15",
+      "partition": "historical",
+      "visibility": "private",
+      "recording_count": 1
+    }
+  ],
+  "configurations": [
+    {
+      "config_id": "hist-hi-paced",
+      "pack_language": "hi",
+      "model_quality": "auto",
+      "pacing": "paced"
+    }
+  ],
+  "cold_start_ms": 4916.27,
+  "initial_rss_mib": 9268.06,
+  "process_restart_count": 0,
+  "total_evaluations": 1,
+  "unique_audio_count": 1,
+  "ok_count": 1,
+  "failed_count": 0,
+  "groups": [
+    {
+      "config_id": "hist-hi-paced",
+      "language": "hi",
+      "pacing": "paced",
+      "evaluations": 1,
+      "unique_audio_count": 1,
+      "ok_count": 1,
+      "failed_count": 0,
+      "ref_words_total": 144,
+      "ref_chars_total": 630,
+      "strict_wer": 0.4375,
+      "strict_cer": 0.15159944367176634,
+      "normalized_wer": 0.13194444444444445,
+      "normalized_cer": 0.03492063492063492,
+      "legacy_wer": 0.02830188679245283,
+      "legacy_cer": 0.014344262295081968,
+      "exact_match_count": 0,
+      "lid_tested": 0,
+      "lid_correct": 0,
+      "fallback_count": 0,
+      "script_error_count": 0,
+      "truncation_warning_count": 0,
+      "silence_tested": 0,
+      "silence_false_transcriptions": 0,
+      "stop_to_final_latency": {
+        "count": 1,
+        "mean_ms": 1101.67,
+        "median_ms": 1101.67,
+        "min_ms": 1101.67,
+        "max_ms": 1101.67,
+        "percentile_notes": "p95/p99 omitted (n=1 \u003c 20)"
+      },
+      "wall_latency": {
+        "count": 1,
+        "mean_ms": 82706.86,
+        "median_ms": 82706.86,
+        "min_ms": 82706.86,
+        "max_ms": 82706.86,
+        "percentile_notes": "p95/p99 omitted (n=1 \u003c 20)"
+      },
+      "mean_wall_rtf": 1.014,
+      "mean_stop_to_final_ratio": 0.0135,
+      "sampled_peak_rss_mib": 12083.72
+    }
+  ],
+  "notes": "81.56s studio Hindi recording (real-time paced) on traced queued-fix build; imported from resume-queued-paced.jsonl"
+}

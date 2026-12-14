@@ -1,0 +1,3 @@
+hardware_id,kind,machine_model,chip,logical_cpus,perf_cpus,eff_cpus,gpu_cores,unified_ram_gib,macos_version,notes
+mac16_9-m4max-36gb,physical,Mac16_9,Apple M4 Max,14,10,4,32,36,26.5.1,Primary development Mac Studio; high tier (7 inference threads)
+sim-8gb-policy-m4max,simulated_policy,Mac16_9,Apple M4 Max,14,10,4,32,36,26.5.1,Simulated ModelPolicy only via quality=compact; NOT physical 8 GB hardware

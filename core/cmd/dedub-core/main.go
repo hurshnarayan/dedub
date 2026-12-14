@@ -13,26 +13,43 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"dedub/core/internal/engine"
 	"dedub/core/internal/packs"
 	"dedub/core/internal/version"
 )
 
+type runtimeStats struct {
+	HeapAlloc  uint64 `json:"heapAlloc"`
+	HeapInuse  uint64 `json:"heapInuse"`
+	HeapSys    uint64 `json:"heapSys"`
+	StackInuse uint64 `json:"stackInuse"`
+	NumGC      uint32 `json:"numGC"`
+	Goroutines int    `json:"goroutines"`
+}
+
 type msg struct {
-	Type       string                  `json:"type"`
-	PCM        []float32               `json:"pcm,omitempty"`
-	Text       string                  `json:"text,omitempty"`
-	SampleRate int                     `json:"sampleRate,omitempty"`
-	Words      []string                `json:"words,omitempty"`
-	Languages  []string                `json:"languages,omitempty"`
-	Language   string                  `json:"language,omitempty"`
-	Lang       string                  `json:"lang,omitempty"`
-	Mode       string                  `json:"mode,omitempty"`
-	Model      string                  `json:"model,omitempty"`
-	Hardware   *engine.HardwareProfile `json:"hardware,omitempty"`
-	Version    string                  `json:"version,omitempty"`
-	Enabled    *bool                   `json:"enabled,omitempty"`
+	Type        string                  `json:"type"`
+	PCM         []float32               `json:"pcm,omitempty"`
+	Text        string                  `json:"text,omitempty"`
+	RawText     string                  `json:"rawText,omitempty"`
+	SampleRate  int                     `json:"sampleRate,omitempty"`
+	Words       []string                `json:"words,omitempty"`
+	Languages   []string                `json:"languages,omitempty"`
+	Language    string                  `json:"language,omitempty"`
+	Lang        string                  `json:"lang,omitempty"`
+	Mode        string                  `json:"mode,omitempty"`
+	Model       string                  `json:"model,omitempty"`
+	Hardware    *engine.HardwareProfile `json:"hardware,omitempty"`
+	Version     string                  `json:"version,omitempty"`
+	Enabled     *bool                   `json:"enabled,omitempty"`
+	MetricsFlag *bool                   `json:"metrics,omitempty"`
+	StatsFlag   bool                    `json:"stats,omitempty"`
+	Build       *version.BuildInfo      `json:"build,omitempty"`
+	Config      *engine.ResolvedConfig  `json:"config,omitempty"`
+	Metrics     *engine.SessionMetrics  `json:"metricsData,omitempty"`
+	Stats       *runtimeStats           `json:"statsData,omitempty"`
 }
 
 func main() {
@@ -41,10 +58,15 @@ func main() {
 	defaultLang := flag.String("pack", "en", "initial language pack")
 	policyMode := flag.String("model-policy", "", "print model eligibility for a quality mode and exit")
 	showVersion := flag.Bool("version", false, "print version and exit")
+	showBuildInfo := flag.Bool("build-info", false, "print JSON build provenance and exit")
 	flag.Parse()
 
 	if *showVersion {
 		fmt.Printf("dedub-core %s\n", version.Version)
+		return
+	}
+	if *showBuildInfo {
+		_ = json.NewEncoder(os.Stdout).Encode(version.Info())
 		return
 	}
 	if *policyMode != "" {
@@ -67,6 +89,7 @@ func main() {
 	lastPartialLang := ""
 	activeLang := *defaultLang
 	stripFillers := true
+	metricsEnabled := false
 	modelQuality := "auto"
 	var allowedLanguages []string
 	var packWords []string
@@ -74,13 +97,20 @@ func main() {
 
 	emitReady := func() {
 		hw := tr.Hardware()
-		emit(msg{
+		outMsg := msg{
 			Type:     "ready",
 			Language: activeLang,
 			Model:    tr.ActiveModelName(),
 			Hardware: &hw,
 			Version:  version.Version,
-		})
+		}
+		if metricsEnabled {
+			bi := version.Info()
+			cfg := tr.ResolvedConfig()
+			outMsg.Build = &bi
+			outMsg.Config = &cfg
+		}
+		emit(outMsg)
 	}
 
 	applyPack := func(lang string) error {
@@ -133,6 +163,9 @@ func main() {
 		switch m.Type {
 		case "hello":
 			_ = applyPack(activeLang)
+			if m.MetricsFlag != nil {
+				metricsEnabled = *m.MetricsFlag
+			}
 			if tr == nil {
 				var err error
 				if m.Mode != "" {
@@ -144,10 +177,13 @@ func main() {
 					continue
 				}
 				defer tr.Close()
+				tr.SetMetricsEnabled(metricsEnabled)
 				tr.SetStripFillers(stripFillers)
 				tr.SetAllowedLanguages(allowedLanguages)
 				merged := append(append([]string(nil), packWords...), customWords...)
 				tr.SetVocabulary(merged)
+			} else if m.MetricsFlag != nil {
+				tr.SetMetricsEnabled(metricsEnabled)
 			}
 			emitReady()
 		case "fillers":
@@ -236,9 +272,29 @@ func main() {
 			lastPartial = ""
 			lastPartialLang = ""
 			finalText := tr.Stop()
-			emit(msg{Type: "final", Text: finalText, Lang: tr.LastDetectedLanguage()})
+			outMsg := msg{Type: "final", Text: finalText, Lang: tr.LastDetectedLanguage()}
+			if metricsEnabled {
+				if sm, raw, ok := tr.LastMetrics(); ok {
+					outMsg.RawText = raw
+					outMsg.Metrics = &sm
+				}
+			}
+			emit(outMsg)
 		case "ping":
-			emit(msg{Type: "pong"})
+			outMsg := msg{Type: "pong"}
+			if m.StatsFlag {
+				var mem runtime.MemStats
+				runtime.ReadMemStats(&mem)
+				outMsg.Stats = &runtimeStats{
+					HeapAlloc:  mem.HeapAlloc,
+					HeapInuse:  mem.HeapInuse,
+					HeapSys:    mem.HeapSys,
+					StackInuse: mem.StackInuse,
+					NumGC:      mem.NumGC,
+					Goroutines: runtime.NumGoroutine(),
+				}
+			}
+			emit(outMsg)
 		default:
 			emit(msg{Type: "error", Text: "unknown message type: " + m.Type})
 		}

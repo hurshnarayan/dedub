@@ -1,0 +1,2 @@
+run_id,version,git_commit,config_id,language,pacing,evaluations,unique_audio,ok_count,failed_count,ref_words,norm_wer_pct,norm_cer_pct,strict_wer_pct,legacy_wer_pct,lid_correct,lid_tested,stop_median_ms,stop_mean_ms,wall_median_ms,mean_wall_rtf,mean_stop_ratio,sampled_peak_rss_mib
+hist-v0.10.0-queued-fix-long-hinglish,v0.10.0-stabilization,72e5993-to-8cb5741,hist-hinglish-unpaced,hinglish,unpaced,4,4,4,0,0,,,,61.75,0,0,9547.51,9231.30,9883.41,0.1223,0.1181,12837.70

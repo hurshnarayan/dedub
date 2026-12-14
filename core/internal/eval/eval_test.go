@@ -109,3 +109,96 @@ func TestLoadWAVPCM16(t *testing.T) {
 		t.Fatalf("expected ~0.5 at sample 1, got %f", got[1])
 	}
 }
+
+func TestLoadWAVPCM24Stereo(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "stereo24.wav")
+
+	// 2 stereo frames at 48kHz PCM24: frame0=(0.5, 0.5), frame1=(-0.5, 0.5)->mono 0.
+	frames := [][2]int32{
+		{4194304, 4194304},
+		{-4194304, 4194304},
+	}
+	dataBytes := len(frames) * 2 * 3
+	buf := make([]byte, 44+dataBytes)
+	copy(buf[0:4], "RIFF")
+	binary.LittleEndian.PutUint32(buf[4:8], uint32(36+dataBytes))
+	copy(buf[8:12], "WAVE")
+	copy(buf[12:16], "fmt ")
+	binary.LittleEndian.PutUint32(buf[16:20], 16)
+	binary.LittleEndian.PutUint16(buf[20:22], 1)
+	binary.LittleEndian.PutUint16(buf[22:24], 2)
+	binary.LittleEndian.PutUint32(buf[24:28], 48000)
+	binary.LittleEndian.PutUint32(buf[28:32], 48000*6)
+	binary.LittleEndian.PutUint16(buf[32:34], 6)
+	binary.LittleEndian.PutUint16(buf[34:36], 24)
+	copy(buf[36:40], "data")
+	binary.LittleEndian.PutUint32(buf[40:44], uint32(dataBytes))
+	off := 44
+	for _, fr := range frames {
+		for _, ch := range fr {
+			buf[off] = byte(ch)
+			buf[off+1] = byte(ch >> 8)
+			buf[off+2] = byte(ch >> 16)
+			off += 3
+		}
+	}
+	if err := os.WriteFile(path, buf, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	got, rate, err := LoadWAV(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rate != 48000 || len(got) != 2 {
+		t.Fatalf("unexpected wav header: rate=%d len=%d", rate, len(got))
+	}
+	if math.Abs(float64(got[0])-0.5) > 1e-4 || math.Abs(float64(got[1])) > 1e-4 {
+		t.Fatalf("unexpected samples: %v", got)
+	}
+}
+
+func TestCompareDetailedMatchesCompare(t *testing.T) {
+	pairs := [][2]string{
+		{"After early nightfall the yellow lamps.", "After early nightfall the yellow lamps."},
+		{"one two three four five", "one too four extra five"},
+		{"नमस्ते, मेरा नाम लेखा है और आज मैं बाजार जा रही हूँ।", "नमस्ते मेरा नाम लेखा है और आज मैं बाज़ार जा रही हूं"},
+		{"Dinner mein kya hai?", "Dinner mein kya kya hai"},
+		{"", "hello world"},
+		{"hello world", ""},
+	}
+	for _, p := range pairs {
+		base := Compare(p[0], p[1])
+		det := CompareDetailed(p[0], p[1])
+		if det.Strict.EditCounts != base.Strict {
+			t.Fatalf("strict mismatch for %q vs %q: %+v vs %+v", p[0], p[1], det.Strict.EditCounts, base.Strict)
+		}
+		if det.Normalized.EditCounts != base.Normalized {
+			t.Fatalf("normalized mismatch for %q vs %q: %+v vs %+v", p[0], p[1], det.Normalized.EditCounts, base.Normalized)
+		}
+		if det.Legacy.EditCounts != base.Legacy {
+			t.Fatalf("legacy mismatch for %q vs %q: %+v vs %+v", p[0], p[1], det.Legacy.EditCounts, base.Legacy)
+		}
+		for _, d := range []DetailedEditCounts{det.Strict, det.Normalized, det.Legacy} {
+			if d.Substitutions+d.Insertions+d.Deletions != d.WordEdits {
+				t.Fatalf("S+I+D != WordEdits: %+v", d)
+			}
+			if d.ExactMatches+d.Substitutions+d.Deletions != d.RefWords {
+				t.Fatalf("Exact+Subs+Dels != RefWords: %+v", d)
+			}
+		}
+	}
+
+	cov := CompareDetailed("a b c d e", "a x d e").Coverage
+	if cov.Exact != 3 || cov.ReferenceWords != 5 || cov.InsertedCount != 0 {
+		t.Fatalf("unexpected coverage summary: %+v", cov)
+	}
+	if len(cov.SubstitutedIndices) != 1 || len(cov.DeletionSpans) != 1 {
+		t.Fatalf("expected 1 sub and 1 deletion span: %+v", cov)
+	}
+	insCov := CompareDetailed("a b c", "a x b y c").Coverage
+	if insCov.Exact != 3 || insCov.InsertedCount != 2 || len(insCov.SubstitutedIndices) != 0 || len(insCov.DeletionSpans) != 0 {
+		t.Fatalf("unexpected insertion coverage: %+v", insCov)
+	}
+}

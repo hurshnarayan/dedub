@@ -5,4 +5,5 @@ models/
 .refs/
 .testvoices/
 /hindi-test1-expected-output.txt
+benchmarks/local/
 .DS_Store
