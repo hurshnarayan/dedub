@@ -23,7 +23,7 @@ run: core models
 
 # Download the transcription models into models/ (gitignored):
 # streaming zipformer EN for live partials, whisper small for commit pass,
-# and silero_vad.onnx for speech gating and edge trimming
+# silero_vad.onnx for speech gating, plus whisper-turbo & parakeet-v3 on 16GB+ Macs
 models:
 	mkdir -p models
 	@if [ ! -d models/streaming ]; then \
@@ -45,6 +45,45 @@ models:
 		mkdir -p models/vad; \
 		curl -fL -o models/vad/silero_vad.onnx https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx; \
 	fi
+	@if [ "$(sysctl -n hw.memsize 2>/dev/null || echo 0)" -ge 17179869184 ]; then \
+		just models-quality; \
+	fi
+
+# Download high-accuracy macOS models (Whisper large-v3-turbo + Parakeet TDT 0.6b v3 + Qwen3-ASR 0.6B)
+models-quality:
+	mkdir -p models
+	@if [ ! -d models/whisper-turbo ]; then \
+		echo "downloading whisper large-v3-turbo model…"; \
+		curl -fL -o models/whisper-turbo.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-turbo.tar.bz2; \
+		tar xf models/whisper-turbo.tar.bz2 -C models; \
+		mv models/sherpa-onnx-whisper-turbo models/whisper-turbo; \
+		rm models/whisper-turbo.tar.bz2; \
+	fi
+	@if [ ! -d models/parakeet ]; then \
+		echo "downloading parakeet TDT 0.6b v3 int8 model…"; \
+		curl -fL -o models/parakeet.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2; \
+		tar xf models/parakeet.tar.bz2 -C models; \
+		mv models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8 models/parakeet; \
+		rm models/parakeet.tar.bz2; \
+	fi
+	@if [ ! -f models/qwen3-asr/decoder.int8.onnx ]; then \
+		echo "downloading Qwen3-ASR 0.6B int8 multilingual model…"; \
+		mkdir -p models/qwen3-asr/tokenizer; \
+		curl -fL --retry 3 -o models/qwen3-asr/conv_frontend.onnx https://huggingface.co/csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25/resolve/main/conv_frontend.onnx; \
+		curl -fL --retry 3 -o models/qwen3-asr/encoder.int8.onnx https://huggingface.co/csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25/resolve/main/encoder.int8.onnx; \
+		curl -fL --retry 3 -o models/qwen3-asr/decoder.int8.onnx https://huggingface.co/csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25/resolve/main/decoder.int8.onnx; \
+		curl -fL --retry 3 -o models/qwen3-asr/tokenizer/vocab.json https://huggingface.co/csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25/resolve/main/tokenizer/vocab.json; \
+		curl -fL --retry 3 -o models/qwen3-asr/tokenizer/merges.txt https://huggingface.co/csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25/resolve/main/tokenizer/merges.txt; \
+		curl -fL --retry 3 -o models/qwen3-asr/tokenizer/tokenizer_config.json https://huggingface.co/csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25/resolve/main/tokenizer/tokenizer_config.json; \
+	fi
+	@if [ "$(sysctl -n hw.memsize 2>/dev/null || echo 0)" -ge 25769803776 ] && [ ! -f models/qwen3-asr-1.7b/decoder.int8.onnx.data ]; then \
+		echo "downloading Qwen3-ASR 1.7B int8 model for 24GB+ Mac…"; \
+		mkdir -p models/qwen3-asr-1.7b/tokenizer; \
+		BASE="https://huggingface.co/chinayin/sherpa-onnx-qwen3-asr-1.7B-int8/resolve/main"; \
+		for f in conv_frontend.onnx encoder.int8.onnx decoder.int8.onnx decoder.int8.onnx.data tokenizer/config.json tokenizer/generation_config.json tokenizer/merges.txt tokenizer/tokenizer_config.json tokenizer/vocab.json; do \
+			curl -fL --retry 3 -C - -o "models/qwen3-asr-1.7b/$f" "$BASE/$f"; \
+		done; \
+	fi
 
 # Pipe a JSON-lines session (scripts/smoke.py) through the core and print
 # its responses. Exercises the full protocol: hello→ready, streaming
@@ -53,9 +92,10 @@ models:
 smoke: core models
 	python3 scripts/smoke.py | ./{{CORE_BIN}}
 
-# Run Go core unit tests
+# Run Go core and Swift desktop unit tests
 test:
 	cd core && go test ./...
+	swift test --package-path mac --enable-swift-testing -Xswiftc -F/Library/Developer/CommandLineTools/Library/Developer/Frameworks -Xlinker -F/Library/Developer/CommandLineTools/Library/Developer/Frameworks -Xlinker -rpath -Xlinker /Library/Developer/CommandLineTools/Library/Developer/Frameworks -Xlinker -rpath -Xlinker /Library/Developer/CommandLineTools/Library/Developer/usr/lib
 
 # Run language-pack WER/CER evaluation gates against audio fixtures
 eval: models

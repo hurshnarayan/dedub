@@ -37,11 +37,15 @@ final class PermissionsManager: ObservableObject {
 
     private var waitingMicSince: Date?
     private var waitingAxSince: Date?
+    private var promptedAxThisRun = false
     private var pollTimer: Timer?
     private var isPolling = false
     private var activeObserver: NSObjectProtocol?
 
     private static let staleThreshold: TimeInterval = 8.0
+    private static let hasSplitAccessibility: Bool = ProcessInfo.processInfo.isOperatingSystemAtLeast(
+        OperatingSystemVersion(majorVersion: 27, minorVersion: 3, patchVersion: 0)
+    )
 
     var anyWarning: Bool {
         !microphone.isReady || !accessibility.isReady
@@ -115,22 +119,22 @@ final class PermissionsManager: ObservableObject {
             microphone = .needsSettings
         }
 
-        // 2. Accessibility (AX tree read vs launch-cached CGEvent paste privilege)
+        // 2. Accessibility (AX tree read; CGPreflightPostEventAccess is only
+        // required separately on macOS 27.3+ split Accessibility and otherwise
+        // keeps its stale launch-time answer until app restart).
         let axNow = AXIsProcessTrusted()
         let postNow = CGPreflightPostEventAccess()
         axTrusted = axNow
         postEventTrusted = postNow
 
-        if axNow && postNow {
+        if axNow && (!Self.hasSplitAccessibility || postNow) {
             let wasWaitingAx = waitingAxSince != nil
             waitingAxSince = nil
             accessibility = .ready
             if wasWaitingAx {
                 onReturnAfterGrant?()
             }
-        } else if axNow && !postNow {
-            // AX trust updated live so Words on screen works immediately,
-            // while CGPreflightPostEventAccess stays cached until restart.
+        } else if axNow && Self.hasSplitAccessibility && !postNow {
             let wasWaitingAx = waitingAxSince != nil
             waitingAxSince = nil
             accessibility = .needsRestart
@@ -178,20 +182,34 @@ final class PermissionsManager: ObservableObject {
             return
         }
 
-        // On ad-hoc signed .app bundles, any existing Accessibility entry from an
-        // earlier build has an outdated CDHash and keeps AXIsProcessTrusted()
-        // false while looking enabled in System Settings. Resetting the bundle's
-        // stale Accessibility row before re-registering makes Allow work on the
-        // first click.
-        if isAdHocBundle || accessibility == .stale {
+        // Only reset a stale TCC row after waiting failed (e.g., an older ad-hoc
+        // CDHash row stuck toggled ON in System Settings), never blindly on the
+        // first Allow click.
+        if accessibility == .stale {
             clearStaleBundledAccessibilityEntryIfSafe()
+            promptedAxThisRun = false
         }
 
         waitingAxSince = Date()
-        let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-        _ = AXIsProcessTrustedWithOptions(opts)
-        _ = CGRequestPostEventAccess()
-        openPrivacyPane(anchor: "Privacy_Accessibility")
+        setWatching(true)
+
+        // Never open System Settings behind Apple's modal prompt at the same time:
+        // on first prompt let Apple's dialog's own "Open System Settings" button
+        // take the user there (so the dialog dismisses cleanly on click); on
+        // subsequent clicks, open the Privacy pane directly.
+        if !promptedAxThisRun {
+            promptedAxThisRun = true
+            let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+            _ = AXIsProcessTrustedWithOptions(opts)
+            if Self.hasSplitAccessibility {
+                _ = CGRequestPostEventAccess()
+            }
+        } else {
+            if Self.hasSplitAccessibility {
+                _ = CGRequestPostEventAccess()
+            }
+            openPrivacyPane(anchor: "Privacy_Accessibility")
+        }
         refresh()
     }
 

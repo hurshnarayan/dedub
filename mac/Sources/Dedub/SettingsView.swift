@@ -31,6 +31,8 @@ private enum LabsTab: String, CaseIterable, Identifiable {
 private enum ActivePopover: Hashable {
     case shortcutMode
     case language
+    case myLanguages
+    case modelQuality
     case microphone
 }
 
@@ -183,7 +185,9 @@ struct SettingsView: View {
     private func popoverWidth(for popover: ActivePopover) -> CGFloat {
         switch popover {
         case .shortcutMode: return 240
-        case .language: return 250
+        case .language: return 260
+        case .myLanguages: return 260
+        case .modelQuality: return 290
         case .microphone: return 290
         }
     }
@@ -205,7 +209,19 @@ struct SettingsView: View {
                 }
             }
         case .language:
-            GlassPopoverShell(width: 250) {
+            GlassPopoverShell(width: 260) {
+                PopoverRow(
+                    title: "Auto (Detect)",
+                    subtitle: "Picks from My languages",
+                    selected: core.selectedLanguage == "auto"
+                ) {
+                    core.selectLanguage("auto")
+                    closePopover()
+                }
+                Rectangle()
+                    .fill(Palette.divider)
+                    .frame(height: 1)
+                    .padding(.vertical, 4)
                 ForEach(core.availablePacks) { pack in
                     PopoverRow(
                         title: pack.displayName,
@@ -213,6 +229,39 @@ struct SettingsView: View {
                         selected: core.selectedLanguage == pack.language
                     ) {
                         core.selectLanguage(pack.language)
+                        closePopover()
+                    }
+                }
+            }
+        case .myLanguages:
+            GlassPopoverShell(width: 260) {
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(SpokenLanguageCatalog.all) { lang in
+                            let selected = core.allowedLanguages.contains(lang.code)
+                            PopoverRow(
+                                title: lang.name,
+                                subtitle: nil,
+                                selected: selected
+                            ) {
+                                core.toggleAllowedLanguage(lang.code)
+                            }
+                        }
+                    }
+                    .background(NoScrollBars())
+                }
+                .scrollIndicators(.hidden)
+                .frame(maxHeight: 280)
+            }
+        case .modelQuality:
+            GlassPopoverShell(width: 290) {
+                ForEach(ModelQualityMode.allCases) { mode in
+                    PopoverRow(
+                        title: mode.title,
+                        subtitle: mode.subtitle,
+                        selected: core.modelQualityMode == mode
+                    ) {
+                        core.setModelQualityMode(mode)
                         closePopover()
                     }
                 }
@@ -537,6 +586,46 @@ private struct GeneralPane: View {
                     .anchorFrame(for: .language)
                 }
                 CardDivider()
+                VStack(spacing: 0) {
+                    SettingsRow(
+                        icon: "globe",
+                        title: "My languages",
+                        description: "Auto only picks from languages you speak (select 2-3 to prevent wrong guesses)"
+                    ) {
+                        ValueDisclosureButton(
+                            text: core.allowedLanguagesSummary,
+                            hiddenWhileOpen: activePopover == .myLanguages
+                        ) {
+                            onTogglePopover(.myLanguages)
+                        }
+                        .anchorFrame(for: .myLanguages)
+                    }
+                    if core.selectedLanguage != "auto" {
+                        PermissionInlineCallout(
+                            message: "Language is locked to \(activeLanguageLabel). Turn on Auto to switch between \(core.allowedLanguagesSummary).",
+                            buttonTitle: "Use Auto"
+                        ) {
+                            core.selectLanguage("auto")
+                        }
+                    }
+                }
+                CardDivider()
+                SettingsRow(
+                    icon: "cpu",
+                    title: "Speech model",
+                    description: core.hardwareSummary.isEmpty
+                        ? core.activeModelName
+                        : "\(core.activeModelName) · \(core.hardwareSummary)"
+                ) {
+                    ValueDisclosureButton(
+                        text: core.modelQualityMode.title,
+                        hiddenWhileOpen: activePopover == .modelQuality
+                    ) {
+                        onTogglePopover(.modelQuality)
+                    }
+                    .anchorFrame(for: .modelQuality)
+                }
+                CardDivider()
                 SettingsRow(icon: "character.book.closed", title: "Vocabulary") {
                     ValueDisclosureButton(
                         text: core.customVocabulary.isEmpty
@@ -665,6 +754,12 @@ private struct GeneralPane: View {
     }
 
     private var activeLanguageLabel: String {
+        if core.selectedLanguage == "auto" {
+            if !core.lastDetectedLanguage.isEmpty {
+                return "Auto · \(SpokenLanguageCatalog.name(for: core.lastDetectedLanguage))"
+            }
+            return "Auto (Detect)"
+        }
         if let pack = core.availablePacks.first(where: { $0.language == core.selectedLanguage }) {
             return pack.displayName
         }
@@ -1328,6 +1423,97 @@ private struct LanguagesPane: View {
                 }
             }
 
+            SectionBlock(title: "Auto language detection") {
+                SettingsCard {
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack(spacing: 12) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 14.5))
+                                .foregroundStyle(core.selectedLanguage == "auto" ? Palette.accentBlue : Palette.textMuted)
+                                .frame(width: 18)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("Auto (Detect from My languages)")
+                                    .font(.system(size: 13.5, weight: .medium))
+                                    .foregroundStyle(Palette.textPrimary)
+                                Text(core.selectedLanguage == "auto"
+                                     ? (core.lastDetectedLanguage.isEmpty
+                                        ? "Listening for \(core.allowedLanguagesSummary)"
+                                        : "Last heard: \(SpokenLanguageCatalog.name(for: core.lastDetectedLanguage))")
+                                     : "Automatically switches between the 2 or 3 languages you speak")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(Palette.textMuted)
+                            }
+                            Spacer(minLength: 12)
+                            if core.selectedLanguage == "auto" {
+                                HStack(spacing: 5) {
+                                    Circle()
+                                        .fill(Color.green.opacity(0.85))
+                                        .frame(width: 6, height: 6)
+                                    Text("Active")
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .foregroundStyle(Palette.textPrimary)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(
+                                    Capsule()
+                                        .fill(.ultraThinMaterial)
+                                        .overlay(Capsule().fill(Color.white.opacity(0.06)))
+                                        .overlay(Capsule().strokeBorder(Palette.borderStrong, lineWidth: 0.5))
+                                )
+                            } else {
+                                GlassActionButton("Use") {
+                                    core.selectLanguage("auto")
+                                }
+                            }
+                        }
+
+                        CardDivider()
+
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("My languages")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(Palette.textPrimary)
+                            Text("Pick the languages you actually speak so Auto never guesses an unrelated language on short phrases.")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(Palette.textMuted)
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 8)], spacing: 8) {
+                                ForEach(SpokenLanguageCatalog.all) { lang in
+                                    let on = core.allowedLanguages.contains(lang.code)
+                                    Button {
+                                        core.toggleAllowedLanguage(lang.code)
+                                    } label: {
+                                        HStack(spacing: 6) {
+                                            Image(systemName: on ? "checkmark.circle.fill" : "circle")
+                                                .font(.system(size: 11))
+                                                .foregroundStyle(on ? Palette.accentBlue : Palette.textMuted.opacity(0.6))
+                                            Text(lang.name)
+                                                .font(.system(size: 12, weight: on ? .medium : .regular))
+                                                .foregroundStyle(on ? Palette.textPrimary : Palette.textMuted)
+                                                .lineLimit(1)
+                                            Spacer(minLength: 0)
+                                        }
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                .fill(on ? Color.white.opacity(0.09) : Color.white.opacity(0.03))
+                                                .overlay(
+                                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                        .strokeBorder(on ? Palette.borderStrong : Palette.border, lineWidth: 0.75)
+                                                )
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 13)
+                }
+            }
+
             SectionBlock(title: "Available languages") {
                 SettingsCard {
                     ForEach(Array(core.availablePacks.enumerated()), id: \.element.id) { idx, pack in
@@ -1394,7 +1580,7 @@ private struct LabsPane: View {
     let tab: LabsTab
 
     private var anyLabOn: Bool {
-        core.cursorHaloEnabled || core.quietMicBoostEnabled || core.screenVocabularyEnabled
+        core.cursorHaloEnabled || core.quietMicBoostEnabled || core.screenVocabularyEnabled || core.appleCleanupEnabled || core.learnCorrectionsEnabled
     }
 
     var body: some View {
@@ -1461,6 +1647,31 @@ private struct LabsPane: View {
                                 }
                             }
                         }
+                        if tab == .discover || ((core.cursorHaloEnabled || core.quietMicBoostEnabled || core.screenVocabularyEnabled) && core.learnCorrectionsEnabled) {
+                            CardDivider()
+                        }
+                        if tab == .discover || core.learnCorrectionsEnabled {
+                            SettingsRow(
+                                icon: "wand.and.stars.inverse",
+                                title: "Learn from corrections",
+                                description: "Watches edits you make right after pasting and saves corrected names and terms to Vocabulary"
+                            ) {
+                                CapsuleSwitch(isOn: $core.learnCorrectionsEnabled)
+                            }
+                        }
+                        if tab == .discover || ((core.cursorHaloEnabled || core.quietMicBoostEnabled || core.screenVocabularyEnabled || core.learnCorrectionsEnabled) && core.appleCleanupEnabled) {
+                            CardDivider()
+                        }
+                        if tab == .discover || core.appleCleanupEnabled {
+                            SettingsRow(
+                                icon: "apple.intelligence",
+                                title: "Clean up with Apple Intelligence",
+                                description: core.appleCleanupDescription
+                            ) {
+                                CapsuleSwitch(isOn: $core.appleCleanupEnabled)
+                                    .disabled(!core.appleCleanupAvailable && !core.appleCleanupEnabled)
+                            }
+                        }
                     }
                 }
             }
@@ -1474,6 +1685,16 @@ private struct LabsPane: View {
                             description: core.isCoreConnected
                                 ? "Ready offline (\(core.displayVersion))"
                                 : "Loading speech models…"
+                        ) {
+                            EmptyView()
+                        }
+                        CardDivider()
+                        SettingsRow(
+                            icon: "brain",
+                            title: "Active model",
+                            description: core.hardwareSummary.isEmpty
+                                ? core.activeModelName
+                                : "\(core.activeModelName) (\(core.hardwareSummary))"
                         ) {
                             EmptyView()
                         }

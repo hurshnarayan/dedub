@@ -35,11 +35,11 @@ and `Gemini.md`.
 
 - Never `git commit` or `git push` without explicit user permission.
 - At a meaningful milestone, remind the user it is a good point to commit
-  (explicitly — but do not commit on their behalf).
+  (explicitly, but do not commit on their behalf).
 - Commit message prefixes: `desktop-app:`, `android-app:`, `swift:`,
-  `backend:`, `bug-fix:`, or `feat: <app/category> <description>` — always
-  name the app or category the change belongs to.
-- Messages must be descriptive: what changed, and what the state was before.
+  `backend:`, `bug-fix:`, or `feat: <app/category> <description>`, always
+  naming the app or category the change belongs to.
+- Write commit messages in plain, short, direct English so anyone reading `git log` understands clearly: what changed, what was upgraded or removed (pulled), how it behaved before, and measured accuracy (WER/CER) and latency results when engine or audio changes were benchmarked.
 
 ## 5. Author identity
 
@@ -59,11 +59,15 @@ and `Gemini.md`.
 - Write plain prose: no em dashes or en dashes as separators. Use commas,
   colons, and periods instead.
 
-## 7. Versioning and changelog
+## 7. Versioning, changelog, and architecture docs
 
 - Follow Semantic Versioning (`vMAJOR.MINOR.PATCH`) and Go module rules (`core/go.mod`):
   - `MAJOR`: breaking changes to the Go core API, stdio JSON-lines protocol, or pack schema. For `v2.0.0` and above, append `/vN` to the module path in `core/go.mod`.
   - `MINOR`: new user-facing features or milestones that stay backwards-compatible (including `v0.X.0` feature builds before `v1.0.0`).
   - `PATCH`: backwards-compatible bug fixes, performance or UI polish, and test or doc updates.
 - Keep the single source of truth in **`VERSION`** at the project root (`just` injects it into builds via `-ldflags`).
-- Maintain **`CHANGELOG.md`** at the project root for every version and build, written in plain English so normal users understand what was added, what was fixed, and how it behaved before. Always update `VERSION` and `CHANGELOG.md` together.
+- Always write **`CHANGELOG.md`** and **`ARCHITECTURE.md`** in clear, plain, complete English (turn off shorthand or caveman mode while writing docs and commit messages, then turn it back on for chat replies) so anybody reading them understands without confusion:
+  - What changed, when, and how it works now.
+  - What model, library, or path was upgraded, replaced, or pulled out.
+  - Measured results right now: accuracy (WER/CER, language detection) and latency (ms), plus how it behaved before.
+- Always update `VERSION` and `CHANGELOG.md` together, and update `ARCHITECTURE.md` whenever model routing, cleanup stages, or platform architecture changes.

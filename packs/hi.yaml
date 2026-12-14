@@ -5,4 +5,5 @@ final_model: whisper-small
 boosting_dict: dicts/hi.txt
 test_fixtures:
   - tests/hi/dictation-01.wav
+  - tests/hi/dictation-02.wav
 wer_threshold: 0.12

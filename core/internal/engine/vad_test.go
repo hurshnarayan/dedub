@@ -41,3 +41,25 @@ func TestDigitalSilenceAndEdgeTrim(t *testing.T) {
 		t.Fatalf("trimmed length %d larger than expected speech + margins", len(trimmed))
 	}
 }
+
+func TestNormalizeSpeech(t *testing.T) {
+	quiet := synthTone(SampleRate, 0.05)
+	norm := NormalizeSpeech(quiet)
+	var peak float32
+	for _, s := range norm {
+		if s < 0 {
+			s = -s
+		}
+		if s > peak {
+			peak = s
+		}
+	}
+	if peak < 0.45 || peak > 0.55 {
+		t.Fatalf("expected normalized peak ~0.5, got %v", peak)
+	}
+
+	silence := synthTone(SampleRate, 0.0005)
+	if got := NormalizeSpeech(silence); got[1] != silence[1] {
+		t.Fatal("expected near-silent noise not to be amplified")
+	}
+}

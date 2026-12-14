@@ -74,3 +74,22 @@ func TestSilencePhrases(t *testing.T) {
 		t.Fatalf("expected heard phrase preserved, got %q", got)
 	}
 }
+
+func TestStripStageTags(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"(singing in foreign language)", ""},
+		{"[BLANK_AUDIO]", ""},
+		{"Hello there (music) how are you", "Hello there how are you"},
+		{"Meet at noon (see notes) today", "Meet at noon (see notes) today"},
+		{"♪ la la la ♪", ""},
+		{"(speaking in foreign language) Let us begin.", "Let us begin."},
+	}
+	for _, tc := range cases {
+		if got := StripStageTags(tc.in); got != tc.want {
+			t.Fatalf("StripStageTags(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

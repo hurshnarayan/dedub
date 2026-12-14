@@ -216,3 +216,93 @@ func DropSilencePhrase(unheard bool, text string) string {
 	}
 	return text
 }
+
+var stageTagCues = []string{
+	"singing",
+	"speaking",
+	"foreign language",
+	"music",
+	"applause",
+	"laughter",
+	"laughing",
+	"cough",
+	"coughing",
+	"sigh",
+	"sighing",
+	"cheering",
+	"blank_audio",
+	"blank audio",
+	"inaudible",
+	"silence",
+	"noise",
+	"no audio",
+	"unintelligible",
+	"whispering",
+	"groan",
+	"gasp",
+	"snicker",
+	"chuckle",
+	"applauding",
+	"bell",
+	"beep",
+}
+
+// StripStageTags removes Whisper non-speech stage cues such as
+// "(singing in foreign language)", "[BLANK_AUDIO]", "[Music]", or "♪ ... ♪"
+// while leaving normal parenthetical prose untouched.
+func StripStageTags(text string) string {
+	if text == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(text))
+	i := 0
+	for i < len(text) {
+		ch := text[i]
+		if ch == '(' || ch == '[' {
+			closeCh := byte(')')
+			if ch == '[' {
+				closeCh = ']'
+			}
+			relEnd := strings.IndexByte(text[i+1:], closeCh)
+			if relEnd >= 0 {
+				inner := text[i+1 : i+1+relEnd]
+				if isStageTag(inner) {
+					i += relEnd + 2
+					continue
+				}
+			}
+		}
+		if strings.HasPrefix(text[i:], "♪") {
+			rest := text[i+len("♪"):]
+			if end := strings.Index(rest, "♪"); end >= 0 {
+				i += len("♪") + end + len("♪")
+				continue
+			}
+			i += len("♪")
+			continue
+		}
+		b.WriteByte(ch)
+		i++
+	}
+	return collapseSpaces(b.String())
+}
+
+func isStageTag(inner string) bool {
+	s := strings.ToLower(strings.TrimSpace(inner))
+	if s == "" {
+		return false
+	}
+	s = strings.ReplaceAll(s, "_", " ")
+	for _, cue := range stageTagCues {
+		if strings.Contains(s, cue) {
+			return true
+		}
+	}
+	return false
+}
+
+func collapseSpaces(s string) string {
+	fields := strings.Fields(s)
+	return strings.Join(fields, " ")
+}

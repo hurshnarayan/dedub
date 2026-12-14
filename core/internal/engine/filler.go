@@ -15,6 +15,17 @@ func StripFillers(transcript string) string {
 	return applyMatching(transcript, isEnglishFiller)
 }
 
+// StripFillersForLanguage strips English hesitation fillers on English and
+// Hinglish code-switched transcripts. Non-English languages and unresolved
+// "auto" output leave words like "er" or "um" intact.
+func StripFillersForLanguage(transcript, language string) string {
+	norm := NormalizeLanguageCode(language)
+	if norm != "en" && norm != "hinglish" {
+		return transcript
+	}
+	return StripFillers(transcript)
+}
+
 func applyMatching(transcript string, isFiller func([]rune) bool) string {
 	chars := []rune(transcript)
 	out := make([]rune, 0, len(chars))

@@ -11,10 +11,14 @@ enum ScreenVocabulary {
     private static let maxChars = 32
     private static let minAcronymChars = 2
     private static let maxAcronymChars = 6
-    private static let maxNodes = 250
+    private static let maxNodes = 600
+    private static let maxDepth = 14
     private static let maxValueChars = 4096
-    private static let maxTextTotal = 24_000
-    private static let readBudgetSeconds: TimeInterval = 0.025
+    private static let maxTextTotal = 28_000
+    private static let readBudgetSeconds: TimeInterval = 0.045
+
+    private static let manualAXLock = NSLock()
+    private static var askedManualAXPIDs: Set<pid_t> = []
 
     private static let uiStoplist: Set<String> = [
         "recent", "sidebar", "settings", "search", "home", "file", "edit",
@@ -48,6 +52,7 @@ enum ScreenVocabulary {
         guard front.processIdentifier != ownPID else { return [] }
 
         let appElement = AXUIElementCreateApplication(front.processIdentifier)
+        requestWebAccessibilityIfNeeded(pid: front.processIdentifier, app: appElement)
         let deadline = Date().addingTimeInterval(readBudgetSeconds)
 
         var docNames: [String] = []
@@ -66,9 +71,11 @@ enum ScreenVocabulary {
             appendText(appTitle)
         }
 
-        var rootWindow: AXUIElement?
-        if let win = axElement(appElement, kAXFocusedWindowAttribute as CFString) {
-            rootWindow = win
+        let focused = axElement(appElement, kAXFocusedUIElementAttribute as CFString)
+        let rootWindow = axElement(appElement, kAXFocusedWindowAttribute as CFString)
+            ?? axElement(appElement, kAXMainWindowAttribute as CFString)
+
+        if let win = rootWindow {
             if let doc = axString(win, kAXDocumentAttribute as CFString),
                let name = documentBasename(doc) {
                 docNames.append(name)
@@ -78,35 +85,49 @@ enum ScreenVocabulary {
             }
         }
 
-        if let focused = axElement(appElement, kAXFocusedUIElementAttribute as CFString) {
-            if let val = axString(focused, kAXValueAttribute as CFString) {
-                appendText(val)
-            }
-            if let title = axString(focused, kAXTitleAttribute as CFString) {
-                appendText(title)
+        var queue: [(element: AXUIElement, depth: Int)] = []
+        if let focused {
+            queue.append((focused, 0))
+        }
+        if let win = rootWindow {
+            let sameAsFocused = focused.map { CFEqual($0, win) } ?? false
+            if !sameAsFocused {
+                queue.append((win, 0))
             }
         }
 
-        if let win = rootWindow {
-            var queue: [AXUIElement] = [win]
-            var visited = 0
-            while !queue.isEmpty && visited < maxNodes && Date() < deadline && totalChars < maxTextTotal {
-                let node = queue.removeFirst()
-                visited += 1
-                if let val = axString(node, kAXValueAttribute as CFString) {
-                    appendText(val)
-                }
-                if let title = axString(node, kAXTitleAttribute as CFString) {
-                    appendText(title)
-                }
-                if let desc = axString(node, kAXDescriptionAttribute as CFString) {
-                    appendText(desc)
-                }
-                if let children = axChildren(node) {
-                    for child in children.prefix(32) {
-                        if queue.count + visited < maxNodes {
-                            queue.append(child)
-                        }
+        var visited = 0
+        var head = 0
+        while head < queue.count && visited < maxNodes && Date() < deadline && totalChars < maxTextTotal {
+            let (node, depth) = queue[head]
+            head += 1
+            visited += 1
+
+            let role = axString(node, kAXRoleAttribute as CFString)
+            let subrole = axString(node, kAXSubroleAttribute as CFString)
+            if role == (kAXSecureTextFieldSubrole as String) || subrole == (kAXSecureTextFieldSubrole as String) {
+                continue
+            }
+            if role == "AXWebArea", let url = axURLString(node), let name = documentBasename(url) {
+                docNames.append(name)
+            }
+
+            if let val = axVisibleOrValue(node) {
+                appendText(val)
+            }
+            if let title = axString(node, kAXTitleAttribute as CFString) {
+                appendText(title)
+            }
+            if let desc = axString(node, kAXDescriptionAttribute as CFString) {
+                appendText(desc)
+            }
+
+            if depth < maxDepth, visited + (queue.count - head) < maxNodes, let children = axChildren(node) {
+                let room = maxNodes - visited - (queue.count - head)
+                if room > 0 {
+                    for child in children.prefix(room) {
+                        if let focused, CFEqual(focused, child) { continue }
+                        queue.append((child, depth + 1))
                     }
                 }
             }
@@ -260,6 +281,61 @@ enum ScreenVocabulary {
             return true
         }
         return false
+    }
+
+    private static func requestWebAccessibilityIfNeeded(pid: pid_t, app: AXUIElement) {
+        manualAXLock.lock()
+        let alreadyAsked = askedManualAXPIDs.contains(pid)
+        if !alreadyAsked {
+            askedManualAXPIDs.insert(pid)
+            if askedManualAXPIDs.count > 64 {
+                askedManualAXPIDs.removeAll()
+                askedManualAXPIDs.insert(pid)
+            }
+        }
+        manualAXLock.unlock()
+        guard !alreadyAsked else { return }
+        _ = AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+    }
+
+    private static func axVisibleOrValue(_ element: AXUIElement) -> String? {
+        var countObj: AnyObject?
+        if AXUIElementCopyAttributeValue(element, kAXNumberOfCharactersAttribute as CFString, &countObj) == .success,
+           let count = countObj as? Int, count > maxValueChars {
+            var rangeVal: AnyObject?
+            if AXUIElementCopyAttributeValue(element, kAXVisibleCharacterRangeAttribute as CFString, &rangeVal) == .success,
+               let rangeObj = rangeVal {
+                var range = CFRange(location: 0, length: 0)
+                if AXValueGetValue(rangeObj as! AXValue, .cfRange, &range),
+                   range.location >= 0, range.length > 0 {
+                    let clamped = CFRange(location: range.location, length: min(range.length, maxValueChars))
+                    var clampedVal = clamped
+                    if let axRange = AXValueCreate(.cfRange, &clampedVal) {
+                        var strObj: AnyObject?
+                        if AXUIElementCopyParameterizedAttributeValue(
+                            element,
+                            kAXStringForRangeParameterizedAttribute as CFString,
+                            axRange,
+                            &strObj
+                        ) == .success, let str = strObj as? String {
+                            return str
+                        }
+                    }
+                }
+            }
+        }
+        return axString(element, kAXValueAttribute as CFString)
+    }
+
+    private static func axURLString(_ root: AXUIElement) -> String? {
+        var value: AnyObject?
+        guard AXUIElementCopyAttributeValue(root, kAXURLAttribute as CFString, &value) == .success else {
+            return nil
+        }
+        if let url = value as? URL {
+            return url.absoluteString
+        }
+        return value as? String
     }
 
     private static func axElement(_ root: AXUIElement, _ attr: CFString) -> AXUIElement? {

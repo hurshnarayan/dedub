@@ -4,10 +4,24 @@ import PackageDescription
 let package = Package(
     name: "Dedub",
     platforms: [.macOS(.v14)],
+    products: [
+        .library(name: "DedubKit", targets: ["DedubKit"]),
+    ],
     targets: [
+        .target(
+            name: "DedubKit",
+            path: "Sources/DedubKit"
+        ),
         .executableTarget(
             name: "Dedub",
+            dependencies: ["DedubKit"],
+            path: "Sources/Dedub",
             resources: [.process("Resources")]
-        )
+        ),
+        .testTarget(
+            name: "DedubTests",
+            dependencies: ["DedubKit"],
+            path: "Tests/DedubTests"
+        ),
     ]
 )

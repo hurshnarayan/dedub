@@ -94,3 +94,18 @@ func TestStripFillersCurlyApostropheJoinsWords(t *testing.T) {
 		}
 	}
 }
+
+func TestStripFillersForLanguageOnlyRunsOnEnglish(t *testing.T) {
+	if got := StripFillersForLanguage("So, um, we go.", "en"); got != "So, we go." {
+		t.Fatalf("expected English filler strip, got %q", got)
+	}
+	if got := StripFillersForLanguage("Um, dinner mein kya hai", "hinglish"); got != "Dinner mein kya hai" {
+		t.Fatalf("expected Hinglish English-filler strip, got %q", got)
+	}
+	for _, lang := range []string{"hi", "es", "fr", "auto", ""} {
+		in := "er um uh test"
+		if got := StripFillersForLanguage(in, lang); got != in {
+			t.Fatalf("lang %q should not strip fillers, got %q", lang, got)
+		}
+	}
+}

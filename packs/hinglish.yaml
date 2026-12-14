@@ -5,4 +5,5 @@ final_model: whisper-small
 boosting_dict: dicts/hinglish.txt
 test_fixtures:
   - tests/hinglish/code-switch-01.wav
+  - tests/hinglish/code-switch-02.wav
 wer_threshold: 0.12

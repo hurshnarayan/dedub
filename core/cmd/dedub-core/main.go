@@ -20,14 +20,19 @@ import (
 )
 
 type msg struct {
-	Type       string    `json:"type"`
-	PCM        []float32 `json:"pcm,omitempty"`
-	Text       string    `json:"text,omitempty"`
-	SampleRate int       `json:"sampleRate,omitempty"`
-	Words      []string  `json:"words,omitempty"`
-	Language   string    `json:"language,omitempty"`
-	Version    string    `json:"version,omitempty"`
-	Enabled    *bool     `json:"enabled,omitempty"`
+	Type       string                  `json:"type"`
+	PCM        []float32               `json:"pcm,omitempty"`
+	Text       string                  `json:"text,omitempty"`
+	SampleRate int                     `json:"sampleRate,omitempty"`
+	Words      []string                `json:"words,omitempty"`
+	Languages  []string                `json:"languages,omitempty"`
+	Language   string                  `json:"language,omitempty"`
+	Lang       string                  `json:"lang,omitempty"`
+	Mode       string                  `json:"mode,omitempty"`
+	Model      string                  `json:"model,omitempty"`
+	Hardware   *engine.HardwareProfile `json:"hardware,omitempty"`
+	Version    string                  `json:"version,omitempty"`
+	Enabled    *bool                   `json:"enabled,omitempty"`
 }
 
 func main() {
@@ -54,10 +59,24 @@ func main() {
 	var tr *engine.Transcriber
 	srcRate := engine.SampleRate
 	lastPartial := ""
+	lastPartialLang := ""
 	activeLang := *defaultLang
 	stripFillers := true
+	modelQuality := "auto"
+	var allowedLanguages []string
 	var packWords []string
 	var customWords []string
+
+	emitReady := func() {
+		hw := tr.Hardware()
+		emit(msg{
+			Type:     "ready",
+			Language: activeLang,
+			Model:    tr.ActiveModelName(),
+			Hardware: &hw,
+			Version:  version.Version,
+		})
+	}
 
 	applyPack := func(lang string) error {
 		p, err := packs.FindByLanguage(*packsDir, lang)
@@ -118,15 +137,35 @@ func main() {
 				}
 				defer tr.Close()
 				tr.SetStripFillers(stripFillers)
+				tr.SetAllowedLanguages(allowedLanguages)
+				if modelQuality != "auto" {
+					_ = tr.SetModelQuality(modelQuality)
+				}
 				merged := append(append([]string(nil), packWords...), customWords...)
 				tr.SetVocabulary(merged)
 			}
-			emit(msg{Type: "ready", Language: activeLang, Version: version.Version})
+			emitReady()
 		case "fillers":
 			if m.Enabled != nil {
 				stripFillers = *m.Enabled
 				if tr != nil {
 					tr.SetStripFillers(stripFillers)
+				}
+			}
+		case "allowed_languages":
+			allowedLanguages = append([]string(nil), m.Languages...)
+			if tr != nil {
+				tr.SetAllowedLanguages(allowedLanguages)
+			}
+		case "model_quality":
+			if m.Mode != "" {
+				modelQuality = m.Mode
+				if tr != nil {
+					if err := tr.SetModelQuality(modelQuality); err != nil {
+						emit(msg{Type: "error", Text: err.Error()})
+						continue
+					}
+					emitReady()
 				}
 			}
 		case "pack":
@@ -138,7 +177,11 @@ func main() {
 				emit(msg{Type: "error", Text: err.Error()})
 				continue
 			}
-			emit(msg{Type: "ready", Language: activeLang, Version: version.Version})
+			if tr != nil {
+				emitReady()
+			} else {
+				emit(msg{Type: "ready", Language: activeLang, Version: version.Version})
+			}
 		case "vocab":
 			customWords = append([]string(nil), m.Words...)
 			if tr != nil {
@@ -158,6 +201,7 @@ func main() {
 				srcRate = m.SampleRate
 			}
 			lastPartial = ""
+			lastPartialLang = ""
 			tr.Begin()
 			if len(m.Words) > 0 {
 				tr.SetSessionVocabulary(m.Words)
@@ -167,9 +211,11 @@ func main() {
 				continue
 			}
 			text := tr.Feed(m.PCM, srcRate)
-			if text != lastPartial {
+			lang := tr.LastDetectedLanguage()
+			if text != lastPartial || lang != lastPartialLang {
 				lastPartial = text
-				emit(msg{Type: "partial", Text: text})
+				lastPartialLang = lang
+				emit(msg{Type: "partial", Text: text, Lang: lang})
 			}
 		case "stop":
 			if tr == nil {
@@ -177,7 +223,9 @@ func main() {
 				continue
 			}
 			lastPartial = ""
-			emit(msg{Type: "final", Text: tr.Stop()})
+			lastPartialLang = ""
+			finalText := tr.Stop()
+			emit(msg{Type: "final", Text: finalText, Lang: tr.LastDetectedLanguage()})
 		case "ping":
 			emit(msg{Type: "pong"})
 		default:

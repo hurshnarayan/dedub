@@ -1,5 +1,69 @@
 import Foundation
 
+enum ModelQualityMode: String, CaseIterable, Identifiable {
+    case auto = "auto"
+    case quality = "quality"
+    case compact = "compact"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .auto: return "Auto (System)"
+        case .quality: return "Best quality"
+        case .compact: return "Fast & compact"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .auto: return "Picks the best model for your Mac's memory and cores"
+        case .quality: return "Prefer Whisper Turbo and Parakeet v3"
+        case .compact: return "Use lightweight Whisper Small for lower memory"
+        }
+    }
+}
+
+struct SpokenLanguageOption: Identifiable, Equatable {
+    var id: String { code }
+    let code: String
+    let name: String
+}
+
+enum SpokenLanguageCatalog {
+    static let all: [SpokenLanguageOption] = [
+        SpokenLanguageOption(code: "en", name: "English"),
+        SpokenLanguageOption(code: "hi", name: "Hindi"),
+        SpokenLanguageOption(code: "hinglish", name: "Hinglish"),
+        SpokenLanguageOption(code: "es", name: "Español"),
+        SpokenLanguageOption(code: "pt", name: "Português"),
+        SpokenLanguageOption(code: "fr", name: "Français"),
+        SpokenLanguageOption(code: "de", name: "Deutsch"),
+        SpokenLanguageOption(code: "it", name: "Italiano"),
+        SpokenLanguageOption(code: "ja", name: "日本語"),
+        SpokenLanguageOption(code: "zh", name: "中文"),
+        SpokenLanguageOption(code: "ko", name: "한국어"),
+        SpokenLanguageOption(code: "ar", name: "العربية"),
+        SpokenLanguageOption(code: "ru", name: "Русский"),
+        SpokenLanguageOption(code: "nl", name: "Nederlands"),
+        SpokenLanguageOption(code: "pl", name: "Polski"),
+        SpokenLanguageOption(code: "tr", name: "Türkçe"),
+        SpokenLanguageOption(code: "ta", name: "தமிழ்"),
+        SpokenLanguageOption(code: "te", name: "తెలుగు"),
+        SpokenLanguageOption(code: "mr", name: "मराठी"),
+        SpokenLanguageOption(code: "bn", name: "বাংলা"),
+        SpokenLanguageOption(code: "pa", name: "ਪੰਜਾਬੀ"),
+        SpokenLanguageOption(code: "gu", name: "ગુજરાતી"),
+        SpokenLanguageOption(code: "ur", name: "اردو"),
+    ]
+
+    static func name(for code: String) -> String {
+        let lower = code.lowercased()
+        if lower == "auto" { return "Auto" }
+        return all.first(where: { $0.code == lower })?.name ?? code.uppercased()
+    }
+}
+
 enum ShortcutMode: String, CaseIterable, Identifiable {
     case toggle = "toggle"
     case hold = "hold"
@@ -42,6 +106,7 @@ struct LanguagePackInfo: Identifiable, Equatable {
 
     var friendlySummary: String {
         switch language.lowercased() {
+        case "auto": return "Automatically detects from your chosen spoken languages"
         case "en": return "Live preview while speaking with high-accuracy English finish"
         case "es": return "Offline Spanish dictation"
         case "pt": return "Offline Portuguese dictation"

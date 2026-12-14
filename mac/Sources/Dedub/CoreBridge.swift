@@ -2,7 +2,10 @@ import Accelerate
 import AVFoundation
 import AppKit
 import Combine
+import CoreGraphics
+import DedubKit
 import Foundation
+import ServiceManagement
 import SwiftUI
 
 /// The overlay's state machine (ARCHITECTURE.md §12). The UI renders from
@@ -40,7 +43,9 @@ private struct CoreCommand: Encodable {
     let sampleRate: Int?
     let pcm: [Float]?
     let words: [String]?
+    let languages: [String]?
     let language: String?
+    let mode: String?
     let enabled: Bool?
 
     init(
@@ -48,22 +53,38 @@ private struct CoreCommand: Encodable {
         sampleRate: Int? = nil,
         pcm: [Float]? = nil,
         words: [String]? = nil,
+        languages: [String]? = nil,
         language: String? = nil,
+        mode: String? = nil,
         enabled: Bool? = nil
     ) {
         self.type = type
         self.sampleRate = sampleRate
         self.pcm = pcm
         self.words = words
+        self.languages = languages
         self.language = language
+        self.mode = mode
         self.enabled = enabled
     }
+}
+
+struct CoreHardwareInfo: Decodable {
+    let totalRamBytes: UInt64?
+    let logicalCpus: Int?
+    let perfCpus: Int?
+    let tier: String?
+    let threads: Int?
+    let modelProfile: String?
 }
 
 struct CoreMessage: Decodable {
     let type: String
     let text: String?
     let language: String?
+    let lang: String?
+    let model: String?
+    let hardware: CoreHardwareInfo?
     let version: String?
 }
 
@@ -84,6 +105,11 @@ final class CoreBridge: NSObject, ObservableObject {
     @Published var peeking = false
     @Published private(set) var selectedDeviceUID: String?
     @Published private(set) var selectedLanguage: String
+    @Published private(set) var allowedLanguages: [String]
+    @Published private(set) var modelQualityMode: ModelQualityMode
+    @Published private(set) var activeModelName = "Loading…"
+    @Published private(set) var hardwareSummary = ""
+    @Published private(set) var lastDetectedLanguage = ""
     @Published private(set) var customVocabulary: [String]
     @Published private(set) var shortcutMode: ShortcutMode
     @Published var releaseMicWhenIdle: Bool {
@@ -124,6 +150,17 @@ final class CoreBridge: NSObject, ObservableObject {
     @Published var screenVocabularyEnabled: Bool {
         didSet { UserDefaults.standard.set(screenVocabularyEnabled, forKey: Self.screenVocabKey) }
     }
+    @Published var appleCleanupEnabled: Bool {
+        didSet { UserDefaults.standard.set(appleCleanupEnabled, forKey: Self.appleCleanupKey) }
+    }
+    @Published var learnCorrectionsEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(learnCorrectionsEnabled, forKey: Self.learnCorrectionsKey)
+            if !learnCorrectionsEnabled {
+                correctionWatch.cancel()
+            }
+        }
+    }
     @Published private(set) var availablePacks: [LanguagePackInfo] = PackCatalog.loadAll()
     @Published var evalRunning = false
     @Published var evalOutput = ""
@@ -134,6 +171,9 @@ final class CoreBridge: NSObject, ObservableObject {
 
     private static let devicePrefKey = "dedub.inputDeviceUID"
     private static let languagePrefKey = "dedub.language"
+    private static let autoDefaultMigratedKey = "dedub.autoDefaultMigrated_v070"
+    private static let allowedLanguagesPrefKey = "dedub.allowedLanguages"
+    private static let modelQualityPrefKey = "dedub.modelQualityMode"
     private static let vocabPrefKey = "dedub.vocabulary"
     private static let shortcutModeKey = "dedub.shortcutMode"
     private static let releaseMicKey = "dedub.releaseMicWhenIdle"
@@ -144,7 +184,10 @@ final class CoreBridge: NSObject, ObservableObject {
     private static let overlayPillKey = "dedub.overlayPill"
     private static let quietMicBoostKey = "dedub.quietMicBoost"
     private static let screenVocabKey = "dedub.screenVocabulary"
+    private static let appleCleanupKey = "dedub.appleCleanup"
+    private static let learnCorrectionsKey = "dedub.learnCorrections"
     private static let supportedLanguages: [LanguagePackOption] = [
+        LanguagePackOption(code: "auto", label: "Auto (Detect)"),
         LanguagePackOption(code: "en", label: "English"),
         LanguagePackOption(code: "es", label: "Español"),
         LanguagePackOption(code: "pt", label: "Português"),
@@ -164,8 +207,13 @@ final class CoreBridge: NSObject, ObservableObject {
     private var recordingPeak: Float = 0
     private var recordingSamples = 0
     private var stateToken = 0
+    private var stoppingTail = false
+    private var lastSessionVocabulary: [String] = []
 
-    private var hotKeyMonitors: [Any] = []
+    private let inputActivity = InputActivity()
+    private lazy var hotkeyTap = HotkeyTap(activity: inputActivity)
+    private let correctionWatch = CorrectionWatch()
+    private var appFocusObserver: NSObjectProtocol?
     private var overlayPanel: NSPanel?
     private var settingsWindow: NSWindow?
     private var statusItem: NSStatusItem?
@@ -186,7 +234,19 @@ final class CoreBridge: NSObject, ObservableObject {
     override init() {
         let ud = UserDefaults.standard
         self.selectedDeviceUID = ud.string(forKey: Self.devicePrefKey)
-        self.selectedLanguage = ud.string(forKey: Self.languagePrefKey) ?? "en"
+        let savedAllowed = ud.stringArray(forKey: Self.allowedLanguagesPrefKey) ?? ["en", "hi"]
+        let resolvedAllowed = savedAllowed.isEmpty ? ["en"] : savedAllowed
+        self.allowedLanguages = resolvedAllowed
+        var initialLang = ud.string(forKey: Self.languagePrefKey) ?? "auto"
+        if !ud.bool(forKey: Self.autoDefaultMigratedKey) {
+            ud.set(true, forKey: Self.autoDefaultMigratedKey)
+            if initialLang == "en" && resolvedAllowed.count >= 2 {
+                initialLang = "auto"
+                ud.set("auto", forKey: Self.languagePrefKey)
+            }
+        }
+        self.selectedLanguage = initialLang
+        self.modelQualityMode = ModelQualityMode(rawValue: ud.string(forKey: Self.modelQualityPrefKey) ?? "") ?? .auto
         self.customVocabulary = ud.stringArray(forKey: Self.vocabPrefKey) ?? []
         self.shortcutMode = ShortcutMode(rawValue: ud.string(forKey: Self.shortcutModeKey) ?? "") ?? .toggle
         self.releaseMicWhenIdle = ud.object(forKey: Self.releaseMicKey) as? Bool ?? false
@@ -197,10 +257,25 @@ final class CoreBridge: NSObject, ObservableObject {
         self.overlayPillEnabled = ud.object(forKey: Self.overlayPillKey) as? Bool ?? true
         self.quietMicBoostEnabled = ud.object(forKey: Self.quietMicBoostKey) as? Bool ?? false
         self.screenVocabularyEnabled = ud.object(forKey: Self.screenVocabKey) as? Bool ?? true
+        self.appleCleanupEnabled = ud.object(forKey: Self.appleCleanupKey) as? Bool ?? false
+        self.learnCorrectionsEnabled = ud.object(forKey: Self.learnCorrectionsKey) as? Bool ?? true
         super.init()
         permissions.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
+        permissions.$axTrusted
+            .removeDuplicates()
+            .sink { [weak self] _ in self?.hotkeyTap.refresh() }
+            .store(in: &cancellables)
+        appFocusObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.inputActivity.invalidate()
+            }
+        }
         permissions.onReturnAfterGrant = { [weak self] in
             self?.openSettings()
         }
@@ -224,6 +299,14 @@ final class CoreBridge: NSObject, ObservableObject {
     var activeMicName: String { capture.deviceName }
     var systemDefaultMicName: String { AVCaptureDevice.default(for: .audio)?.localizedName ?? "None" }
     var availableInputDevices: [InputDevice] { InputDevice.all() }
+
+    var appleCleanupAvailable: Bool {
+        AppleCleaner.checkAvailability() == .available
+    }
+
+    var appleCleanupDescription: String {
+        AppleCleaner.checkAvailability().statusMessage
+    }
 
     func toggle() {
         switch state {
@@ -259,11 +342,13 @@ final class CoreBridge: NSObject, ObservableObject {
         }
 
         stateToken += 1
+        stoppingTail = false
         lastError = nil
         recordingPeak = 0
         recordingSamples = 0
         peeking = false
         liveText = ""
+        lastSessionVocabulary = []
         recording = Recording { [weak self] text in
             self?.liveText = text
         }
@@ -282,6 +367,7 @@ final class CoreBridge: NSObject, ObservableObject {
                 guard !terms.isEmpty else { return }
                 DispatchQueue.main.async {
                     guard let self, self.state == .recording, self.stateToken == token else { return }
+                    self.lastSessionVocabulary = terms
                     self.send(CoreCommand(type: "session_vocab", words: terms))
                 }
             }
@@ -289,19 +375,28 @@ final class CoreBridge: NSObject, ObservableObject {
     }
 
     func stop() {
-        guard state == .recording else { return }
-        capture.stop()
-        recording = nil
-        liveText = ""
-        stateToken += 1
-        state = .transcribing
+        guard state == .recording, !stoppingTail else { return }
+        stoppingTail = true
+        let token = stateToken
         if cursorHaloEnabled {
             halo.show(busy: true, hot: true)
         }
-        send(CoreCommand(type: "stop", sampleRate: nil, pcm: nil))
+        // Keep capture alive briefly so trailing syllables after key release
+        // finish draining through CoreAudio before the commit pass runs.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+            guard let self, self.state == .recording, self.stateToken == token else { return }
+            self.stoppingTail = false
+            self.capture.stop()
+            self.recording = nil
+            self.liveText = ""
+            self.stateToken += 1
+            self.state = .transcribing
+            self.send(CoreCommand(type: "stop", sampleRate: nil, pcm: nil))
+        }
     }
 
     private func failWith(_ message: String) {
+        stoppingTail = false
         capture.stop()
         recording = nil
         liveText = ""
@@ -434,9 +529,22 @@ final class CoreBridge: NSObject, ObservableObject {
                 coreReady = true
                 lastError = nil
                 if let v = m.version, !v.isEmpty { coreVersion = v }
+                if let mod = m.model, !mod.isEmpty { activeModelName = mod }
+                if let hw = m.hardware {
+                    let gb = hw.totalRamBytes.map { Int(round(Double($0) / 1_073_741_824.0)) } ?? 0
+                    let tier = hw.tier ?? "auto"
+                    let threads = hw.threads ?? 2
+                    hardwareSummary = gb > 0
+                        ? "\(gb) GB RAM · \(tier) tier · \(threads) threads"
+                        : "\(tier) tier · \(threads) threads"
+                }
                 let active = m.language ?? selectedLanguage
                 status = "Ready"
                 if !wasReady {
+                    send(CoreCommand(type: "allowed_languages", languages: allowedLanguages))
+                    if modelQualityMode != .auto {
+                        send(CoreCommand(type: "model_quality", mode: modelQualityMode.rawValue))
+                    }
                     if selectedLanguage != active {
                         send(CoreCommand(type: "pack", language: selectedLanguage))
                     }
@@ -447,9 +555,18 @@ final class CoreBridge: NSObject, ObservableObject {
                 }
             case "partial":
                 guard state == .recording else { continue }
+                if let lang = m.lang, !lang.isEmpty {
+                    lastDetectedLanguage = lang
+                }
                 recording?.emit(m.text ?? "")
             case "final":
                 guard state == .transcribing else { continue }
+                if let lang = m.lang, !lang.isEmpty {
+                    lastDetectedLanguage = lang
+                }
+                let entryLanguage = (selectedLanguage == "auto" && !lastDetectedLanguage.isEmpty)
+                    ? lastDetectedLanguage
+                    : selectedLanguage
                 let text = (m.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 if text.isEmpty && (recordingSamples == 0 || recordingPeak < 0.00005) {
                     failWith("No audio from \(capture.deviceName)")
@@ -457,37 +574,17 @@ final class CoreBridge: NSObject, ObservableObject {
                     recording = nil
                     lastError = nil
                     let duration = Double(recordingSamples) / Double(AudioCapture.sampleRate)
-                    if !text.isEmpty {
-                        var pasted = false
-                        if autoPasteEnabled {
-                            pasted = TextInserter.insert(text, restoreClipboard: restoreClipboardEnabled)
-                            if !pasted {
-                                permissions.refresh()
-                            }
-                            liveText = pasted ? text : "\(text) (copied, allow Accessibility to paste)"
-                        } else {
-                            let pb = NSPasteboard.general
-                            pb.clearContents()
-                            pb.setString(text, forType: .string)
-                            liveText = text
+                    let tokenSnapshot = stateToken
+                    if !text.isEmpty && appleCleanupEnabled && AppleCleaner.supportsLanguage(entryLanguage) && AppleCleaner.checkAvailability() == .available {
+                        let vocabContext = customVocabulary + lastSessionVocabulary
+                        Task { @MainActor [weak self] in
+                            let cleaned = await AppleCleaner.cleanIfAvailable(text, language: entryLanguage, vocabulary: vocabContext)
+                            guard let self, self.stateToken == tokenSnapshot else { return }
+                            self.finalizeDictationOutput(cleaned, language: entryLanguage, duration: duration)
                         }
-                        history.append(
-                            DictationEntry(
-                                id: UUID(),
-                                date: Date(),
-                                language: selectedLanguage,
-                                durationSeconds: duration,
-                                text: text,
-                                pasted: pasted
-                            )
-                        )
                     } else {
-                        liveText = ""
+                        finalizeDictationOutput(text, language: entryLanguage, duration: duration)
                     }
-                    stateToken += 1
-                    state = .completed
-                    halo.hide()
-                    autoHide(after: 0.9, from: .completed, token: stateToken)
                 }
             case "error":
                 failWith(m.text ?? "error")
@@ -679,7 +776,7 @@ final class CoreBridge: NSObject, ObservableObject {
                 if !v.isEmpty { return v }
             }
         }
-        return "v0.6.1"
+        return "v0.9.1"
     }
 
     private var menuBarIdleImage: NSImage? {
@@ -882,8 +979,73 @@ final class CoreBridge: NSObject, ObservableObject {
         }
     }
 
+    private func finalizeDictationOutput(_ text: String, language: String, duration: Double) {
+        if !text.isEmpty {
+            var pasted = false
+            if autoPasteEnabled {
+                let outcome = TextInserter.insertWithOutcome(
+                    text,
+                    restoreClipboard: restoreClipboardEnabled,
+                    activity: inputActivity
+                )
+                pasted = outcome.pasted
+                if !pasted {
+                    permissions.refresh()
+                }
+                liveText = pasted ? text : "\(text) (copied, allow Accessibility to paste)"
+                if pasted && learnCorrectionsEnabled {
+                    correctionWatch.watch(
+                        inserted: outcome.insertedText,
+                        focus: outcome.focus,
+                        knownVocabulary: { [weak self] in self?.customVocabulary ?? [] },
+                        isEnabled: { [weak self] in self?.learnCorrectionsEnabled ?? false }
+                    ) { [weak self] learned in
+                        guard let self, !learned.terms.isEmpty else { return }
+                        var updated = self.customVocabulary
+                        let existingLower = Set(updated.map { $0.lowercased() })
+                        for term in learned.terms where !existingLower.contains(term.lowercased()) {
+                            updated.append(term)
+                        }
+                        if updated.count != self.customVocabulary.count {
+                            self.updateVocabulary(updated)
+                        }
+                    }
+                }
+            } else {
+                let pb = NSPasteboard.general
+                pb.clearContents()
+                pb.setString(text, forType: .string)
+                TextInserter.resetContinuation()
+                correctionWatch.cancel()
+                liveText = text
+            }
+            history.append(
+                DictationEntry(
+                    id: UUID(),
+                    date: Date(),
+                    language: language,
+                    durationSeconds: duration,
+                    text: text,
+                    pasted: pasted
+                )
+            )
+        } else {
+            liveText = ""
+        }
+        stateToken += 1
+        state = .completed
+        halo.hide()
+        autoHide(after: 0.9, from: .completed, token: stateToken)
+    }
+
     func shutdown() {
         permissions.setWatching(false)
+        correctionWatch.cancel()
+        hotkeyTap.stop()
+        if let appFocusObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(appFocusObserver)
+            self.appFocusObserver = nil
+        }
         capture.setWarm(false)
         process?.terminate()
         process = nil
@@ -956,10 +1118,54 @@ final class CoreBridge: NSObject, ObservableObject {
 
     func selectLanguage(_ code: String) {
         selectedLanguage = code
+        if code != "auto" {
+            lastDetectedLanguage = ""
+        }
         UserDefaults.standard.set(code, forKey: Self.languagePrefKey)
         if process != nil {
             status = "switching pack…"
             send(CoreCommand(type: "pack", language: code))
+        }
+    }
+
+    var allowedLanguagesSummary: String {
+        if allowedLanguages.isEmpty {
+            return "All languages"
+        }
+        let names = allowedLanguages.map { SpokenLanguageCatalog.name(for: $0) }
+        if names.count <= 2 {
+            return names.joined(separator: ", ")
+        }
+        return "\(names[0]), \(names[1]) +\(names.count - 2)"
+    }
+
+    func toggleAllowedLanguage(_ code: String) {
+        let lower = code.lowercased()
+        var next = allowedLanguages
+        if let idx = next.firstIndex(of: lower) {
+            // Always keep at least one spoken language in Auto mode.
+            if next.count > 1 {
+                next.remove(at: idx)
+            }
+        } else {
+            next.append(lower)
+        }
+        allowedLanguages = next
+        UserDefaults.standard.set(next, forKey: Self.allowedLanguagesPrefKey)
+        if coreReady {
+            send(CoreCommand(type: "allowed_languages", languages: next))
+        }
+        if next.count >= 2 && selectedLanguage != "auto" {
+            selectLanguage("auto")
+        }
+    }
+
+    func setModelQualityMode(_ mode: ModelQualityMode) {
+        modelQualityMode = mode
+        UserDefaults.standard.set(mode.rawValue, forKey: Self.modelQualityPrefKey)
+        if coreReady {
+            status = "switching model…"
+            send(CoreCommand(type: "model_quality", mode: mode.rawValue))
         }
     }
 
@@ -1103,48 +1309,34 @@ final class CoreBridge: NSObject, ObservableObject {
     // MARK: - Hotkey
 
     private func installHotKeys() {
-        let mask: NSEvent.EventTypeMask = [.keyDown, .keyUp, .flagsChanged]
-        let global = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
-            MainActor.assumeIsolated { self?.handleKeyEvent(event) }
-        }
-        let local = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
-            MainActor.assumeIsolated { self?.handleKeyEvent(event) }
-            return event
-        }
-        hotKeyMonitors = [global, local].compactMap { $0 }
-    }
-
-    private func handleKeyEvent(_ event: NSEvent) {
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        switch event.type {
-        case .keyDown:
-            guard !event.isARepeat else { return }
-            guard event.charactersIgnoringModifiers?.lowercased() == "a" else { return }
-            guard flags.contains(.command),
-                  flags.contains(.control),
-                  !flags.contains(.option),
-                  !flags.contains(.shift) else { return }
-            switch shortcutMode {
-            case .toggle:
-                toggle()
-            case .hold:
-                if state != .recording && state != .transcribing {
-                    start()
+        hotkeyTap.configure(
+            modeProvider: { [weak self] in
+                guard let self else { return .toggle }
+                return self.shortcutMode == .hold ? .hold : .toggle
+            },
+            stateProvider: { [weak self] in
+                guard let self else { return (false, false) }
+                return (self.state == .recording, self.state == .transcribing)
+            },
+            onAction: { [weak self] action in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    switch action {
+                    case .toggle:
+                        self.toggle()
+                    case .start:
+                        if self.state != .recording && self.state != .transcribing {
+                            self.start()
+                        }
+                    case .stop:
+                        if self.state == .recording {
+                            self.stop()
+                        }
+                    }
                 }
             }
-        case .keyUp:
-            guard shortcutMode == .hold, state == .recording else { return }
-            if event.charactersIgnoringModifiers?.lowercased() == "a" {
-                stop()
-            }
-        case .flagsChanged:
-            guard shortcutMode == .hold, state == .recording else { return }
-            if !flags.contains(.command) || !flags.contains(.control) {
-                stop()
-            }
-        default:
-            break
-        }
+        )
+        hotkeyTap.refresh()
     }
 }
 
@@ -1182,8 +1374,17 @@ extension CoreBridge: NSMenuDelegate {
                 toggleItem.isEnabled = true
             }
         }
-        let langLabel = Self.supportedLanguages.first(where: { $0.code == selectedLanguage })?.label
-            ?? selectedLanguage
+        let langLabel: String
+        if selectedLanguage == "auto" {
+            if !lastDetectedLanguage.isEmpty {
+                langLabel = "Auto (\(SpokenLanguageCatalog.name(for: lastDetectedLanguage)))"
+            } else {
+                langLabel = "Auto"
+            }
+        } else {
+            langLabel = Self.supportedLanguages.first(where: { $0.code == selectedLanguage })?.label
+                ?? selectedLanguage
+        }
         if let err = lastError, !err.isEmpty {
             let view = MenuErrorBannerView(message: err) { [weak self] in
                 self?.statusItem?.menu?.cancelTracking()

@@ -22,12 +22,13 @@ const (
 	lowestFloorDB      = -90.0
 	floorRiseDBPerFrame = 0.06
 
-	sileroWindowSize       = 512
-	sileroThreshold        = 0.4
-	sileroMinSpeechSec     = 0.16
-	sileroMinSilenceSec    = 0.35
-	sileroMaxSpeechSec     = 30.0
-	whisperEdgeMarginSamples = SampleRate * 350 / 1000
+	sileroWindowSize             = 512
+	sileroThreshold              = 0.34
+	sileroMinSpeechSec           = 0.10
+	sileroMinSilenceSec          = 0.35
+	sileroMaxSpeechSec           = 30.0
+	whisperStartMarginSamples    = SampleRate * 250 / 1000
+	whisperEndMarginSamples      = SampleRate * 150 / 1000
 )
 
 // DigitalSilence reports whether every sample sits below ~-80 dBFS (a muted
@@ -39,6 +40,43 @@ func DigitalSilence(samples []float32) bool {
 		}
 	}
 	return true
+}
+
+// NormalizeSpeech scales quiet microphone recordings (such as studio USB mics
+// with high headroom) toward -6 dBFS peak (up to 12x gain) without amplifying
+// dead-room silence, improving both VAD edge detection and ASR accuracy.
+func NormalizeSpeech(samples []float32) []float32 {
+	if len(samples) == 0 {
+		return samples
+	}
+	var peak float32
+	for _, s := range samples {
+		a := s
+		if a < 0 {
+			a = -a
+		}
+		if a > peak {
+			peak = a
+		}
+	}
+	if peak < 0.002 || peak >= 0.35 {
+		return samples
+	}
+	gain := float32(0.5) / peak
+	if gain > 12.0 {
+		gain = 12.0
+	}
+	out := make([]float32, len(samples))
+	for i, s := range samples {
+		v := s * gain
+		if v > 1.0 {
+			v = 1.0
+		} else if v < -1.0 {
+			v = -1.0
+		}
+		out[i] = v
+	}
+	return out
 }
 
 // FrameLevel summarizes whether one 20ms audio frame sits at the room noise
@@ -196,11 +234,11 @@ func (d *SpeechDetector) TrimWhisperEdges(samples []float32) ([]float32, bool) {
 		return samples, false
 	}
 
-	start -= whisperEdgeMarginSamples
+	start -= whisperStartMarginSamples
 	if start < 0 {
 		start = 0
 	}
-	end += whisperEdgeMarginSamples
+	end += whisperEndMarginSamples
 	if end > len(samples) {
 		end = len(samples)
 	}

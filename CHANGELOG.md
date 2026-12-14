@@ -1,125 +1,172 @@
 # Changelog
 
-All notable builds and changes in dedub are recorded here in plain English so anyone can see what each update adds, what bugs were fixed, and how the app behaved before.
+This file records every change in Dedub in plain, direct English so anyone can see what changed, what was upgraded or pulled out, how it behaved before, and the measured accuracy and speed right now.
 
 ## How version numbers work
 
-dedub uses Semantic Versioning (`vMAJOR.MINOR.PATCH`) aligned with Go module rules in `core/go.mod`:
+Dedub uses Semantic Versioning (`vMAJOR.MINOR.PATCH`) aligned with `core/go.mod`:
 
-- **MAJOR** (`vX.0.0`): breaking changes to the core API, protocol, or language pack format. Starting at `v2.0.0`, Go module paths also carry a `/vN` suffix.
-- **MINOR** (`v0.X.0`): new features or milestones that do not break existing behavior (pre-1.0 feature builds live here).
-- **PATCH** (`v0.x.Y`): bug fixes, visual polish, and test or documentation updates.
+- **MAJOR (`vX.0.0`)**: Breaking changes to the Go core API, stdio protocol, or language pack schema.
+- **MINOR (`v0.X.0`)**: New backwards-compatible features or engine milestones.
+- **PATCH (`v0.x.Y`)**: Bug fixes, accuracy or latency tuning, and UI or doc polish.
 
-The active version number lives in [VERSION](VERSION) and is stamped into every build.
-
----
-
-## v0.6.1 (2026-12-14)
-
-### Added & Fixed
-
-- **Clear Permission Alerts & One-Click Recovery (`PermissionsManager.swift`)**: Added live tracking for both macOS **Microphone** and **Accessibility** permissions across the app instead of failing silently when permission is missing:
-  - **Permissions needed card (`General`)**: Appears at the top of Settings whenever Microphone or Accessibility needs attention, shows a pulsing dot while waiting on System Settings, detects stale build entries (`"Still off? Ask again"`), detects when Accessibility was turned on mid-session so `CGPreflightPostEventAccess()` still needs a relaunch (`"Turns on when Dedub restarts"` + **`Restart Dedub`** button), and brings Settings cleanly back to front once granted.
-  - **Inline notices on `Words on screen` & `Paste into the active app`**: Both features now explain in place when Accessibility permission is off or waiting on restart and offer an immediate **`Allow`** or **`Restart Dedub`** button right inside their rows.
-  - **Menu bar warning (`Permissions needed…`)**: Shows a clickable warning item in the menu bar dropdown whenever permissions need setup or a restart.
-
-### How it was before
-
-- In `v0.6.0`, **Words on screen** silently returned no words when macOS Accessibility was turned off, and **General Settings** had no top-level **Permissions needed** section showing why Accessibility or Microphone access was inactive or prompting a restart when granted mid-session.
+The active version lives in [VERSION](VERSION) and is stamped into every build.
 
 ---
 
-## v0.6.0 (2026-12-14)
+## v0.9.1 (2026-12-14)
 
-### Added
+### What changed, upgraded, or was pulled
 
-- **Smart Silence Trimming (`silero_vad.onnx` + adaptive noise floor)**: When you stop speaking, dedub now finds where your voice actually begins and ends (leaving 350 ms of breathing room on each side) and cuts away dead room silence before Whisper runs. If you tap the hotkey by accident with no speech, dedub finishes immediately with nothing pasted instead of guessing random words.
-- **No More Fake "Thank You" or Video Credits (`StripSubtitleCredits`, `DropSilencePhrase`)**: Whisper is trained on subtitled videos and sometimes adds `"Subtitles by the Amara.org community"`, `"Thanks for watching"`, `"Thank you."`, `"Okay."`, or `"You"` when it hears a breath or room noise. dedub now removes known subtitle credits if they show up at the very end, and drops stock polite phrases whenever speech detection hears no actual voice. Real sentences earlier in your dictation stay untouched.
-- **Much Faster Long Dictations (`PauseSegmenter` + seam repair)**: When you talk for more than 5 seconds and pause naturally (for 650 ms, or 480 ms after 18 seconds), dedub starts transcribing the finished sentence in the background while you are still talking. When you hit stop, only the last few words remain. If pausing mid-thought tricked Whisper into adding a fake `?` between two sentences, dedub re-runs just that boundary together so the punctuation heals cleanly.
-- **Automatic Tech Terms Formatting (`ApplyTechWords`)**: Spelled-out letters and common software terms turn into standard spellings automatically in English and Hinglish dictations (for example, `"a p i"` becomes `"API"`, `"p r s"` becomes `"PRs"`, `"ci cd"` becomes `"CI/CD"`, `"mac os"` becomes `"macOS"`, and `"github"` becomes `"GitHub"`). Ambiguous words like `"ram"`, `"cd"`, `"id"`, and `"os"`, plus anything inside backticks or URLs, stay untouched unless you spell them out letter by letter.
-- **Words on Screen (`Labs > Words on screen`, enabled by default)**: Right when you start dictating, dedub takes a fast glance (under 25 ms) at the open window in front of you using macOS Accessibility, picks up to 24 filenames, titles, capitalized names, or code identifiers you are currently looking at, and sends them temporarily for that one recording via `session_vocab`. That helps spell coworker names and open project files right on the first try without cluttering your saved Custom Vocabulary list or storing anything from your screen on disk.
-- **Custom Logo & Cleaner Menu Bar (`menubarTemplate`)**: Replaced the plain microphone icon in your macOS menu bar with the custom Dedub waveform logo, added matching icons next to every menu bar option, removed duplicate version numbers from the status row (`Ready · <Language> · <Mic>`), updated the Settings sidebar footer to `Dedub v0.6.0`, and enabled the standard macOS Dock icon while running.
+- **Pulled Qwen3-ASR 0.6B from primary English decoding and moved English back to Parakeet TDT v3 (`transcriber.go`)**: Qwen3-ASR is a generative language model decoder, so when the start of a clip or a quiet pause clipped a question (for example, "What is the probability of getting this right?"), it could autocomplete the sentence ("The probability of getting this right is 100%."). Parakeet TDT v3 is a non-generative acoustic transducer and cannot invent words that were not spoken. Qwen3-ASR 0.6B now runs in `Auto` strictly as a fast English-vs-Hindi script classifier before routing English and European speech to Parakeet TDT v3.
+- **Kept Qwen3-ASR 1.7B INT8 on Hindi and Hinglish**: Hindi and Hinglish decode through Qwen3-ASR 1.7B (with 0.6B as fallback on sub-24 GB machines), giving Hindi proper-noun and vowel accuracy without hurting English latency.
+- **Added universal Unicode script gate and sentence echo cleanup (`transcriber.go`, `cleanup.go`)**: Blocked and stripped stray Thai, Korean Hangul, Chinese Han, Japanese Kana, Arabic, Cyrillic, and disallowed Indic scripts when the user's configured languages are `English` and `Hindi`. Added `collapseRepeatedClauses` so consecutive duplicate sentences collapse without breaking abbreviations like `"9:30 A.M."`.
+- **Upgraded Chromium/Helium screen vocabulary and SoundKey proper-noun matching (`ScreenVocabulary.swift`, `vocab.go`, `AppleCleaner.swift`, `itn.go`, `vad.go`)**: Enabled `AXManualAccessibility` on external apps so `Words on screen` can read web page content inside Helium and Chrome, ported Metaphone `SoundKey` matching with digit sound expansion (`"Gwynfor"` to `"Qwen4"`, `"Eleven Laps"` to `"ElevenLabs"`, `"cube cuttle"` to `"kubectl"`), forwarded active vocabulary terms into Apple Intelligence cleanup, tightened post-speech VAD trailing margin from 350 ms to 150 ms, and joined 3-token spoken emails (`"harsh.narayan at hotmail.com"`).
+- **Fixed Accessibility permission popup loop and stuck "Restart Dedub" banner (`PermissionsManager.swift`)**: On macOS versions below 27.3 (such as macOS 26.5.1), `CGPreflightPostEventAccess()` stays stuck at `false` for the whole session even after you turn Accessibility on. Dedub now reads live `AXIsProcessTrusted()` on macOS 26.x instead of holding the banner on "Restart Dedub", stops opening System Settings behind Apple's modal dialog on the first click, and runs `tccutil reset` only when a grant stays stale past 8 seconds instead of on every `Allow` click.
 
-### How it was before
+### Measured results right now (M4 Max, 36 GB RAM, 5 threads)
 
-- In `v0.5.0`, dedub waited until you stopped talking to decode the whole recording in one slow lump, passed silent room noise straight into Whisper (causing occasional `"Thank you."` or subtitle-credit hallucinations), did not convert spelled-out acronyms like `"a p i"`, and had no awareness of filenames or names already visible on your screen.
+- **Pack evaluation (`just eval`)**:
+  - English (`3` clips): **1.30% WER**, **0.23% CER** (`0.00%` on `0.wav` and `8k.wav`, `2.08%` UK/US `"dishonoured"` vs `"dishonored"` on `1.wav`).
+  - Hindi (`2` clips): **0.00% WER**, **0.00% CER**.
+  - Hinglish (`2` clips): **0.00% WER**, **0.00% CER**.
+  - Spanish and Portuguese: skipped (0 WAV fixtures on disk).
+- **End-to-end 25-clip benchmark (`dedub-core`)**:
+  - `Auto (English + Hindi)` (`9` clips): **100.00% word accuracy**, **9/9 language ID**, **785 ms** average latency.
+  - English (`15` clips): **250 ms** average latency (down from 579 ms in `v0.9.0`), **93.86%** strict token match (up from 93.25%).
+  - Hindi (`7` clips): **1261 ms** average latency, **94.18%** strict match.
+  - Overall (`25` clips): **612 ms** average latency (down from 796 ms in `v0.9.0`), **93.12%** strict match.
 
----
+### How it behaved before (`v0.9.0`)
 
-## v0.5.0 (2026-12-14)
-
-### Added
-
-- **Native Configuration Window (`Settings…`, `⌘,`)**: Built a dark split-sidebar configuration window in SwiftUI (`SettingsView.swift`) matching the five-pane layout:
-  - **General**: Shows the `⌘ ⌃ A` shortcut badge, lets you switch **Shortcut mode** (`Toggle` or `Hold to talk`), switch **Speech model / Language pack**, edit **Vocabulary**, pick your **Microphone** with a live signal indicator, toggle **Turn off the mic when not dictating** (stops the warm capture session between dictations), toggle **Launch at login** (`SMAppService`), and expand **Advanced** controls.
-  - **Output**: Toggle **Auto-paste into focused app**, **Restore previous clipboard**, and **Remove filler words** (`dedub-core` `fillers` command), edit custom vocabulary, and inspect the commit pipeline.
-  - **History**: Persisted local dictation history (`history.jsonl`) with search, language badges, duration, one-click Copy, individual delete, and two-step guarded **Clear All**.
-  - **Language Packs**: Lists every YAML language pack manifest, its models, WER threshold, and dictionary terms, with a **Run Eval** button that executes `dedub-eval` right inside the window.
-  - **Labs**: Experimental toggles for **Quiet microphone gain boost** (`vDSP` up to 8x), **120fps Metal cursor halo**, and live runtime diagnostics.
-
-### How it was before
-
-- In `v0.4.0`, configuration lived only inside a flat menu bar dropdown with no dedicated window, no persistent dictation history, no hold-to-talk shortcut mode, and no toggle for microphone warm-idle mode or filler-word stripping.
+- Toggling Accessibility on macOS 26.5.1 left Apple's popup stranded and held Dedub on `Restart Dedub`, English ran through Qwen3-0.6B at 579 ms avg with occasional sentence completions (`"is 100%."`), Chromium `Words on screen` missed web page text, `"Qwen4"`/`"ElevenLabs"` failed phonetic recovery, and stray Thai/Korean characters could leak into Hindi `Auto` output.
 
 ---
 
-## v0.4.0 (2026-12-14, commits `162d528`, `bea3ffe`, `0cb0899`)
+## v0.9.0 (2026-12-14)
 
-### Added
+### What changed, upgraded, or was pulled
 
-- **Custom Vocabulary Boosting**: dedub now bends transcripts toward your own names, brand spellings, and technical jargon (for example, turning `"stormy seas"` into `"StormySeas"`, `"sherpa onnx"` into `"sherpa-onnx"`, or `"Telphibious"` into `"Talthybius"`). You can add or edit your word list anytime by clicking `Custom Vocabulary…` in the menu bar. It also supports an optional second CTC acoustic pass when a CTC model is placed in `models/ctc/`.
-- **Language Packs (`en`, `es`, `pt`, `hi`, `hinglish`)**: Added declarative language pack files (`packs/*.yaml`) with per-language dictionaries (`dicts/*.txt`) and Word Error Rate gates. You can switch your active language pack from `Language Pack` in the menu bar without restarting the app.
-- **Automated Quality Gate (`just eval`)**: Added a built-in evaluation tool (`dedub-eval`) and real English audio test fixtures (`tests/en/`). Running `just eval` transcribes real recordings and checks accuracy against each language pack's limit (English currently scores 3.90% Word Error Rate against an 8.00% limit).
-- **Version Tracking and Changelog**: Added [VERSION](VERSION), Go build version stamping (`dedub-core -version` and menu bar display), Semantic Versioning rules in the project docs, and this [CHANGELOG.md](CHANGELOG.md).
+- **Added Qwen3-ASR 1.7B INT8 for Hindi and Hinglish on 24 GB+ Macs (`hardware.go`, `transcriber.go`, `justfile`)**: Downloaded and wired `chinayin/sherpa-onnx-qwen3-asr-1.7B-int8` alongside `Qwen3-ASR 0.6B` so Hindi and Hinglish upgrade automatically to the 1.7B model.
+- **Pulled global Qwen3 prompt hotwords and fixed frame-0 onset artifacts (`transcriber.go`)**: Removed global pack hotword injection (which bent `"Asap"` to `"ASP"` and `"पार्क"` to `"पार्ट"`), stripped leaked `<asr_text>` prefixes, and added 10 ms (`160`-sample) leading silence padding to eliminate `"instruments,"` frame-0 artifacts.
+- **Upgraded ITN, self-correction cleanup, Hinglish vowels, and Apple Intelligence locale gating (`itn.go`, `cleanup.go`, `hinglish.go`, `AppleCleaner.swift`)**: Added hyphenated number conversion (`"twenty-five dollars"` to `"$25"`), cross-pause and `"I mean"` self-correction resolution, Devanagari `'ऑ'`/`'ऍ'`/`'ऎ'` support, and `AppleCleaner.supportsLanguage(_:)` so macOS Apple Intelligence skips Hindi and Hinglish (`supportsLocale("hi-IN")` is `false` on macOS 26).
 
-### How it was before
+### Measured results right now
 
-- In `v0.3.0`, dedub only supported English with no custom dictionary, no language pack switcher, and no automated accuracy test suite (`just eval`).
+- `just eval`: English **1.30% WER** (**0.23% CER**), Hindi **0.00% WER**, Hinglish **0.00% WER**.
+- 25-clip e2e benchmark: `Auto` (`9` clips) hit **100.00%** at **733 ms** avg latency; overall `25` clips **92.75%** at **781 ms** avg latency.
+- Verified on M4 Max: `SystemLanguageModel.default` runs 100% offline (`PrivateCloudComputeLanguageModel` is never used), but requires Apple Intelligence enabled in macOS System Settings and does not support Hindi.
+
+### How it behaved before (`v0.8.0`)
+
+- Hindi used only Qwen3-0.6B (missing words like `"लेखा"` and `"पार्क"`), English was already routed away from Parakeet toward Qwen3-0.6B briefly here, hyphenated ITN numbers were skipped, and `AppleCleaner` had no Hindi language guard.
+
+---
+
+## v0.8.0 (2026-12-14, commit `03e3dec`)
+
+### What changed, upgraded, or was pulled
+
+- **Added Qwen3-ASR 0.6B INT8 (`hardware.go`, `transcriber.go`, `justfile`)**: Added multilingual `Qwen3-ASR 0.6B INT8` via `sherpa-onnx` to fix Arabic/Urdu script leakage (`"تم کیسے ہو"`) and Spanish drift on Hindi and Indian-English audio.
+- **Added full text cleanup pipeline (`itn.go`, `cleanup.go`, `spoken_format.go`, `casing.go`, `filler.go`, `hinglish.go`, `safety.go`, `vocab.go`)**: Added inverse text normalization, stutter/echo cleanup, spoken commands (`"new line"`, `"hashtag"`), English/Hinglish filler gating, deterministic casing, folded proper-name keys, Hinglish Romanizer, and safety checks protecting negations, URLs, and numbers.
+- **Upgraded hotkey tap, browser typing, pasting, and smart learning (`DedubKit`, `AppleCleaner.swift`, `CorrectionLearner.swift`)**: Replaced passive shortcut monitor with active `CGEventTap` swallowing (`⌘⌃A` never triggers `Cmd+A`), added Chromium `>= 155` / Helium direct UTF-16 key typing bypassing clipboard races, added smart spacing/continuation (`AXSelectedTextRange`), optional on-device macOS 26 Apple Intelligence cleanup, and automatic vocabulary learning from manual user edits.
+
+### Measured results right now
+
+- `just eval`: English **1.30% WER** (`0.23% CER`), Hindi **0.00% WER**, Hinglish **0.00% WER**.
+
+### How it behaved before (`v0.7.0`)
+
+- `⌘⌃A` could leak `Cmd+A` Select All in browser search bars, `Cmd+V` could drop in Helium 159, Hindi/Hinglish defaulted to Whisper Turbo without Arabic/Urdu guards or Devanagari-to-Hinglish Romanization, and there was no ITN, spoken formatting, or correction learning.
+
+---
+
+## v0.7.0 (2026-12-14)
+
+### What changed, upgraded, or was pulled
+
+- **Added Whisper Large v3 Turbo and Parakeet TDT 0.6b v3 on 16 GB+ Macs (`hardware.go`, `transcriber.go`, `justfile`)**: Upgraded away from Whisper Small alone to hardware-scaled multi-threading plus Turbo and Parakeet v3, adding **Auto (Detect)** language mode and **My languages** (pick 2 to 3 languages) plus live background previews for non-English speech.
+
+### How it behaved before (`v0.6.1`)
+
+- Every Mac ran Whisper Small on 2 threads, Settings had no `Auto` or `My languages` constraints, and live partials ran only the English 20M streaming model on non-English speech.
+
+---
+
+## v0.6.1 (2026-12-14, commit `dab7160` and `4af7e9b`)
+
+### What changed
+
+- Added `PermissionsManager.swift` for Microphone and Accessibility tracking, Settings warning banner (`Permissions needed`), inline callouts, and frosted glass UI polish.
+
+### How it behaved before (`v0.6.0`)
+
+- Missing Accessibility permission silently disabled auto-paste and screen vocabulary with no in-app recovery card.
+
+---
+
+## v0.6.0 (2026-12-14, commits `6e4a18a`..`0821b8b`)
+
+### What changed
+
+- Added `silero_vad.onnx` voice activity detection, `DropSilencePhrase`, `StripSubtitleCredits`, background `PauseSegmenter` with `?`-seam repair, `ApplyTechWords`, and `Words on screen` contextual vocabulary (`<= 24` terms).
+
+### How it behaved before (`v0.5.0`)
+
+- Silent recordings could emit subtitle hallucinations like `"Thank you."`, long dictations decoded in one blocking pass at stop, and screen context was ignored.
+
+---
+
+## v0.5.0 (2026-12-14, commit `166b3a5`)
+
+### What changed
+
+- Built native SwiftUI Settings window (`General`, `Output`, `History`, `Language Packs`, `Labs`), persistent JSONL history, hold-to-talk shortcut mode, quiet mic boost (`vDSP`), and UI `Run Eval` runner.
+
+### How it behaved before (`v0.4.0`)
+
+- Controls existed only in a basic menu bar dropdown with no history or Settings window.
+
+---
+
+## v0.4.0 (2026-12-14, commits `162d528`..`0cb0899`)
+
+### What changed
+
+- Added `Vocabulary` fuzzy/CTC boosting, declarative YAML language packs (`en`, `es`, `pt`, `hi`, `hinglish`), `just eval` (`dedub-eval` scoring **3.90% WER** on English), and `VERSION` + `CHANGELOG.md`.
+
+### How it behaved before (`v0.3.0`)
+
+- Only hardcoded English existed with no custom vocabulary or automated WER tests.
 
 ---
 
 ## v0.3.0 (2026-12-14, commit `a3cd860`)
 
-### Added
+### What changed
 
-- **Auto-Paste into Any App**: Finished transcripts are now copied and automatically pasted (`Cmd+V`) directly into whichever app you are typing in, then your previous clipboard contents are restored half a second later. If Accessibility permission has not been granted yet, macOS prompts once and keeps the text on your clipboard so nothing is lost.
-- **120fps Metal Cursor Halo and Pill Jewel**: Replaced the plain dot inside the bottom pill with a live 120fps Metal shader animation showing glowing counter-rotating hexagons both around your mouse cursor and inside the pill. It pulses cool blue with your voice volume while listening, and spins faster in warm orange-red with shock rings while transcribing.
-- **Warm Audio Capture and Input Device Picker**: Replaced the basic `AVAudioEngine` listener with a warm 16 kHz mono `AVCaptureSession` that keeps a 300ms preroll buffer so your very first word is never cut off. Added an `Input Device` submenu in the menu bar so you can choose a physical microphone (such as `RØDE NT1 5th Gen`) directly.
-- **Cleaner Transcripts**: Added 400ms of silent padding at the end of recordings so final words are not cut short, and automatic filler-word removal (stripping `"um"`, `"uh"`, `"er"`, `"hmm"`, and similar pauses cleanly).
+- Added simulated `Cmd+V` auto-paste with clipboard restore, warm 16 kHz `AVCaptureSession` mic capture, device picker, 120 fps Metal cursor halo overlay, trailing-silence padding, and filler removal.
 
-### Fixed
+### How it behaved before (`v0.2.0`)
 
-- **Listening / Transcribing Loop**: Holding down `⌘⌃A` previously fired macOS key-repeat events that toggled recording on and off dozens of times per second, trapping the pill in a loop and wiping out audio. Key repeats are now ignored, and pressing the hotkey while transcribing no longer starts an overlapping session.
-- **Silent Microphone Confusion**: When macOS defaulted to a silent virtual audio device (like `RØDE Connect System` loopback), the app captured all zeros and simply said `"Nothing heard"`. It now warns `"No audio from <device name>"` so you know immediately to switch devices.
-- **Menu Bar and Floating Overlay**: Replaced non-working SwiftUI menu buttons and a hidden layer-0 window with a reliable AppKit menu bar icon and a floating click-through `NSPanel` at the bottom of the screen.
-- **Core Binary Launch Path**: Fixed `justfile` (`justfile_directory()` instead of `justfile()`) and pre-warmed the speech engine at launch instead of waiting for your first keypress.
-
-### How it was before
-
-- In `v0.2.0`, the Mac app only showed transcribed text inside a small pill, did not paste text into other apps, could lose audio on multi-channel or virtual default devices, looped when holding `⌘⌃A`, and had no Metal hexagon animation.
+- Transcripts stayed inside the floating pill with no auto-paste, holding the shortcut triggered key-repeat loops, and muted virtual audio devices showed confusing empty messages.
 
 ---
 
 ## v0.2.0 (2026-12-13, commit `b799537`)
 
-### Added
+### What changed
 
-- **Real Local Two-Pass Speech Engine**: Replaced the placeholder echo engine with real offline speech recognition powered by `sherpa-onnx`. A lightweight streaming model (Zipformer EN 20M) shows live words as you speak, and a high-accuracy model (Whisper small) refines the final transcript when you stop.
-- **Automatic Resampling and Endpointing**: Audio from any sample rate is resampled to 16 kHz mono, with automatic pause detection at 1.2s and 2.4s of silence and a 15-second utterance cap.
-- **End-to-End Smoke Test (`just smoke`)**: Added `scripts/smoke.py` to test startup, live streaming, final transcription, tiny-audio safety, and health ping from the terminal.
+- Replaced stub echo engine with offline `sherpa-onnx` two-pass transcription (`Zipformer EN 20M` live + `Whisper Small` commit), `minCommitSamples = 128` crash guard, and `just smoke`.
 
-### Fixed
+### How it behaved before (`v0.1.0`)
 
-- **Tiny-Audio Crash**: Very short recordings (under 128 samples, observed crashing at 64 samples) previously caused a segmentation fault in Whisper's encoder. Added a `minCommitSamples = 128` guard that cleanly returns empty text for accidental micro-taps.
-
-### How it was before
-
-- In `v0.1.0`, the Go core was a stub that returned fake canned text instead of real speech recognition.
+- The Go core was a stub returning canned sample text.
 
 ---
 
 ## v0.1.0 (2026-12-13, commit `711b866`)
 
-### Added
+### What changed
 
-- **Initial Project Scaffold**: Created the project layout, architecture blueprint (`ARCHITECTURE.md`), product pitch (`PITCH.md`), competitor research (`competitors.csv`), build tooling (`justfile`, `mise.toml`), Go stdio server stub (`core/`), and initial SwiftUI Mac app shell (`mac/`).
+- Initial scaffold: `ARCHITECTURE.md`, `AGENTS.md`/`QWEN.md`/`GEMINI.md`, `justfile`, Go stdio server stub (`core/`), and initial SwiftUI Mac app (`mac/`).

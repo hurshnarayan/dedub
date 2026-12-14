@@ -49,3 +49,37 @@ func TestVocabularyPhoneticAndCTC(t *testing.T) {
 		})
 	}
 }
+
+func TestVocabularyNameFoldingMatchesProperNamesOnly(t *testing.T) {
+	v := NewVocabulary([]string{"Chris", "Philip", "Caitlin"})
+
+	if got := v.Apply("Ask Kris and Filip and Kaitlyn.", ""); got != "Ask Chris and Philip and Caitlin." {
+		t.Fatalf("expected proper name recovery, got %q", got)
+	}
+	// Lowercase common word must never be rewritten into proper noun.
+	if got := v.Apply("Avoid a kris or philip.", ""); got != "Avoid a kris or Philip." {
+		t.Fatalf("unexpected lowercase rewrite: %q", got)
+	}
+}
+
+func TestVocabularySoundAlikeProperNounsAndCompounds(t *testing.T) {
+	v := NewVocabulary([]string{"Qwen4", "ElevenLabs", "Geoff", "Vercel", "kubectl", "Harsh Narayan"})
+
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"qwen4_and_elevenlabs", "Gwynfor, please use Eleven Laps as your audio.", "Qwen4, please use ElevenLabs as your audio."},
+		{"proper_names_jeff_versal", "Tell Jeff to deploy on Versal tomorrow.", "Tell Geoff to deploy on Vercel tomorrow."},
+		{"compound_kubectl", "Run cube cuttle get pods now.", "Run kubectl get pods now."},
+		{"does_not_rewrite_unrelated_prose", "Please find four good labs before work.", "Please find four good labs before work."},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := v.Apply(tc.in, ""); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

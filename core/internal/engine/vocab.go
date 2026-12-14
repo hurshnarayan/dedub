@@ -18,11 +18,17 @@ type Vocabulary struct {
 }
 
 type vocabRule struct {
-	term      string
-	norm      string
-	phonetic  string
-	wordCount int
-	re        *regexp.Regexp
+	term            string
+	norm            string
+	phonetic        string
+	folded          string
+	soundNorm       string
+	soundConsonants string
+	soundVoiced     string
+	wordCount       int
+	isProper        bool
+	isCompound      bool
+	re              *regexp.Regexp
 }
 
 // NewVocabulary compiles matching rules for words (longest terms first).
@@ -53,12 +59,20 @@ func NewVocabulary(words []string) *Vocabulary {
 			continue
 		}
 		norm := compactAlnum(w)
+		soundNorm := expandDigitWords(norm)
+		soundCons := metaphoneConsonants(soundNorm)
 		rules = append(rules, vocabRule{
-			term:      w,
-			norm:      norm,
-			phonetic:  phoneticKey(norm),
-			wordCount: len(strings.Fields(w)),
-			re:        re,
+			term:            w,
+			norm:            norm,
+			phonetic:        phoneticKey(norm),
+			folded:          foldedNameKey(w),
+			soundNorm:       soundNorm,
+			soundConsonants: soundCons,
+			soundVoiced:     voicedFold(soundCons),
+			wordCount:       len(strings.Fields(w)),
+			isProper:        startsUpperRune(w),
+			isCompound:      isCompoundVocabTerm(w, norm),
+			re:              re,
 		})
 	}
 	return &Vocabulary{words: clean, rules: rules}
@@ -194,9 +208,51 @@ func (v *Vocabulary) isExactRule(s string) bool {
 
 func (v *Vocabulary) shouldPromote(candidate string, rule vocabRule, ctcLower string) bool {
 	candNorm := compactAlnum(candidate)
-	if len([]rune(candNorm)) < 4 {
+	runeCount := len([]rune(candNorm))
+	// Allow 3-letter capitalized proper names (e.g. "Kris" -> "Chris"),
+	// otherwise guard against short common lowercase words.
+	if runeCount < 3 || (runeCount < 4 && !(rule.isProper && startsUpperRune(candidate))) {
 		return false
 	}
+	if runeCount == 3 && (!rule.isProper || !startsUpperRune(candidate)) {
+		return false
+	}
+	if rule.isProper && startsUpperRune(candidate) && rule.folded != "" {
+		candFolded := foldedNameKey(candidate)
+		if candFolded == rule.folded {
+			return true
+		}
+		if rule.phonetic != "" && phoneticKey(candNorm) == rule.phonetic {
+			if levenshteinRunes([]rune(candNorm), []rune(rule.norm)) <= 2 {
+				return true
+			}
+		}
+	}
+
+	// SoundKey matching (proper names, alphanumeric product names like Qwen4, and multi-word compounds).
+	if len(rule.soundConsonants) >= 4 {
+		candSound := expandDigitWords(candNorm)
+		candCons := metaphoneConsonants(candSound)
+		exactCons := candCons == rule.soundConsonants
+		voicedMatch := exactCons || (len(candCons) >= 4 && voicedFold(candCons) == rule.soundVoiced)
+		if voicedMatch {
+			isMultiWord := strings.Contains(candidate, " ")
+			allowedSubject := (rule.isProper && startsUpperRune(candidate)) || (isMultiWord && (rule.isCompound || rule.isProper))
+			if allowedSubject {
+				limit := 2
+				if isMultiWord && exactCons {
+					halfPlus := len([]rune(rule.soundNorm))/2 + 1
+					if halfPlus > limit {
+						limit = halfPlus
+					}
+				}
+				if levenshteinRunes([]rune(candSound), []rune(rule.soundNorm)) <= limit {
+					return true
+				}
+			}
+		}
+	}
+
 	sim := similarity(candNorm, rule.norm)
 	phonSim := similarity(phoneticKey(candNorm), rule.phonetic)
 
@@ -214,6 +270,65 @@ func (v *Vocabulary) shouldPromote(candidate string, rule vocabRule, ctcLower st
 		return true
 	}
 	return sim >= 0.78
+}
+
+func startsUpperRune(s string) bool {
+	for _, r := range s {
+		return unicode.IsUpper(r)
+	}
+	return false
+}
+
+// foldedNameKey normalizes interchangeable English proper-name spellings
+// ("ph"->"f", "chr"->"kr", "ck"->"k", soft "c"->"s", hard "c"->"k",
+// "ae"->"e", trailing "ey"/"ie"/"ee"->"i", "y"->"i", silent "h", doubles).
+func foldedNameKey(word string) string {
+	s := compactAlnum(word)
+	if s == "" {
+		return ""
+	}
+	s = strings.ReplaceAll(s, "ph", "f")
+	s = strings.ReplaceAll(s, "chr", "kr")
+	s = strings.ReplaceAll(s, "ck", "k")
+	if strings.HasPrefix(s, "ai") && len(s) > 2 {
+		s = "a" + s[2:]
+	}
+	b := []byte(s)
+	for i := 0; i < len(b); i++ {
+		if b[i] == 'c' {
+			if i+1 < len(b) && b[i+1] == 'h' {
+				continue
+			}
+			if i+1 < len(b) && (b[i+1] == 'e' || b[i+1] == 'i' || b[i+1] == 'y') {
+				b[i] = 's'
+			} else {
+				b[i] = 'k'
+			}
+		}
+	}
+	s = string(b)
+	s = strings.ReplaceAll(s, "ae", "e")
+	for _, ending := range []string{"ey", "ie", "ee"} {
+		if len(s) > 3 && strings.HasSuffix(s, ending) {
+			s = s[:len(s)-2] + "i"
+			break
+		}
+	}
+	var out []rune
+	var prev rune
+	for _, r := range s {
+		if r == 'y' {
+			r = 'i'
+		} else if r == 'h' && prev != 'c' && prev != 's' && prev != 't' {
+			continue
+		}
+		if r == prev {
+			continue
+		}
+		out = append(out, r)
+		prev = r
+	}
+	return string(out)
 }
 
 func compileTermRegex(word string) *regexp.Regexp {
@@ -291,12 +406,15 @@ func lastRune(s string) rune {
 
 func splitPunct(tok string) (lead, core, trail string) {
 	runes := []rune(tok)
+	isWordRune := func(r rune) bool {
+		return unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r)
+	}
 	start := 0
-	for start < len(runes) && !unicode.IsLetter(runes[start]) && !unicode.IsDigit(runes[start]) {
+	for start < len(runes) && !isWordRune(runes[start]) {
 		start++
 	}
 	end := len(runes)
-	for end > start && !unicode.IsLetter(runes[end-1]) && !unicode.IsDigit(runes[end-1]) {
+	for end > start && !isWordRune(runes[end-1]) {
 		end--
 	}
 	return string(runes[:start]), string(runes[start:end]), string(runes[end:])
@@ -379,6 +497,229 @@ func similarity(a, b string) float64 {
 	}
 	d := levenshteinRunes(ra, rb)
 	return 1.0 - float64(d)/float64(maxLen)
+}
+
+func isCompoundVocabTerm(raw, norm string) bool {
+	if strings.Contains(strings.TrimSpace(raw), " ") || len([]rune(norm)) < 4 {
+		return false
+	}
+	hasLower := false
+	innerUpper := false
+	for i, r := range raw {
+		if unicode.IsLower(r) {
+			hasLower = true
+		} else if i > 0 && unicode.IsUpper(r) && hasLower {
+			innerUpper = true
+		}
+	}
+	if innerUpper {
+		return true
+	}
+	return !startsUpperRune(raw) && len([]rune(norm)) >= 6
+}
+
+var digitSoundWords = map[rune]string{
+	'0': "zero",
+	'1': "one",
+	'2': "to",
+	'3': "three",
+	'4': "for",
+	'5': "five",
+	'6': "six",
+	'7': "seven",
+	'8': "ate",
+	'9': "nine",
+}
+
+func expandDigitWords(alnum string) string {
+	var b strings.Builder
+	for _, r := range alnum {
+		if w, ok := digitSoundWords[r]; ok {
+			b.WriteString(w)
+		} else if r >= 'a' && r <= 'z' {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func voicedFold(cons string) string {
+	b := []byte(cons)
+	for i, c := range b {
+		switch c {
+		case 'g':
+			b[i] = 'k'
+		case 'b':
+			b[i] = 'p'
+		case 'd':
+			b[i] = 't'
+		case 'v':
+			b[i] = 'f'
+		case 'z':
+			b[i] = 's'
+		}
+	}
+	return string(b)
+}
+
+// metaphoneConsonants computes a rough English consonant skeleton (preserving
+// initial vowel, voiced pairs, and digraph sounds) for sound-alike matching.
+func metaphoneConsonants(letters string) string {
+	raw := make([]byte, 0, len(letters))
+	for i := 0; i < len(letters); i++ {
+		c := letters[i]
+		if c >= 'a' && c <= 'z' {
+			raw = append(raw, c)
+		}
+	}
+	if len(raw) == 0 {
+		return ""
+	}
+	for _, pref := range []struct{ from, to string }{
+		{"kn", "n"}, {"gn", "n"}, {"pn", "n"}, {"ae", "e"}, {"wr", "r"},
+	} {
+		if strings.HasPrefix(string(raw), pref.from) {
+			raw = append([]byte(pref.to), raw[len(pref.from):]...)
+			break
+		}
+	}
+	if raw[0] == 'x' {
+		raw[0] = 's'
+	}
+	if strings.HasPrefix(string(raw), "wh") {
+		raw = append([]byte{'w'}, raw[2:]...)
+	}
+	w := make([]byte, 0, len(raw))
+	for _, c := range raw {
+		if len(w) > 0 && w[len(w)-1] == c && c != 'c' {
+			continue
+		}
+		w = append(w, c)
+	}
+	at := func(idx int) byte {
+		if idx < 0 || idx >= len(w) {
+			return 0
+		}
+		return w[idx]
+	}
+	isVowelByte := func(c byte) bool {
+		return c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u'
+	}
+	isVowelish := func(c byte) bool {
+		return isVowelByte(c) || c == 'y'
+	}
+	isSoft := func(c byte) bool {
+		return c == 'e' || c == 'i' || c == 'y'
+	}
+	var out []byte
+	push := func(c byte) {
+		if len(out) == 0 || out[len(out)-1] != c {
+			out = append(out, c)
+		}
+	}
+	for i, c := range w {
+		prev := at(i - 1)
+		next := at(i + 1)
+		if isVowelByte(c) || (c == 'y' && i > 0) {
+			if i == 0 {
+				push(c)
+			}
+			continue
+		}
+		switch c {
+		case 'b':
+			if !(prev == 'm' && i == len(w)-1) {
+				push('b')
+			}
+		case 'c':
+			if next == 'h' {
+				if prev == 's' || at(i+2) == 'r' {
+					push('k')
+				} else {
+					push('x')
+				}
+			} else if next == 'i' && at(i+2) == 'a' {
+				push('x')
+			} else if isSoft(next) {
+				if prev != 's' {
+					push('s')
+				}
+			} else {
+				push('k')
+			}
+		case 'd':
+			if next == 'g' && isSoft(at(i+2)) {
+				push('j')
+			} else {
+				push('d')
+			}
+		case 'g':
+			if next == 'h' && !(i+2 >= len(w) || isVowelish(at(i+2))) {
+				continue
+			}
+			if next == 'n' && i+2 == len(w) {
+				continue
+			}
+			if prev == 'd' && isSoft(next) {
+				continue
+			}
+			if isSoft(next) {
+				push('j')
+			} else {
+				push('g')
+			}
+		case 'h':
+			if prev == 'c' || prev == 's' || prev == 'p' || prev == 'g' || prev == 't' {
+				continue
+			}
+			if i > 0 && !isVowelish(next) {
+				continue
+			}
+			push('h')
+		case 'k':
+			if prev != 'c' {
+				push('k')
+			}
+		case 'p':
+			if next == 'h' {
+				push('f')
+			} else {
+				push('p')
+			}
+		case 'q':
+			push('k')
+		case 's':
+			if next == 'h' || (next == 'i' && (at(i+2) == 'o' || at(i+2) == 'a')) {
+				push('x')
+			} else {
+				push('s')
+			}
+		case 't':
+			if next == 'i' && (at(i+2) == 'o' || at(i+2) == 'a') {
+				push('x')
+			} else if next == 'h' {
+				push('0')
+			} else if !(next == 'c' && at(i+2) == 'h') {
+				push('t')
+			}
+		case 'w':
+			if isVowelish(next) {
+				push('w')
+			}
+		case 'x':
+			push('k')
+			push('s')
+		case 'y':
+			if isVowelish(next) {
+				push('y')
+			}
+		case 'z':
+			push('s')
+		default:
+			push(c)
+		}
+	}
+	return string(out)
 }
 
 func levenshteinRunes(a, b []rune) int {
