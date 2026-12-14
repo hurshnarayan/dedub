@@ -1,15 +1,26 @@
 package engine
 
-import "strings"
+import (
+	"math"
+	"sort"
+	"strings"
+)
 
 const (
-	dictationMinPieceSamples  = 5 * SampleRate
-	dictationPauseSamples     = SampleRate * 650 / 1000
-	dictationLongPieceSamples = 18 * SampleRate
-	dictationLongPauseSamples = SampleRate * 480 / 1000
+	// One bound for all final routes because they can fall back to Whisper or
+	// Qwen. This leaves room for their padding and decoder context.
+	maxOfflineSeconds = 20
+	maxOfflineSamples = maxOfflineSeconds * SampleRate
 
-	chunkLeadInSamples = SampleRate * 100 / 1000
-	chunkTailSamples   = SampleRate * 80 / 1000
+	dictationMinPieceSamples  = 5 * SampleRate
+	dictationPauseSamples     = SampleRate * 750 / 1000
+	dictationLongPieceSamples = 14 * SampleRate
+	dictationLongPauseSamples = SampleRate * 350 / 1000
+	dictationMaxPieceSamples  = maxOfflineSamples
+	dictationMaxPauseSamples  = SampleRate * 160 / 1000
+
+	chunkLeadInSamples = SampleRate * 250 / 1000
+	chunkTailSamples   = SampleRate * 250 / 1000
 	maxInFlightChunks  = 2
 )
 
@@ -23,27 +34,17 @@ type PauseSegmenter struct {
 	pieceStart   int
 	silentFrames int
 	heardSpeech  bool
+	quietestAt   int
+	quietestDB   float64
 }
 
 // NewDictationSegmenter constructs a pause segmenter tuned for dictation.
-// Utterances shorter than 5s stay whole; longer ones split on >=650ms pauses
-// (or >=480ms once a chunk reaches 18s).
+// The preferred pause shortens as a piece grows. If no suitable pause arrives,
+// the segmenter chooses a low-energy frame just before the decoder limit.
 func NewDictationSegmenter() *PauseSegmenter {
 	return &PauseSegmenter{
 		frame: make([]float32, 0, FrameSamples),
 	}
-}
-
-// SetPieceStart resets the active chunk start offset when a pause cut was
-// skipped (for example because the background decode queue was full).
-func (ps *PauseSegmenter) SetPieceStart(offset int) {
-	if offset > ps.position {
-		offset = ps.position
-	}
-	if offset < 0 {
-		offset = 0
-	}
-	ps.pieceStart = offset
 }
 
 // Push consumes samples in 16 kHz space and returns any absolute sample offsets
@@ -69,25 +70,143 @@ func (ps *PauseSegmenter) Push(samples []float32) []int {
 
 func (ps *PauseSegmenter) completeFrame() (int, bool) {
 	ps.position += FrameSamples
+	piece := ps.position - ps.pieceStart
 	if ps.speech.IsSpeech(ps.frame) {
 		ps.silentFrames = 0
 		ps.heardSpeech = true
-		return 0, false
+	} else {
+		ps.silentFrames++
 	}
-	ps.silentFrames++
-	piece := ps.position - ps.pieceStart
 	pause := dictationPauseSamples
-	if piece >= dictationLongPieceSamples {
+	if piece >= dictationMaxPieceSamples {
+		pause = dictationMaxPauseSamples
+	} else if piece >= dictationLongPieceSamples {
 		pause = dictationLongPauseSamples
 	}
-	if !ps.heardSpeech || piece < dictationMinPieceSamples || ps.silentFrames*FrameSamples < pause {
-		return 0, false
+	limit := ps.pieceStart + maxOfflineSamples
+	if ps.heardSpeech && piece >= dictationMinPieceSamples && ps.silentFrames*FrameSamples >= pause {
+		return ps.cut(min(limit, ps.position-ps.silentFrames*FrameSamples/2)), true
 	}
-	cut := ps.position - (ps.silentFrames*FrameSamples)/2
+	if ps.heardSpeech && piece >= maxOfflineSamples-3*SampleRate/4 {
+		level := LevelDB(ps.frame)
+		if ps.quietestAt == 0 || level <= ps.quietestDB {
+			ps.quietestAt = min(limit, ps.position-FrameSamples/2)
+			ps.quietestDB = level
+		}
+	}
+	if ps.position >= limit {
+		if ps.quietestAt != 0 {
+			return ps.cut(ps.quietestAt), true
+		}
+		return ps.cut(limit), true
+	}
+	return 0, false
+}
+
+func (ps *PauseSegmenter) cut(cut int) int {
 	ps.pieceStart = cut
 	ps.silentFrames = 0
 	ps.heardSpeech = false
-	return cut, true
+	ps.quietestAt = 0
+	return cut
+}
+
+// queuedTailPieces reuses pause cuts that were made while the worker was full.
+// The caller owns the waveform and the ordered, absolute cut offsets.
+func queuedTailPieces(samples []float32, start int, cuts []int) [][]float32 {
+	pieces := make([][]float32, 0, len(cuts)+1)
+	for _, cut := range cuts {
+		pieces = append(pieces, samples[start:cut])
+		start = cut
+	}
+	if start < len(samples) {
+		pieces = append(pieces, samples[start:])
+	}
+	return pieces
+}
+
+// SplitAtQuietMidpoints splits long waveforms (> maxSec) at the longest
+// quiet frame valleys near targetSec without clipping onset or offset phonemes.
+func SplitAtQuietMidpoints(samples []float32, maxSec, targetSec float64) [][]float32 {
+	maxSamp := int(maxSec * float64(SampleRate))
+	if len(samples) <= maxSamp || maxSamp <= 0 {
+		return [][]float32{samples}
+	}
+	targetSamp := int(targetSec * float64(SampleRate))
+	minSamp := 4 * SampleRate
+
+	nFrames := len(samples) / FrameSamples
+	if nFrames == 0 {
+		return [][]float32{samples}
+	}
+	rmsDB := make([]float64, nFrames)
+	for f := 0; f < nFrames; f++ {
+		var e float64
+		off := f * FrameSamples
+		for i := 0; i < FrameSamples; i++ {
+			v := float64(samples[off+i])
+			e += v * v
+		}
+		e /= float64(FrameSamples)
+		if e < 1e-12 {
+			e = 1e-12
+		}
+		rmsDB[f] = 10 * math.Log10(e)
+	}
+	sorted := append([]float64(nil), rmsDB...)
+	sort.Float64s(sorted)
+	floor := sorted[int(float64(len(sorted))*0.15)]
+	quietThresh := floor + 10.0
+	if quietThresh < -52.0 {
+		quietThresh = -52.0
+	}
+
+	findQuiet := func(loF, hiF int) (int, int) {
+		bMid, bRun := -1, 0
+		run := 0
+		for f := loF; f <= hiF && f < nFrames; f++ {
+			if rmsDB[f] <= quietThresh {
+				run++
+				if run > bRun {
+					bRun = run
+					bMid = (f - run/2) * FrameSamples
+				}
+			} else {
+				run = 0
+			}
+		}
+		return bMid, bRun
+	}
+
+	var chunks [][]float32
+	start := 0
+	for len(samples)-start > maxSamp {
+		bestMid, bestRun := findQuiet((start+targetSamp)/FrameSamples, (start+maxSamp)/FrameSamples)
+		if bestRun < 8 {
+			bestMid, _ = findQuiet((start+minSamp)/FrameSamples, (start+maxSamp)/FrameSamples)
+		}
+		if bestMid <= start+minSamp {
+			// Fall back to the single quietest 20ms frame inside [start+target, start+max].
+			quietestF := (start + maxSamp) / FrameSamples
+			minDB := 0.0
+			for f := (start + targetSamp) / FrameSamples; f <= (start+maxSamp)/FrameSamples && f < nFrames; f++ {
+				if rmsDB[f] < minDB {
+					minDB = rmsDB[f]
+					quietestF = f
+				}
+			}
+			bestMid = quietestF * FrameSamples
+			if bestMid <= start+minSamp {
+				bestMid = start + maxSamp
+			}
+		}
+		chunks = append(chunks, samples[start:bestMid])
+		start = bestMid
+	}
+	if start < len(samples) {
+		chunks = append(chunks, samples[start:])
+	}
+	return chunks
 }
 
 // TrimChunkEdges removes excessive leading and trailing quiet room audio from

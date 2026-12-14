@@ -60,3 +60,28 @@ func TestCleanDisfluenciesAndScriptGuards(t *testing.T) {
 		t.Fatalf("expected pure Thai to yield empty auto lang for [en hi], got %q", got)
 	}
 }
+
+func TestTrimTrailingPartialEcho(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{
+			in:   "Wait, pehle check kar lo ki docker container chal raha hai ya nahi. Pehle check kar lo ki docker",
+			want: "Wait, pehle check kar lo ki docker container chal raha hai ya nahi.",
+		},
+		{
+			in:   "आज मौसम अच्छा है। आज मौसम",
+			want: "आज मौसम अच्छा है।",
+		},
+		{
+			in:   "Go home. Stay safe.",
+			want: "Go home. Stay safe.",
+		},
+	}
+	for _, tc := range cases {
+		if got := CleanDisfluencies(tc.in, "hinglish"); got != tc.want {
+			t.Fatalf("CleanDisfluencies(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

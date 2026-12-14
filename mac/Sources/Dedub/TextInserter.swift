@@ -12,10 +12,11 @@ import Foundation
 @MainActor
 enum TextInserter {
     struct Outcome {
-        let pasted: Bool
-        let usedBurstTyping: Bool
+        let delivery: InsertionDelivery
         let insertedText: String
         let focus: AccessibilityCaret.FocusSnapshot?
+        let selection: AccessibilityCaret.SelectionRange?
+        let revision: UInt64
     }
 
     private static let transientTypes = [
@@ -27,104 +28,155 @@ enum TextInserter {
     private static let chromiumDetector = ChromiumDetector()
     private static let pasteSettle = PasteSettleGate()
     private static let continuation = TextContinuation()
+    private static var pendingRestore: (change: Int, items: [NSPasteboardItem])?
 
     static func resetContinuation() {
         continuation.clear()
     }
 
-    @discardableResult
-    static func insert(
-        _ text: String,
-        restoreClipboard: Bool = true,
-        activity: InputActivity = InputActivity()
-    ) -> Bool {
-        insertWithOutcome(text, restoreClipboard: restoreClipboard, activity: activity).pasted
+    static func copy(_ text: String) -> InsertionDelivery {
+        continuation.clear()
+        pendingRestore = nil
+        let clipboard = NSPasteboard.general
+        clipboard.clearContents()
+        return clipboard.setString(text, forType: .string) ? .clipboard : .failed
     }
 
     static func insertWithOutcome(
         _ text: String,
-        restoreClipboard: Bool = true,
+        restoreClipboard: Bool,
         activity: InputActivity
-    ) -> Outcome {
-        let canPaste = AXIsProcessTrusted()
+    ) async -> Outcome {
         let revision = activity.revision
         let app = NSWorkspace.shared.frontmostApplication
         let pid = app?.processIdentifier
-        let bundleID = app?.bundleIdentifier
-        let bundleURL = app?.bundleURL
         let focus = AccessibilityCaret.captureFocus()
+
+        func outcome(_ delivery: InsertionDelivery, _ prepared: String, selection: AccessibilityCaret.SelectionRange? = nil) -> Outcome {
+            Outcome(delivery: delivery, insertedText: prepared, focus: focus, selection: selection, revision: revision)
+        }
+
+        guard AXIsProcessTrusted() else { return outcome(copy(text), text) }
+        let burst = pid.map { chromiumDetector.requiresBurstTyping(pid: $0, bundleURL: app?.bundleURL) } ?? false
+        let ready = await waitForModifiersClear()
+        if !burst {
+            let settle = pasteSettle.remaining()
+            if settle > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(settle * 1_000_000_000))
+            }
+        }
+
+        func targetUnchanged() -> Bool {
+            InsertionDelivery.permitsDispatch(
+                targetPID: pid,
+                frontmostPID: AccessibilityCaret.frontmostPID(),
+                focusUnchanged: focus.map(AccessibilityCaret.isFocusedUnchanged) ?? true,
+                activityUnchanged: activity.revision == revision
+            )
+        }
+
+        guard !Task.isCancelled, targetUnchanged() else {
+            continuation.clear()
+            return outcome(.failed, text)
+        }
+        guard ready, modifiersClear(), AXIsProcessTrusted() else { return outcome(copy(text), text) }
 
         let prepared: String
         if let joined = continuation.join(revision: revision, joinable: true, next: text) {
             prepared = joined
-        } else if let pid, let prevChar = AccessibilityCaret.charBeforeCaret(pid: pid),
-                  SmartSpacing.needsLeadingSpace(after: prevChar, before: text)
-        {
+        } else if let pid, let previous = AccessibilityCaret.charBeforeCaret(pid: pid),
+                  SmartSpacing.needsLeadingSpace(after: previous, before: text) {
             prepared = " " + text
         } else {
             prepared = text
         }
+        let selection = prepared.utf16.count <= 512 ? focus.flatMap(AccessibilityCaret.insertionSelection) : nil
+        let posted: Bool
 
-        let pb = NSPasteboard.general
-        guard canPaste else {
-            pb.clearContents()
-            pb.setString(prepared, forType: .string)
-            continuation.clear()
-            return Outcome(pasted: false, usedBurstTyping: false, insertedText: prepared, focus: focus)
-        }
-
-        let useBurst = pid.map { chromiumDetector.requiresBurstTyping(pid: $0, bundleURL: bundleURL) } ?? false
-        if useBurst {
-            continuation.record(revision: revision, joinable: true, inserted: prepared)
-            waitForModifiersClear {
-                _ = KeyboardBurst.typeUnicodeBurst(prepared)
-                pasteSettle.posted()
+        if burst {
+            posted = targetUnchanged() && KeyboardBurst.typeUnicodeBurst(prepared)
+        } else {
+            let clipboard = NSPasteboard.general
+            let saved: [NSPasteboardItem]
+            if restoreClipboard {
+                let pending = pendingRestore
+                saved = pending?.change == clipboard.changeCount ? (pending?.items ?? []) : snapshot(clipboard)
+            } else {
+                saved = []
             }
-            return Outcome(pasted: true, usedBurstTyping: true, insertedText: prepared, focus: focus)
-        }
-
-        pasteSettle.waitIfNeeded()
-        let saved = restoreClipboard ? snapshot(pb) : []
-        pb.clearContents()
-        pb.setString(prepared, forType: .string)
-        for marker in transientTypes {
-            pb.setData(Data(), forType: NSPasteboard.PasteboardType(marker))
-        }
-        let ours = pb.changeCount
-        let gap = ShortcutPacer.shortcutGap(bundleID: bundleID)
-        continuation.record(revision: revision, joinable: true, inserted: prepared)
-
-        waitForModifiersClear {
-            _ = KeyboardBurst.postCommandPaced(virtualKey: KeyboardBurst.virtualKeyV, gap: gap)
-            pasteSettle.posted()
-            guard restoreClipboard else { return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                guard pb.changeCount == ours else { return }
-                pb.clearContents()
-                if !saved.isEmpty {
-                    pb.writeObjects(saved)
+            clipboard.clearContents()
+            guard clipboard.setString(prepared, forType: .string) else {
+                restore(saved, clipboard: clipboard, change: clipboard.changeCount)
+                continuation.clear()
+                return outcome(.failed, prepared)
+            }
+            for marker in transientTypes {
+                clipboard.setData(Data(), forType: NSPasteboard.PasteboardType(marker))
+            }
+            let change = clipboard.changeCount
+            posted = targetUnchanged() && clipboard.changeCount == change &&
+                KeyboardBurst.postCommandPaced(gap: ShortcutPacer.shortcutGap(bundleID: app?.bundleIdentifier))
+            if restoreClipboard && posted {
+                pendingRestore = (change, saved)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    guard pendingRestore?.change == change else { return }
+                    pendingRestore = nil
+                    restore(saved, clipboard: clipboard, change: change)
                 }
+            } else if restoreClipboard {
+                pendingRestore = nil
+                restore(saved, clipboard: clipboard, change: change)
             }
         }
-        return Outcome(pasted: true, usedBurstTyping: false, insertedText: prepared, focus: focus)
+
+        if posted {
+            pasteSettle.posted()
+            continuation.record(revision: revision, joinable: true, inserted: prepared)
+        } else {
+            continuation.clear()
+        }
+        return outcome(.afterEventPost(posted), prepared, selection: selection)
     }
 
-    /// Waits cleanly until Control, Option, and Shift are released so Cmd-V or
-    /// burst keystrokes never collide with the triggering hotkey modifiers.
-    private static func waitForModifiersClear(
-        deadline: Date = Date().addingTimeInterval(0.60),
-        then run: @escaping @MainActor () -> Void
-    ) {
-        let flags = CGEventSource.flagsState(.hidSystemState)
-        let interfering: CGEventFlags = [.maskControl, .maskAlternate, .maskShift]
-        if !flags.intersection(interfering).isEmpty && Date() < deadline {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) {
-                waitForModifiersClear(deadline: deadline, then: run)
+    static func confirm(_ outcome: Outcome, activity: InputActivity) async -> Bool {
+        guard outcome.delivery == .sentUnconfirmed,
+              let focus = outcome.focus,
+              let selection = outcome.selection
+        else { return false }
+        // Only read the expected inserted range, and only while focus and user
+        // activity still match the dispatch. Unsupported controls stay unconfirmed.
+        for _ in 0..<3 {
+            try? await Task.sleep(nanoseconds: 35_000_000)
+            guard !Task.isCancelled, activity.revision == outcome.revision,
+                  AccessibilityCaret.isFocusedUnchanged(focus)
+            else { return false }
+            if AccessibilityCaret.confirmsInsertion(outcome.insertedText, focus: focus, replacing: selection) {
+                return true
             }
-            return
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.015) {
-            run()
+        return false
+    }
+
+    private static func modifiersClear() -> Bool {
+        let flags = CGEventSource.flagsState(.hidSystemState)
+        return flags.intersection([.maskControl, .maskAlternate, .maskShift]).isEmpty
+    }
+
+    private static func waitForModifiersClear() async -> Bool {
+        let deadline = Date().addingTimeInterval(0.6)
+        while !modifiersClear(), Date() < deadline, !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        guard modifiersClear() else { return false }
+        try? await Task.sleep(nanoseconds: 15_000_000)
+        return modifiersClear()
+    }
+
+    private static func restore(_ items: [NSPasteboardItem], clipboard: NSPasteboard, change: Int) {
+        guard clipboard.changeCount == change else { return }
+        clipboard.clearContents()
+        if !items.isEmpty {
+            clipboard.writeObjects(items)
         }
     }
 

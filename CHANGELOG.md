@@ -14,6 +14,54 @@ The active version lives in [VERSION](VERSION) and is stamped into every build.
 
 ---
 
+## v0.10.0 (2026-12-15)
+
+### What changed, upgraded, or was pulled
+
+- **Split Hindi and Hinglish model routing instead of forcing one model across both (`transcriber.go`)**:
+  - **Hindi (`hi`)** stays on **Qwen3-ASR 1.7B INT8** (with `0.6B` fallback on sub-24 GB Macs), which achieved the lowest Hindi error rate (`4.33%` mean WER across 10 Devanagari benchmarks including an 81.56s studio recording) while `Whisper Turbo` struggled on Hindi morphology and `Whisper Small`, `Parakeet v3`, and `Streaming Zipformer` produced high errors or wrong scripts.
+  - **Hinglish (`hinglish`)** pulled `Qwen3-1.7B` as the primary model and moved to **Whisper Large v3 Turbo (`auto` language mode)** with **Qwen3-1.7B** automatic fallback on out-of-list language tags (for example Korean on short greetings) or unexpected non-Latin/non-Devanagari scripts. `Qwen3-1.7B` converted English tech terms into phonetic Devanagari (`"API latency"` became `"एपीलेटेंसी"`, `"Kubernetes"` became `"क्यूबरनीट्स"`, `"database migration"` became `"डाटाबेस मिग्रेशन"`), whereas `Whisper Turbo` preserves mixed English tech terms, names, and numbers in clean Latin script inside Hindi sentences.
+- **Fixed long-recording truncation and live-preview blocking (`transcriber.go`, `chunks.go`)**:
+  - Raised Qwen3 context and output limits (`MaxTotalLen` from `512` to `1024`, `MaxNewTokens` from `128` to `512`) so multi-sentence chunks no longer truncate mid-utterance.
+  - Added `22s` max chunk enforcement inside `PauseSegmenter` and `SplitAtQuietMidpoints` (`14s` target, `20s` max) for long offline tails, plus outlier-language chunk re-decoding in `assembleChunked` so mixed-language `Auto` sessions never inject a Romanized Parakeet chunk inside a Hindi transcript.
+  - Added `10 ms` (`160` sample) leading silence alignment to Whisper (`decodeWhisperWithCap`) so abrupt-onset Hinglish clips align on clean mel frames (`laptop`, `client`, `zoom call`, `presentation`, `Let me know before 8 PM`), and capped Hinglish Whisper decoding at `22` tokens/sec.
+  - Switched non-English `liveSession` previews (`Auto`, `hi`, `hinglish`) to lightweight `Qwen3-0.6B` and `Parakeet` instead of blocking `Stop()` behind heavyweight `1.7B` or `Whisper Turbo` previews, scaled high-tier Apple Silicon inference threads from `5` to `7` (`perfCPUs * 3 / 4` capped at `8` in `hardware.go`), and probed only the first `3.0s` with `0.6B` on long `Auto` utterances.
+- **Added Hindi Devanagari normalizer and upgraded Hinglish transliteration and cleanup (`hindi.go`, `hinglish.go`, `cleanup.go`)**:
+  - Added `NormalizeHindi` to restore missing feminine plural anusvara (`बाते` to `बातें`, `याते` and `यादे` to `यादें`, `राते` to `रातें`), first-person and plural copula nasality (`हूं` to `हूँ`, plural verb `ते है` to `ते हैं`, plural feminine `गई` to `गईं`), detached Qwen3 BPE vowel suffixes (`सोच उंगा` to `सोचूँगा`), and Devanagari purna viram (`।`) punctuation while preserving valid Hindi distributive reduplications (`कभी कभी`, `धीरे धीरे`) in `cleanup.go`.
+  - Added Hindi phonological schwa syncope, modern retroflex (`ड़` to `d`), final vowel (`-i` / `-u`) rules, and Devanagari English loanword mappings in `hinglish.go`, added `trimTrailingPartialEcho` in `cleanup.go` (handling multi-byte Devanagari `।` boundaries and discourse-prefix offsets), and reordered `postProcess` so `NormalizeHindi` and `TransliterateDevanagariToHinglish` run before `ITN`, `ApplyTechWords`, and `ApplyEnglishCasing`.
+
+- **Stabilized native lifecycle, bounded chunking, preview cancellation, scoring, hardware policy, and delivery honesty (`transcriber.go`, `chunks.go`, `hardware.go`, `justfile`, `eval/scoring.go`, `InsertionDelivery.swift`)**:
+  - Added explicit `cancel` protocol handling and clean EOF stdin shutdown in `CoreBridge.swift` / `dedub-core`, ensured `OnlineStream` release across `Begin`, `Stop`, `Cancel`, and `Close`, serialized Qwen selection and decoding under `offlineMu`, and isolated worker settings snapshots per recording.
+  - Enforced a uniform `20s` offline decoder ceiling (`maxOfflineSeconds = 20`) in `PauseSegmenter` and `SplitAtQuietMidpoints`, retained queued pause cuts on long Hindi tails (`queuedTailPieces`) instead of re-splitting into phrases that triggered Qwen 512-token runaway loops, rejected capped (`>= 512`-token) non-provisional Qwen outputs (`qwenTranscript`) so fallback decoding can recover, cancelled pending live previews before chunk drain, and removed a duplicate full-piece Auto Qwen call in the non-1.7B Hinglish branch.
+  - Added Unicode-aware scoring (`Strict NFC`, `Normalized NFC`, and `Legacy` counts in `core/internal/eval/scoring.go`) preserving Devanagari vowel signs, nukta, and virama; wired shared `HardwareProfile.ModelPolicy` (`compact`, `quality`, `quality-hi`) through `dedub-core -model-policy` and `just models` / `just models-quality`; and added focus/activity rechecks plus honest `InsertionDelivery` tracking (`sentUnconfirmed` upgraded to `confirmed` only after bounded `AXSelectedTextRange` + `AXStringForRange` verification).
+
+### Measured results right now (M4 Max, 36 GB RAM, 7 threads)
+
+- **Pack evaluation (`just eval`)**:
+  - English (`3` clips): **1.30% WER**, **0.23% CER** (`0.00%` on `0.wav` and `8k.wav`).
+  - Hindi (`2` clips): **0.00% WER**, **0.00% CER**.
+  - Hinglish (`2` clips): **0.00% WER**, **0.00% CER**.
+- **Short stabilization replay (`en`, `hi`, `hinglish`, `auto`)**:
+  - Preserved exact baseline WER/CER and language ID (`9/9` on `Auto [en,hi]` and `Auto [en,hi,hinglish]`, `6/6` on `Auto [en,es,pt]`) with faster Stop medians: English **152.0 ms** (down from `210.0 ms`), Hindi **905.1 ms** (down from `1,096.8 ms`), Hinglish **992.3 ms** (down from `1,634.8 ms`), and `Auto [en,hi]` **414.4 ms** (down from `502.2 ms`).
+- **Long-Hindi and long-Hinglish verification**:
+  - 81.56s studio Hindi recording (`.testvoices/hindi-test1.wav`): unpaced Stop-to-final improved from regressed **27.84 s** Forced Hindi / **27.58 s** Auto (and pre-stabilization **16.36 to 17.96 s** / **18.90 to 18.97 s**) down to **14.03 s** Forced Hindi / **14.78 s** Auto traced (**16.48 s** / **16.27 s** un-instrumented production `./dedub-core`), and real-time paced Stop-to-final improved to **1.10 s** (first partial **2.31 s**, vs baseline **1.97 s**), with **13.19%** Unicode-normalized WER (**3.49%** CER, **2.83%** legacy WER) and **zero** Qwen 512-token warnings.
+  - Synthetic long controls: `45.6 s` Hindi **9.90 s** (`9/177` edits, vs `13.50 s` baseline), `92.4 s` Hindi **22.31 s** (`45/381` edits with 0 warnings, vs `32.86 s` and `272/381` edits with `max_total_len` truncation), `70.1 s` varied Hinglish **11.26 s** (`61/211` edits, matching baseline), and `90.8 s` varied Hinglish **12.52 s** (`95/274` edits, matching baseline).
+- **1,200-session memory stability (`memory-classify`, `vmmap -summary`, `GODEBUG=gctrace=1`)**:
+  - Process RSS stabilized at **9,554.8 MiB** (`+79.2 MiB` warmup from iter 0 to 500, then `+0.27 MiB` across 700 additional sessions and 10s idle), `DefaultMallocZone` allocation count froze at `2,614,063` from iter 500 through 1200 and idle (8.7 GiB model weights and ONNX Runtime residency, `0%` fragmentation), live Go heap stayed at `1 MB` across 415 GCs, and goroutine count stayed `1`.
+- **Previous `v0.10.0` suite benchmarks (same M4 Max)**:
+  - `15`-clip English (`Parakeet TDT 0.6b v3`): **6.14% WER**, **2.62% CER**, **116 ms** median, **907 ms** p95, **0.036** RTF.
+  - `Auto (en,hi)` (`9` clips): **100.00%** word accuracy, **9/9** LID, **657 ms** average latency.
+  - `10`-clip Hindi (`Qwen3-ASR 1.7B`): **4.33% WER**, **1.32% CER**, **1,094 ms** median (**1,404 ms** short p95).
+  - `21`-clip Hinglish (`Whisper Large v3 Turbo` + `Qwen3-1.7B` fallback): **9.15% WER**, **3.62% CER**, **1,392 ms** median, **2,501 ms** p95, **0.456** RTF.
+
+### How it behaved before (`v0.9.1` and pre-stabilization `v0.10.0`)
+
+- On the 81.56s Hindi clip, `v0.9.1` scored **39.73% WER** (`36.62% CER`) because `MaxNewTokens: 128` and `MaxTotalLen: 512` truncated output mid-poem, `Auto` could inject a Romanized Parakeet chunk mid-Hindi (`22.60%` intermediate WER before outlier re-decoding), and `testvoices` short-clip Hindi median was slower under 5 threads and blocking `1.7B` live previews.
+- During initial `20s` chunk-bounding before queued pause cuts were preserved on long Hindi tails, shifting the 81.56s clip's second live cut pushed a `19.72 s` offline tail piece into a 512-token Qwen runaway loop, raising unpaced Stop-to-final to **27.84 s** Forced Hindi / **27.58 s** Auto.
+- On the 21-clip Hinglish suite, `v0.9.1` scored **35.91% WER** (`17.41% CER`) at `1252 ms` median (`0.378` RTF) because `Qwen3-1.7B` mangled embedded English tech terms into Devanagari and `hinglish.go` emitted archaic schwa and `ee`/`oo` spellings without phonological syncope.
+
+---
+
 ## v0.9.1 (2026-12-14)
 
 ### What changed, upgraded, or was pulled

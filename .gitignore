@@ -3,4 +3,6 @@ mac/.build/
 dist/
 models/
 .refs/
+.testvoices/
+/hindi-test1-expected-output.txt
 .DS_Store

@@ -53,12 +53,12 @@ func ProfileFor(ramBytes uint64, logicalCPUs, perfCPUs int) HardwareProfile {
 	case ramBytes >= 16*gb || (ramBytes == 0 && logicalCPUs >= 10):
 		tier = TierHigh
 		modelProfile = "quality"
-		threads = perfCPUs / 2
+		threads = (perfCPUs * 3) / 4
 		if threads < 4 {
 			threads = 4
 		}
-		if threads > 6 {
-			threads = 6
+		if threads > 8 {
+			threads = 8
 		}
 	case ramBytes >= 8*gb || (ramBytes == 0 && logicalCPUs >= 6):
 		tier = TierMedium
@@ -101,13 +101,29 @@ func NormalizeQualityMode(mode string) string {
 	}
 }
 
+// ModelPolicy is the shared eligibility decision for runtime and provisioning.
+// On the 8–15 GiB tier, the smaller quality models require an explicit opt-in.
+// The larger Qwen model always requires at least 24 GiB of known physical RAM.
+func (hw HardwareProfile) ModelPolicy(qualityMode string) string {
+	const gib = uint64(1 << 30)
+	mode := NormalizeQualityMode(qualityMode)
+	switch {
+	case mode == "compact":
+		return "compact"
+	case hw.TotalRAMBytes >= 24*gib:
+		return "quality-hi"
+	case hw.TotalRAMBytes >= 16*gib || (mode == "quality" && hw.TotalRAMBytes >= 8*gib):
+		return "quality"
+	default:
+		return "compact"
+	}
+}
+
 // ResolveWhisperDir returns the Whisper model directory to load for modelsDir
 // given qualityMode and host hardware. Prefers modelsDir/whisper-turbo when
 // allowed and present on disk, falling back to modelsDir/whisper.
 func ResolveWhisperDir(modelsDir, qualityMode string, hw HardwareProfile) string {
-	mode := NormalizeQualityMode(qualityMode)
-	wantTurbo := mode == "quality" || (mode == "auto" && hw.Tier != TierCompact)
-	if wantTurbo {
+	if hw.ModelPolicy(qualityMode) != "compact" {
 		turboDir := filepath.Join(modelsDir, "whisper-turbo")
 		if hasWhisperModel(turboDir) {
 			return turboDir
@@ -119,8 +135,7 @@ func ResolveWhisperDir(modelsDir, qualityMode string, hw HardwareProfile) string
 // ResolveParakeetDir returns modelsDir/parakeet if a Parakeet TDT model is
 // installed and allowed by qualityMode and host hardware.
 func ResolveParakeetDir(modelsDir, qualityMode string, hw HardwareProfile) string {
-	mode := NormalizeQualityMode(qualityMode)
-	if mode == "compact" || (mode == "auto" && hw.Tier == TierCompact) {
+	if hw.ModelPolicy(qualityMode) == "compact" {
 		return ""
 	}
 	dir := filepath.Join(modelsDir, "parakeet")
@@ -133,8 +148,7 @@ func ResolveParakeetDir(modelsDir, qualityMode string, hw HardwareProfile) strin
 // ResolveQwen3Dir returns modelsDir/qwen3-asr if a Qwen3-ASR ONNX model is
 // installed and allowed by qualityMode and host hardware.
 func ResolveQwen3Dir(modelsDir, qualityMode string, hw HardwareProfile) string {
-	mode := NormalizeQualityMode(qualityMode)
-	if mode == "compact" || (mode == "auto" && hw.Tier == TierCompact) {
+	if hw.ModelPolicy(qualityMode) == "compact" {
 		return ""
 	}
 	dir := filepath.Join(modelsDir, "qwen3-asr")
@@ -145,16 +159,10 @@ func ResolveQwen3Dir(modelsDir, qualityMode string, hw HardwareProfile) string {
 }
 
 // ResolveQwen3HiDir returns modelsDir/qwen3-asr-1.7b for higher-memory hosts
-// (24 GB+ RAM in auto mode, or explicit quality mode) when the 1.7B Qwen3-ASR
+// (24 GiB+ physical RAM in Auto or Best quality) when the 1.7B Qwen3-ASR
 // ONNX model is installed on disk.
 func ResolveQwen3HiDir(modelsDir, qualityMode string, hw HardwareProfile) string {
-	const gb = uint64(1024 * 1024 * 1024)
-	mode := NormalizeQualityMode(qualityMode)
-	if mode == "compact" {
-		return ""
-	}
-	want17B := mode == "quality" || (mode == "auto" && (hw.TotalRAMBytes >= 24*gb || (hw.TotalRAMBytes == 0 && hw.LogicalCPUs >= 12)))
-	if !want17B {
+	if hw.ModelPolicy(qualityMode) != "quality-hi" {
 		return ""
 	}
 	dir := filepath.Join(modelsDir, "qwen3-asr-1.7b")

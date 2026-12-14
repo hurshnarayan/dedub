@@ -10,20 +10,36 @@ var (
 	hinglishLexicon = map[string]string{
 		"मैं": "main", "में": "mein", "मे": "mein", "मेरा": "mera", "मेरी": "meri", "मेरे": "mere",
 		"तुम": "tum", "तुम्हें": "tumhein", "तुम्हारा": "tumhara", "आप": "aap", "हम": "hum", "हैं": "hain", "है": "hai", "हो": "ho", "हूँ": "hoon", "हूं": "hoon",
-		"क्या": "kya", "क्यों": "kyon", "कैसे": "kaise", "कैसा": "kaisa", "कैसी": "kaisi", "कब": "kab", "कहाँ": "kahan", "कहां": "kahan", "कौन": "kaun", "किस": "kis",
-		"नहीं": "nahin", "नही": "nahin", "ना": "na", "मत": "mat", "हाँ": "haan", "हां": "haan", "जी": "ji",
+		"क्या": "kya", "क्यों": "kyon", "क्योंकि": "kyunki", "कैसे": "kaise", "कैसा": "kaisa", "कैसी": "kaisi", "कब": "kab", "कहाँ": "kahan", "कहां": "kahan", "कौन": "kaun", "किस": "kis",
+		"नहीं": "nahi", "नही": "nahi", "ना": "na", "मत": "mat", "हाँ": "haan", "हां": "haan", "जी": "ji",
 		"और": "aur", "या": "ya", "पर": "par", "लेकिन": "lekin", "मगर": "magar", "तो": "toh", "भी": "bhi", "ही": "hi", "से": "se", "को": "ko", "का": "ka", "की": "ki", "के": "ke", "ने": "ne",
 		"यह": "yeh", "ये": "ye", "वह": "woh", "वो": "woh", "इस": "is", "उस": "us", "अभी": "abhi", "आज": "aaj", "कल": "kal", "परसों": "parso", "सुबह": "subah", "शाम": "shaam", "रात": "raat",
-		"खाना": "khana", "खाने": "khane", "बजे": "baje", "करना": "karna", "करो": "karo", "रहा": "raha", "रही": "rahi", "रहे": "rahe", "था": "tha", "थी": "thi", "थे": "the", "गया": "gaya", "गई": "gayi", "गए": "gaye",
-		"मुझे": "mujhe", "तुझे": "tujhe", "उसे": "use", "हमें": "humein", "कोई": "koi", "कुछ": "kuch", "सब": "sab", "बहुत": "bahut", "अच्छा": "accha", "ठीक": "theek",
-		"भाई": "bhai", "यार": "yaar", "दोस्त": "dost", "बात": "baat", "काम": "kaam", "वक्त": "waqt", "समय": "samay", "नाम": "naam",
+		"खाना": "khana", "खाने": "khane", "बजे": "baje", "बजी": "baje", "करना": "karna", "करो": "karo", "रहा": "raha", "रही": "rahi", "रहे": "rahe", "था": "tha", "थी": "thi", "थे": "the", "गया": "gaya", "गई": "gayi", "गईं": "gayi", "गए": "gaye",
+		"मुझे": "mujhe", "मुझी": "mujhe", "तुझे": "tujhe", "उसे": "use", "हमें": "humein", "कोई": "koi", "कुछ": "kuch", "सब": "sab", "बहुत": "bahut", "अच्छा": "accha", "ठीक": "theek",
+		"भाई": "bhai", "यार": "yaar", "दोस्त": "dost", "बात": "baat", "बातें": "baatein", "बाते": "baatein", "यादें": "yaadein", "यादे": "yaadein", "रातें": "raatein", "काम": "kaam", "वक्त": "waqt", "समय": "samay", "नाम": "naam",
 		"कृपया": "kripya", "धन्यवाद": "dhanyawad", "नमस्ते": "namaste",
-		// High-frequency English loanwords written phonetically in Devanagari by Whisper.
-		"डिनर": "dinner", "दिनर": "dinner", "लंच": "lunch", "ब्रेकफास्ट": "breakfast",
-		"मीटिंग": "meeting", "कॉल": "call", "मैसेज": "message", "टेक्स्ट": "text", "मेल": "mail", "ईमेल": "email",
-		"व्हाट्सएप": "WhatsApp", "व्हाट्सऐप": "WhatsApp", "यूट्यूब": "YouTube", "गूगल": "Google",
-		"कोड": "code", "टेस्ट": "test", "बिल्ड": "build", "फिक्स": "fix", "पुश": "push", "कमिट": "commit", "बग": "bug",
+		"पहले": "pehle", "कितने": "kitne", "कितनी": "kitni", "शायद": "shayad", "थोड़ा": "thoda", "थोड़ी": "thodi", "बड़ा": "bada", "बड़ी": "badi",
+		"नई": "nayi", "नए": "naye", "शुरू": "shuru", "काफी": "kaafi", "बल्कि": "balki", "चलिए": "chaliye", "चाहिए": "chahiye", "चाहिये": "chahiye",
+		"वाली": "wali", "वाला": "wala", "वाले": "wale", "वरना": "warna", "जल्दी": "jaldi", "ताकि": "taaki", "खत्म": "khatam",
+		"अपना": "apna", "अपनी": "apni", "अपने": "apne", "उनका": "unka", "उनकी": "unki", "उसके": "uske", "उसकी": "uski", "उसका": "uska", "हमारा": "hamara", "हमारी": "hamari", "हमारे": "hamare",
+		"रुपये": "rupaye", "रुपए": "rupaye", "रूपए": "rupaye", "रुपया": "rupaya", "हज़ार": "hazaar", "हजार": "hazaar", "तीन": "teen", "पे": "pe",
+		"जाऊँगा": "jaunga", "जाऊंगा": "jaunga", "जाएंगा": "jaunga", "करूँगा": "karunga", "करूंगा": "karunga", "करनगा": "karunga",
+		"जाएँगे": "jayenge", "जाएंगे": "jayenge", "मिलेंगे": "milenge", "करेंगे": "karenge", "बनेगा": "banega", "होगा": "hoga", "होगी": "hogi", "होंगे": "honge",
+		// High-frequency English loanwords written phonetically in Devanagari by Whisper / Qwen3.
+		"डिनर": "dinner", "दिनर": "dinner", "लंच": "lunch", "ब्रेकफास्ट": "breakfast", "पनीर": "paneer",
+		"मीटिंग": "meeting", "कॉल": "call", "कोल": "call", "मैसेज": "message", "टेक्स्ट": "text", "मेल": "mail", "ईमेल": "email",
+		"व्हाट्सएप": "WhatsApp", "व्हाट्सऐप": "WhatsApp", "यूट्यूब": "YouTube", "गूगल": "Google", "गिटहब": "GitHub",
+		"कोड": "code", "टेस्ट": "test", "टेस्ट्स": "tests", "बिल्ड": "build", "फिक्स": "fix", "पुश": "push", "कमिट": "commit", "बग": "bug", "बग्स": "bugs",
 		"लैपटॉप": "laptop", "फोन": "phone", "मोबाइल": "mobile", "स्क्रीन": "screen", "ऑफिस": "office", "मार्केट": "market", "बाज़ार": "bazaar", "बाजार": "bazaar",
+		"प्रोडक्शन": "production", "डिप्लॉय": "deploy", "डेप्लॉय": "deploy", "मर्ज": "merge", "रिक्वेस्ट": "request", "पुल": "pull", "पिक": "pick",
+		"अपलोड": "upload", "डाउनलोड": "download", "बैकअप": "backup", "अपडेट": "update", "अपडेट्स": "updates", "फोकस": "focus",
+		"मिनट": "minute", "मिनट्स": "minutes", "मिनूट्स": "minutes", "सेकंड": "second", "सेकंड्स": "seconds", "मिलीसेकंड": "millisecond", "मिलीसेकंड्स": "milliseconds",
+		"क्लाइंट": "client", "क्लाइन्ट": "client", "बजट": "budget", "जिम": "gym", "स्टैंडअप": "standup", "स्टैंडर्ड": "standup",
+		"प्रेजेंटेशन": "presentation", "ज़ूम": "Zoom", "जूम": "Zoom", "डॉकर": "Docker", "कंटेनर": "container", "सर्वर": "server",
+		"डाटाबेस": "database", "डेटाबेस": "database", "ब्रांच": "branch", "इश्यू": "issue", "रिलीज़": "release", "डिज़ाइन": "design",
+		"फ़ीचर": "feature", "फीचर": "feature", "प्रोजेक्ट": "project", "टीम": "team", "रिव्यू": "review",
+		"लेट": "late", "लेथ": "late", "पीएम": "PM", "पी-एम": "PM", "पीएम्": "PM", "एएम": "AM", "ए-एम": "AM",
+		"दिल्ली": "Delhi", "दिली": "Delhi", "दिल्ही": "Delhi", "बेंगलुरु": "Bangalore", "बैंगलोर": "Bangalore", "मुंबई": "Mumbai",
 		"कार": "car", "बाइक": "bike", "वीडियो": "video", "ऑडियो": "audio", "माइक": "mic",
 		"सॉरी": "sorry", "प्लीज़": "please", "प्लीज": "please", "थैंक्स": "thanks", "थैंक्यू": "thank you", "हैलो": "hello", "हेलो": "hello", "ओके": "okay",
 		"वेट": "wait", "चेक": "check", "सर्च": "search", "ब्राउज़र": "browser", "टैब": "tab", "टाइम": "time",
@@ -37,17 +53,17 @@ var (
 		'प': "p", 'फ': "ph", 'ब': "b", 'भ': "bh", 'म': "m",
 		'य': "y", 'र': "r", 'ल': "l", 'व': "v", 'श': "sh",
 		'ष': "sh", 'स': "s", 'ह': "h",
-		'\u0958': "q", '\u0959': "kh", '\u095A': "gh", '\u095B': "z", '\u095C': "r", '\u095D': "rh", '\u095E': "f",
+		'\u0958': "q", '\u0959': "kh", '\u095A': "gh", '\u095B': "z", '\u095C': "d", '\u095D': "dh", '\u095E': "f",
 	}
 
 	devaIndepVowels = map[rune]string{
-		'अ': "a", 'आ': "aa", 'इ': "i", 'ई': "ee", 'उ': "u", 'ऊ': "oo",
+		'अ': "a", 'आ': "aa", 'इ': "i", 'ई': "i", 'उ': "u", 'ऊ': "u",
 		'ऋ': "ri", 'ए': "e", 'ऐ': "ai", 'ओ': "o", 'औ': "au",
 		'ऑ': "o", 'ऍ': "e", 'ऎ': "e", 'ऒ': "o",
 	}
 
 	devaMatras = map[rune]string{
-		'ा': "a", 'ि': "i", 'ी': "ee", 'ु': "u", 'ू': "oo",
+		'ा': "a", 'ि': "i", 'ी': "i", 'ु': "u", 'ू': "oo",
 		'ृ': "ri", 'े': "e", 'ै': "ai", 'ो': "o", 'ौ': "au",
 	}
 
@@ -101,11 +117,17 @@ func romanizeDevaWord(word string) string {
 	}
 	runes := []rune(word)
 	var b strings.Builder
+	// prevEmittedVowel tracks whether the last emitted character was a vowel,
+	// driving standard Hindi phonological schwa syncope: VC2C3+V drops C2's schwa
+	// ("kitne", "karni"), whereas VC2C3# retains C2's schwa before bare final C3
+	// ("shayad", "galat", "subah").
+	prevEmittedVowel := false
 
 	for i := 0; i < len(runes); i++ {
 		r := runes[i]
 		if d, ok := devaDigits[r]; ok {
 			b.WriteRune(d)
+			prevEmittedVowel = false
 			continue
 		}
 		// Handle nukta combos: base consonant + U+093C.
@@ -123,30 +145,51 @@ func romanizeDevaWord(word string) string {
 				b.WriteString("z")
 			case 'फ':
 				b.WriteString("f")
-			case 'ड', 'ढ':
-				b.WriteString("r")
+			case 'ड':
+				b.WriteString("d")
+			case 'ढ':
+				b.WriteString("dh")
 			default:
 				if c, ok := devaConsonants[base]; ok {
 					b.WriteString(c)
 				}
 			}
-			// Check vowel/halant right after nukta.
 			if i+1 < len(runes) {
 				next := runes[i+1]
 				if next == '्' {
 					i++
+					prevEmittedVowel = false
 				} else if m, ok := devaMatras[next]; ok {
+					if next == 'ू' && i+1 == len(runes)-1 {
+						m = "u"
+					}
 					b.WriteString(m)
 					i++
-				} else if next != 'ं' && next != 'ँ' && i < len(runes)-1 {
+					prevEmittedVowel = true
+				} else if next == 'ं' || next == 'ँ' {
+					b.WriteString("an")
+					i++
+					prevEmittedVowel = false
+				} else if next != 'ः' && i < len(runes)-1 && shouldKeepSchwa(runes, i, prevEmittedVowel) {
 					b.WriteByte('a')
+					prevEmittedVowel = true
+				} else {
+					prevEmittedVowel = false
 				}
+			} else {
+				prevEmittedVowel = false
 			}
 			continue
 		}
 
 		if v, ok := devaIndepVowels[r]; ok {
-			b.WriteString(v)
+			// Medial/final 'ए' after consonant+vowel or independent 'इ/ई' as 'y'+'e/i' ("चाहिए" -> "chahiye").
+			if r == 'ए' && i > 0 && prevEmittedVowel {
+				b.WriteString("ye")
+			} else {
+				b.WriteString(v)
+			}
+			prevEmittedVowel = true
 			continue
 		}
 
@@ -156,45 +199,43 @@ func romanizeDevaWord(word string) string {
 				next := runes[i+1]
 				if next == '्' {
 					i++
+					prevEmittedVowel = false
 					continue
 				}
 				if m, ok := devaMatras[next]; ok {
+					if next == 'ू' && i+1 == len(runes)-1 {
+						m = "u"
+					}
 					b.WriteString(m)
 					i++
+					prevEmittedVowel = true
 					continue
 				}
 				if next == 'ं' || next == 'ँ' {
 					b.WriteString("an")
 					i++
+					prevEmittedVowel = false
 					continue
 				}
 				if next == 'ः' {
 					b.WriteByte('h')
 					i++
+					prevEmittedVowel = false
 					continue
 				}
-				// Apply Hindi schwa deletion on final consonant; keep 'a' internally.
-				if _, nextIsDeva := devaConsonants[next]; nextIsDeva && i+1 < len(runes)-1 {
+				if shouldKeepSchwa(runes, i, prevEmittedVowel) {
 					b.WriteByte('a')
-				} else if !isDevanagariLetter(next) && i < len(runes)-1 {
-					b.WriteByte('a')
-				} else if _, nextIsIndep := devaIndepVowels[next]; nextIsIndep {
-					b.WriteByte('a')
-				} else if i+1 == len(runes)-1 && len(runes) == 2 && r != 'ह' {
-					// Keep schwa for short two-consonant words? e.g. "कर" -> "kar", "जब" -> "jab" already drops final schwa if first had 'a'!
-				}
-				// Notice for 2-consonant words like "कल" ('क'+'ल'), i=0 has next='ल' and i+1 == len-1: give first consonant 'a'!
-				if i == 0 && i+1 == len(runes)-1 {
-					if _, nextIsCons := devaConsonants[next]; nextIsCons {
-						b.WriteByte('a')
-					}
+					prevEmittedVowel = true
+					continue
 				}
 			}
+			prevEmittedVowel = false
 			continue
 		}
 
 		if r == 'ं' || r == 'ँ' {
 			b.WriteByte('n')
+			prevEmittedVowel = false
 			continue
 		}
 		if r == 'ॅ' || r == 'ॉ' {
@@ -203,13 +244,52 @@ func romanizeDevaWord(word string) string {
 			} else {
 				b.WriteByte('e')
 			}
+			prevEmittedVowel = true
 			continue
 		}
 		if unicode.IsLetter(r) || unicode.IsDigit(r) {
 			b.WriteRune(r)
+			prevEmittedVowel = false
 		}
 	}
 	return b.String()
+}
+
+// shouldKeepSchwa decides whether a bare Devanagari consonant at index i takes an
+// inherent 'a' using Hindi schwa-syncope rules.
+func shouldKeepSchwa(runes []rune, i int, prevEmittedVowel bool) bool {
+	if i+1 >= len(runes) {
+		return false
+	}
+	next := runes[i+1]
+	if !isDevanagariLetter(next) {
+		return i < len(runes)-1
+	}
+	if _, nextIsIndep := devaIndepVowels[next]; nextIsIndep {
+		return true
+	}
+	_, nextIsCons := devaConsonants[next]
+	if !nextIsCons {
+		return false
+	}
+	// Two-letter word with bare final consonant ("कर", "कल"): keep vowel on initial consonant.
+	if i == 0 && i+1 == len(runes)-1 {
+		return true
+	}
+	// Word-final consonant cluster is NOT formed if C(i) is preceded by a vowel
+	// and followed by a single bare final C(i+1) -> keep 'a' ("shayad", "galat", "samay").
+	if i+1 == len(runes)-1 && prevEmittedVowel {
+		return true
+	}
+	//VC2C3+V: if C(i) follows an emitted vowel AND next C(i+1) has its own vowel/matra/nasal,
+	// drop C(i)'s medial schwa ("कितने" -> "kitne", "करनी" -> "karni", "लगता" -> "lagta").
+	if prevEmittedVowel && i+2 < len(runes) {
+		afterNext := runes[i+2]
+		if _, hasMatra := devaMatras[afterNext]; hasMatra || afterNext == 'ं' || afterNext == 'ँ' || afterNext == '़' {
+			return false
+		}
+	}
+	return i+1 < len(runes)-1
 }
 
 func isDevanagariLetter(r rune) bool {

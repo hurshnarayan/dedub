@@ -34,41 +34,44 @@ const minCommitSamples = 128
 // instead of one that cuts off mid-word.
 const trailingSilenceSamples = SampleRate * 400 / 1000
 
-// Transcriber owns both recognizer passes (and optional CTC vocabulary spotter,
-// Parakeet TDT recognizer, SpokenLanguageIdentification, and Silero VAD) for
-// the lifetime of the process.
+const qwenMaxNewTokens = 512
+
+// Transcriber owns the recognizers for the lifetime of the process. Its caller
+// serializes session and configuration changes. The preview and chunk workers
+// take their own snapshots of settings and share the locked offline decoders.
 type Transcriber struct {
-	modelsDir    string
-	whisperDir   string
-	parakeetDir  string
-	qwen3Dir     string
-	qwen3HiDir   string
-	hw           HardwareProfile
-	qualityMode  string
-	language     string
-	packLanguage string
-	autoLang     *AutoLanguageTracker
-	online       *sherpa.OnlineRecognizer
-	offlineMu    sync.Mutex
-	offline      *sherpa.OfflineRecognizer
-	parakeet     *sherpa.OfflineRecognizer
-	qwen3        *sherpa.OfflineRecognizer
-	qwen3Hi      *sherpa.OfflineRecognizer
-	ctc          *sherpa.OfflineRecognizer
-	slidMu       sync.Mutex
-	slid         *sherpa.SpokenLanguageIdentification
-	vad          *SpeechDetector
-	stream       *sherpa.OnlineStream
-	committed    string    // text finalized by endpoint rules within the utterance
-	buf          []float32 // full utterance audio at SampleRate, for commit/seam passes
-	chunks       *chunkSession
-	live         *liveSession
-	sessionLang  string
-	sessionFell  bool
-	vocab        *Vocabulary
-	sessionWords []string
-	mergedVocab  *Vocabulary
-	stripFillers bool
+	modelsDir     string
+	whisperDir    string
+	parakeetDir   string
+	qwen3Dir      string
+	qwen3HiDir    string
+	hw            HardwareProfile
+	qualityMode   string
+	language      string
+	packLanguage  string
+	recordingPack string
+	autoLang      *AutoLanguageTracker
+	online        *sherpa.OnlineRecognizer
+	offlineMu     sync.Mutex
+	offline       *sherpa.OfflineRecognizer
+	parakeet      *sherpa.OfflineRecognizer
+	qwen3         *sherpa.OfflineRecognizer
+	qwen3Hi       *sherpa.OfflineRecognizer
+	ctc           *sherpa.OfflineRecognizer
+	slidMu        sync.Mutex
+	slid          *sherpa.SpokenLanguageIdentification
+	vad           *SpeechDetector
+	stream        *sherpa.OnlineStream
+	committed     string    // text finalized by endpoint rules within the utterance
+	buf           []float32 // full utterance audio at SampleRate, for commit/seam passes
+	chunks        *chunkSession
+	live          *liveSession
+	sessionLang   string
+	sessionFell   bool
+	vocab         *Vocabulary
+	sessionWords  []string
+	mergedVocab   atomic.Pointer[Vocabulary]
+	stripFillers  atomic.Bool
 }
 
 const (
@@ -80,7 +83,7 @@ const (
 
 type liveSession struct {
 	mu           sync.Mutex
-	closed       bool
+	closed       atomic.Bool
 	pending      []float32
 	pendingStart int
 	hasPending   bool
@@ -111,15 +114,17 @@ type chunkResult struct {
 }
 
 type chunkSession struct {
-	segmenter *PauseSegmenter
-	sealedEnd int
-	nextIndex int
-	jobs      chan chunkJob
-	inFlight  atomic.Int32
-	mu        sync.Mutex
-	results   []chunkResult
-	closed    bool
-	wg        sync.WaitGroup
+	segmenter   *PauseSegmenter
+	sealedEnd   int
+	pendingCuts []int
+	nextIndex   int
+	jobs        chan chunkJob
+	inFlight    atomic.Int32
+	cancelled   atomic.Bool
+	mu          sync.Mutex
+	results     []chunkResult
+	closed      bool
+	wg          sync.WaitGroup
 }
 
 // New loads both recognizers from modelsDir using English defaults.
@@ -130,8 +135,13 @@ func New(modelsDir string) (*Transcriber, error) {
 // NewWithLanguage loads recognizers configured for a language tag (e.g. "en",
 // "es", "pt", "hi", "hinglish", or "auto").
 func NewWithLanguage(modelsDir, language string) (*Transcriber, error) {
+	return NewWithQuality(modelsDir, language, "auto")
+}
+
+// NewWithQuality loads the requested model tier directly at startup.
+func NewWithQuality(modelsDir, language, qualityMode string) (*Transcriber, error) {
 	hw := DetectHardware()
-	qualityMode := "auto"
+	qualityMode = NormalizeQualityMode(qualityMode)
 	online, err := newOnline(filepath.Join(modelsDir, "streaming"), hw.Threads)
 	if err != nil {
 		return nil, fmt.Errorf("streaming recognizer: %w", err)
@@ -153,7 +163,7 @@ func NewWithLanguage(modelsDir, language string) (*Transcriber, error) {
 	slid := tryNewSLID(filepath.Join(modelsDir, "whisper"), whisperDir, hw.Threads)
 	ctc := tryNewCTC(filepath.Join(modelsDir, "ctc"), hw.Threads)
 	vad := tryNewSpeechDetector(modelsDir)
-	return &Transcriber{
+	t := &Transcriber{
 		modelsDir:    modelsDir,
 		whisperDir:   whisperDir,
 		parakeetDir:  parakeetDir,
@@ -172,8 +182,9 @@ func NewWithLanguage(modelsDir, language string) (*Transcriber, error) {
 		slid:         slid,
 		ctc:          ctc,
 		vad:          vad,
-		stripFillers: true,
-	}, nil
+	}
+	t.stripFillers.Store(true)
+	return t, nil
 }
 
 func whisperLang(lang string) string {
@@ -229,7 +240,11 @@ func newOnline(dir string, threads int) (*sherpa.OnlineRecognizer, error) {
 		Rule2MinTrailingSilence: 2.4,
 		Rule3MinUtteranceLength: 15,
 	}
-	return sherpa.NewOnlineRecognizer(&cfg), nil
+	recognizer := sherpa.NewOnlineRecognizer(&cfg)
+	if recognizer == nil {
+		return nil, fmt.Errorf("could not load online recognizer from %s", dir)
+	}
+	return recognizer, nil
 }
 
 func newOffline(dir string, threads int) (*sherpa.OfflineRecognizer, error) {
@@ -263,7 +278,11 @@ func newOffline(dir string, threads int) (*sherpa.OfflineRecognizer, error) {
 		},
 		DecodingMethod: "greedy_search",
 	}
-	return sherpa.NewOfflineRecognizer(&cfg), nil
+	recognizer := sherpa.NewOfflineRecognizer(&cfg)
+	if recognizer == nil {
+		return nil, fmt.Errorf("could not load offline recognizer from %s", dir)
+	}
+	return recognizer, nil
 }
 
 func tryNewParakeet(dir string, threads int) *sherpa.OfflineRecognizer {
@@ -335,8 +354,8 @@ func tryNewQwen3(dir string, threads int) *sherpa.OfflineRecognizer {
 				Encoder:      enc,
 				Decoder:      dec,
 				Tokenizer:    tokDir,
-				MaxTotalLen:  512,
-				MaxNewTokens: 128,
+				MaxTotalLen:  1024,
+				MaxNewTokens: qwenMaxNewTokens,
 				Temperature:  1e-6,
 				TopP:         0.8,
 				Seed:         42,
@@ -457,6 +476,26 @@ func pickFilePreferInt8(dir, pattern string) (string, error) {
 // Begin starts a new utterance: a fresh online stream, empty buffer,
 // cleared temporary screen vocabulary, and background live-preview + pause-chunk workers.
 func (t *Transcriber) Begin() {
+	t.Cancel()
+	if t.online == nil {
+		return
+	}
+	t.stream = sherpa.NewOnlineStream(t.online)
+	t.recordingPack = t.packLanguage
+	t.sessionLang = NormalizeLanguageCode(t.recordingPack)
+	t.chunks = t.newChunkSession()
+	t.live = t.newLiveSession()
+}
+
+// Cancel discards recording work and joins workers before releasing session
+// resources. A decode already inside sherpa-onnx must return on its own.
+func (t *Transcriber) Cancel() {
+	if t.live != nil {
+		t.live.stopPending()
+	}
+	if t.chunks != nil {
+		t.chunks.cancelled.Store(true)
+	}
 	if t.live != nil {
 		t.live.finish()
 		t.live = nil
@@ -465,18 +504,21 @@ func (t *Transcriber) Begin() {
 		t.chunks.finish()
 		t.chunks = nil
 	}
-	t.sessionWords = nil
-	t.rebuildMergedVocab()
-	t.stream = sherpa.NewOnlineStream(t.online)
-	t.committed = ""
+	t.releaseOnlineStream()
 	t.sessionLang = ""
 	t.sessionFell = false
-	if NormalizeLanguageCode(t.packLanguage) != "" {
-		t.sessionLang = NormalizeLanguageCode(t.packLanguage)
-	}
 	t.buf = t.buf[:0]
-	t.chunks = t.newChunkSession()
-	t.live = t.newLiveSession()
+	if len(t.sessionWords) > 0 {
+		t.SetSessionVocabulary(nil)
+	}
+}
+
+func (t *Transcriber) releaseOnlineStream() {
+	if t.stream != nil {
+		sherpa.DeleteOnlineStream(t.stream)
+		t.stream = nil
+	}
+	t.committed = ""
 }
 
 // Feed accepts one chunk of microphone audio captured at srcRate, buffers it,
@@ -493,13 +535,15 @@ func (t *Transcriber) Feed(samples []float32, srcRate int) string {
 	t.buf = append(t.buf, rs...)
 
 	if t.useFastEnglishStream() {
-		t.stream.AcceptWaveform(SampleRate, rs)
-		for t.online.IsReady(t.stream) {
-			t.online.Decode(t.stream)
-		}
-		if t.online.IsEndpoint(t.stream) {
-			t.committed = strings.TrimSpace(t.committed + " " + t.online.GetResult(t.stream).Text)
-			t.online.Reset(t.stream)
+		for start := 0; start < len(rs); start += SampleRate {
+			t.stream.AcceptWaveform(SampleRate, rs[start:min(start+SampleRate, len(rs))])
+			for t.online.IsReady(t.stream) {
+				t.online.Decode(t.stream)
+			}
+			if t.online.IsEndpoint(t.stream) {
+				t.committed = strings.TrimSpace(t.committed + " " + t.online.GetResult(t.stream).Text)
+				t.online.Reset(t.stream)
+			}
 		}
 	}
 
@@ -509,10 +553,10 @@ func (t *Transcriber) Feed(samples []float32, srcRate int) string {
 }
 
 func (t *Transcriber) useFastEnglishStream() bool {
-	if strings.EqualFold(strings.TrimSpace(t.packLanguage), "en") {
+	if strings.EqualFold(strings.TrimSpace(t.recordingPack), "en") {
 		return true
 	}
-	if strings.EqualFold(strings.TrimSpace(t.packLanguage), "auto") {
+	if strings.EqualFold(strings.TrimSpace(t.recordingPack), "auto") {
 		allowed := t.autoLang.Allowed()
 		if len(allowed) == 1 && allowed[0] == "en" {
 			return true
@@ -548,7 +592,7 @@ func (t *Transcriber) scheduleLivePreview() {
 	}
 
 	l.mu.Lock()
-	closed := l.closed
+	closed := l.stopped()
 	shouldTrigger := !closed && (l.lastTrigLen == 0 || len(t.buf)-l.lastTrigLen >= livePreviewStepSamples)
 	if shouldTrigger {
 		sliceStart := sealedEnd
@@ -575,6 +619,7 @@ func (t *Transcriber) scheduleLivePreview() {
 }
 
 func (t *Transcriber) newLiveSession() *liveSession {
+	language := t.recordingPack
 	l := &liveSession{
 		notify: make(chan struct{}, 1),
 	}
@@ -583,14 +628,14 @@ func (t *Transcriber) newLiveSession() *liveSession {
 		defer l.wg.Done()
 		for {
 			l.mu.Lock()
-			for !l.hasPending && !l.closed {
+			for !l.hasPending && !l.stopped() {
 				l.mu.Unlock()
 				if _, ok := <-l.notify; !ok {
 					return
 				}
 				l.mu.Lock()
 			}
-			if l.closed {
+			if l.stopped() {
 				l.mu.Unlock()
 				return
 			}
@@ -600,20 +645,26 @@ func (t *Transcriber) newLiveSession() *liveSession {
 			l.hasPending = false
 			l.mu.Unlock()
 
+			if l.stopped() {
+				return
+			}
 			samples = NormalizeSpeech(samples)
 			trimmed, heard := t.vad.TrimWhisperEdges(samples)
 			raw := ""
-			resolved := NormalizeLanguageCode(t.packLanguage)
+			resolved := NormalizeLanguageCode(language)
 			fellBack := false
 			if heard && len(trimmed) >= minCommitSamples {
-				if strings.EqualFold(strings.TrimSpace(t.packLanguage), "auto") {
-					raw, resolved, fellBack = t.decodeAutoConstrained(trimmed)
-				} else {
-					raw, _ = t.decodeCommitIn(trimmed, resolved)
-				}
+				raw, resolved, fellBack = t.decodeLivePreview(trimmed, language, l)
 				raw = DropSilencePhrase(!heard, raw)
 			}
-			polished := t.polishPartial(raw, resolved)
+			if l.stopped() {
+				return
+			}
+			polishLanguage := resolved
+			if polishLanguage == "" {
+				polishLanguage = language
+			}
+			polished := t.polishPartial(raw, polishLanguage)
 
 			l.mu.Lock()
 			if resolved != "" {
@@ -630,13 +681,23 @@ func (t *Transcriber) newLiveSession() *liveSession {
 	return l
 }
 
-func (l *liveSession) finish() {
+// A nil session denotes final or chunk inference, which is not provisional.
+func (l *liveSession) stopped() bool {
+	return l != nil && l.closed.Load()
+}
+
+func (l *liveSession) stopPending() {
 	l.mu.Lock()
-	if !l.closed {
-		l.closed = true
+	defer l.mu.Unlock()
+	if !l.closed.Swap(true) {
+		l.pending = nil
+		l.hasPending = false
 		close(l.notify)
 	}
-	l.mu.Unlock()
+}
+
+func (l *liveSession) finish() {
+	l.stopPending()
 	l.wg.Wait()
 }
 
@@ -696,14 +757,11 @@ func (t *Transcriber) observePauseChunks(rs []float32) {
 	if s == nil || len(rs) == 0 {
 		return
 	}
-	for _, cut := range s.segmenter.Push(rs) {
-		if cut <= s.sealedEnd || cut > len(t.buf) {
-			continue
-		}
-		if int(s.inFlight.Load()) >= maxInFlightChunks {
-			s.segmenter.SetPieceStart(s.sealedEnd)
-			continue
-		}
+	// Keep undelivered cuts while the worker is full. The PCM remains in t.buf
+	// until it is copied for a job or decoded as part of the final tail.
+	s.pendingCuts = append(s.pendingCuts, s.segmenter.Push(rs)...)
+	for len(s.pendingCuts) > 0 && s.inFlight.Load() < maxInFlightChunks {
+		cut := s.pendingCuts[0]
 		chunk := make([]float32, cut-s.sealedEnd)
 		copy(chunk, t.buf[s.sealedEnd:cut])
 		trimmed := TrimChunkEdges(chunk)
@@ -712,6 +770,7 @@ func (t *Transcriber) observePauseChunks(rs []float32) {
 			s.nextIndex++
 			s.record(chunkResult{index: idx, start: s.sealedEnd, end: cut, text: "", unheard: true})
 			s.sealedEnd = cut
+			s.pendingCuts = s.pendingCuts[1:]
 			continue
 		}
 		idx := s.nextIndex
@@ -720,14 +779,16 @@ func (t *Transcriber) observePauseChunks(rs []float32) {
 		if s.enqueue(job) {
 			s.nextIndex++
 			s.sealedEnd = cut
+			s.pendingCuts = s.pendingCuts[1:]
 		} else {
 			s.inFlight.Add(-1)
-			s.segmenter.SetPieceStart(s.sealedEnd)
+			break
 		}
 	}
 }
 
 func (t *Transcriber) newChunkSession() *chunkSession {
+	language := t.recordingPack
 	s := &chunkSession{
 		segmenter: NewDictationSegmenter(),
 		jobs:      make(chan chunkJob, maxInFlightChunks),
@@ -736,15 +797,18 @@ func (t *Transcriber) newChunkSession() *chunkSession {
 	go func() {
 		defer s.wg.Done()
 		for job := range s.jobs {
+			if s.cancelled.Load() {
+				return
+			}
 			trimmed, heard := t.vad.TrimWhisperEdges(NormalizeSpeech(job.samples))
 			text := ""
-			lang := NormalizeLanguageCode(t.packLanguage)
+			lang := NormalizeLanguageCode(language)
 			fellBack := false
 			if len(trimmed) >= minCommitSamples {
-				if strings.EqualFold(strings.TrimSpace(t.packLanguage), "auto") {
-					text, lang, fellBack = t.decodeAutoConstrained(trimmed)
+				if strings.EqualFold(strings.TrimSpace(language), "auto") {
+					text, lang, fellBack = t.decodeAutoConstrained(trimmed, nil)
 				} else {
-					text, _ = t.decodeCommitIn(trimmed, t.packLanguage)
+					text, _ = t.decodeCommitIn(trimmed, language, nil)
 				}
 				text = DropSilencePhrase(!heard, text)
 				text = StripStageTags(text)
@@ -800,7 +864,7 @@ func (s *chunkSession) finish() []chunkResult {
 
 // SetStripFillers enables or disables verbal filler removal on commit.
 func (t *Transcriber) SetStripFillers(enabled bool) {
-	t.stripFillers = enabled
+	t.stripFillers.Store(enabled)
 }
 
 // SetAllowedLanguages sets the subset of languages Auto mode is permitted to infer.
@@ -815,6 +879,8 @@ func (t *Transcriber) Hardware() HardwareProfile {
 
 // ActiveModelName returns a human-readable label for the loaded commit recognizer.
 func (t *Transcriber) ActiveModelName() string {
+	t.offlineMu.Lock()
+	defer t.offlineMu.Unlock()
 	hasTurbo := strings.Contains(filepath.Base(t.whisperDir), "turbo")
 	qwenLabel := "Qwen3-ASR 0.6B"
 	if t.qwen3Hi != nil && t.qwen3 != nil {
@@ -957,10 +1023,10 @@ func (t *Transcriber) rebuildMergedVocab() {
 		add(w)
 	}
 	if len(merged) == 0 {
-		t.mergedVocab = nil
+		t.mergedVocab.Store(nil)
 		return
 	}
-	t.mergedVocab = NewVocabulary(merged)
+	t.mergedVocab.Store(NewVocabulary(merged))
 }
 
 // SetLanguage updates the active language pack (instant, no model reload).
@@ -970,13 +1036,13 @@ func (t *Transcriber) SetLanguage(language string) error {
 	return nil
 }
 
-func (t *Transcriber) detectSpokenLanguage(samples []float32) string {
-	if len(samples) < minCommitSamples {
+func (t *Transcriber) detectSpokenLanguage(samples []float32, preview *liveSession) string {
+	if len(samples) < minCommitSamples || preview.stopped() {
 		return ""
 	}
 	t.slidMu.Lock()
 	defer t.slidMu.Unlock()
-	if t.slid == nil {
+	if t.slid == nil || preview.stopped() {
 		return ""
 	}
 	clip := samples
@@ -1001,7 +1067,7 @@ func (t *Transcriber) detectAndResolveLanguage(samples []float32) (string, bool)
 	if len(allowed) == 1 {
 		return allowed[0], false
 	}
-	raw := t.detectSpokenLanguage(samples)
+	raw := t.detectSpokenLanguage(samples, nil)
 	resolved, _, fellBack := t.autoLang.Resolve(raw)
 	return resolved, fellBack
 }
@@ -1224,13 +1290,40 @@ func hasScriptMismatch(text, lang string) bool {
 	return false
 }
 
-func (t *Transcriber) decodeWhisperRaw(samples []float32, langOpt string) (string, string) {
-	if len(samples) < minCommitSamples {
+func (t *Transcriber) decodeWhisperRaw(samples []float32, langOpt string, preview *liveSession) (string, string) {
+	return t.decodeWhisperWithCap(samples, langOpt, "40", preview)
+}
+
+func boundedOfflineInput(samples []float32) bool {
+	return len(samples) >= minCommitSamples && len(samples) <= maxOfflineSamples
+}
+
+// Recheck after taking the native lock because Stop may have arrived while
+// the preview waited for a chunk's inference call to finish.
+func (t *Transcriber) lockOfflineFor(preview *liveSession) bool {
+	if preview.stopped() {
+		return false
+	}
+	t.offlineMu.Lock()
+	if preview.stopped() {
+		t.offlineMu.Unlock()
+		return false
+	}
+	return true
+}
+
+func (t *Transcriber) decodeWhisperWithCap(samples []float32, langOpt, maxTokPerSec string, preview *liveSession) (string, string) {
+	if !boundedOfflineInput(samples) || preview.stopped() {
 		return "", ""
 	}
-	padded := make([]float32, len(samples)+trailingSilenceSamples)
-	copy(padded, samples)
-	t.offlineMu.Lock()
+	// Prepend 10ms (160 samples) so Whisper mel frames align without clipping
+	// initial consonants or hurting bilingual code-switching token alignment.
+	const leadingSilenceSamples = SampleRate / 100
+	padded := make([]float32, leadingSilenceSamples+len(samples)+trailingSilenceSamples)
+	copy(padded[leadingSilenceSamples:], samples)
+	if !t.lockOfflineFor(preview) {
+		return "", ""
+	}
 	defer t.offlineMu.Unlock()
 	if t.offline == nil {
 		return "", ""
@@ -1241,7 +1334,7 @@ func (t *Transcriber) decodeWhisperRaw(samples []float32, langOpt string) (strin
 		s.SetOption("language", langOpt)
 	}
 	// Devanagari, CJK, and rapid speech exceed Whisper's default 6 tokens/sec cap.
-	s.SetOption("max_tokens_per_second", "40")
+	s.SetOption("max_tokens_per_second", maxTokPerSec)
 	s.SetOption("max_context_tokens", "224")
 	s.AcceptWaveform(SampleRate, padded)
 	t.offline.Decode(s)
@@ -1249,57 +1342,91 @@ func (t *Transcriber) decodeWhisperRaw(samples []float32, langOpt string) (strin
 	return strings.TrimSpace(r.Text), NormalizeLanguageCode(r.Lang)
 }
 
-func (t *Transcriber) decodeAutoConstrained(samples []float32) (string, string, bool) {
-	if len(samples) < minCommitSamples {
+func (t *Transcriber) decodeAutoConstrained(samples []float32, preview *liveSession) (string, string, bool) {
+	if len(samples) < minCommitSamples || preview.stopped() {
 		return "", "", false
 	}
 	allowed := t.autoLang.Allowed()
 	if len(allowed) == 1 {
-		txt, _ := t.decodeCommitIn(samples, allowed[0])
+		txt, _ := t.decodeCommitIn(samples, allowed[0], preview)
 		return txt, allowed[0], false
 	}
-	if len(allowed) >= 2 && AllParakeetEuropean(allowed) && t.parakeet != nil {
-		rawLang := t.detectSpokenLanguage(samples)
+	models := t.availableCommitModels(preview)
+	if len(allowed) >= 2 && AllParakeetEuropean(allowed) && models.parakeet {
+		rawLang := t.detectSpokenLanguage(samples, preview)
 		resolved, _, fellBack := t.autoLang.Resolve(rawLang)
-		txt, _ := t.decodeCommitIn(samples, resolved)
+		txt, _ := t.decodeCommitIn(samples, resolved, preview)
 		return txt, resolved, fellBack
 	}
 
 	// For multilingual sets including Hindi, Hinglish, or Asian scripts, prefer
 	// Qwen3-ASR when present on disk: it avoids Whisper's Urdu/Spanish/Cyrillic
 	// script drift and transcribes Indian English and Hindi accurately in ~200ms.
-	if t.qwen3 != nil {
-		if qTxt := t.decodeQwen3(samples); qTxt != "" {
+	if models.qwen {
+		// On utterances > 3.5s, probe only the first 3.0s with 0.6B for fast
+		// language identification whenever we will route to Parakeet or 1.7B anyway.
+		probe := samples
+		probedPrefix := false
+		if len(samples) > 3*SampleRate+SampleRate/2 {
+			probe = samples[:3*SampleRate]
+			probedPrefix = true
+		}
+		if qTxt := t.decodeQwen3(probe, preview); qTxt != "" {
 			qTxt = stripDisallowedScriptTokens(qTxt, allowed)
 			if qLang := inferQwenAutoLang(qTxt, allowed); qLang != "" && !hasScriptMismatch(qTxt, qLang) {
-				if (qLang == "hi" || qLang == "hinglish") && t.qwen3Hi != nil {
-					if hiTxt := t.decodeQwen3Hindi(samples); hiTxt != "" {
-						hiClean := stripDisallowedScriptTokens(hiTxt, allowed)
-						if hiClean != "" && !hasScriptMismatch(hiClean, qLang) {
-							qTxt = hiClean
-						}
+				if (qLang == "hi" || qLang == "hinglish") && models.qwenHi {
+					hiClean := stripDisallowedScriptTokens(t.decodeQwen3Hindi(samples, preview), allowed)
+					if hiClean != "" && !hasScriptMismatch(hiClean, qLang) {
+						qTxt = hiClean
+					} else if probedPrefix {
+						// The prefix identifies a language. A rejected commit
+						// must retry the full piece before it can return text.
+						qTxt = stripDisallowedScriptTokens(t.decodeQwen3(samples, preview), allowed)
 					}
-				}
-				if qLang == "hinglish" {
-					return TransliterateDevanagariToHinglish(qTxt), "hinglish", false
-				}
-				// Route European languages (including English) detected via Qwen3
-				// script ID through Parakeet TDT v3 when available: it never generates
-				// autoregressive sentence completions ("is 100%.") or stray non-Latin
-				// tokens on trailing room breath and decodes in ~55ms.
-				if IsParakeetEuropean(qLang) {
-					if pTxt, ok := t.tryParakeet(samples, qLang); ok {
+				} else if qLang == "hi" && probedPrefix {
+					qTxt = stripDisallowedScriptTokens(t.decodeQwen3(samples, preview), allowed)
+				} else if IsParakeetEuropean(qLang) {
+					if pTxt, ok := t.tryParakeet(samples, qLang, preview); ok {
 						return pTxt, qLang, false
 					}
+					if probedPrefix {
+						qTxt = stripDisallowedScriptTokens(t.decodeQwen3(samples, preview), allowed)
+					}
+				} else if probedPrefix {
+					qTxt = stripDisallowedScriptTokens(t.decodeQwen3(samples, preview), allowed)
 				}
-				return qTxt, qLang, false
+				if qTxt != "" && !hasScriptMismatch(qTxt, qLang) {
+					if qLang == "hinglish" {
+						qTxt = TransliterateDevanagariToHinglish(qTxt)
+					}
+					return qTxt, qLang, false
+				}
 			}
 			// If Qwen3 emitted unexpected script while Hindi is allowed, re-decode forced Hindi cleanly.
 			if (hasUnexpectedArabic(qTxt, "hi") || qTxt == "") && slicesContains(allowed, "hi") {
-				hiTxt, _ := t.decodeWhisperRaw(samples, "hi")
+				hiTxt, _ := t.decodeWhisperRaw(samples, "hi", preview)
 				hiTxt = stripDisallowedScriptTokens(hiTxt, allowed)
 				if hiTxt != "" && !hasScriptMismatch(hiTxt, "hi") {
 					return hiTxt, "hi", false
+				}
+			}
+		} else if probedPrefix {
+			if fullTxt := stripDisallowedScriptTokens(t.decodeQwen3(samples, preview), allowed); fullTxt != "" {
+				if qLang := inferQwenAutoLang(fullTxt, allowed); qLang != "" && !hasScriptMismatch(fullTxt, qLang) {
+					if IsParakeetEuropean(qLang) {
+						if pTxt, ok := t.tryParakeet(samples, qLang, preview); ok {
+							return pTxt, qLang, false
+						}
+					}
+					if (qLang == "hi" || qLang == "hinglish") && models.qwenHi {
+						if hiTxt := stripDisallowedScriptTokens(t.decodeQwen3Hindi(samples, preview), allowed); hiTxt != "" && !hasScriptMismatch(hiTxt, qLang) {
+							fullTxt = hiTxt
+						}
+					}
+					if qLang == "hinglish" {
+						return TransliterateDevanagariToHinglish(fullTxt), "hinglish", false
+					}
+					return fullTxt, qLang, false
 				}
 			}
 		}
@@ -1310,14 +1437,14 @@ func (t *Transcriber) decodeAutoConstrained(samples []float32) (string, string, 
 	// the weaker 80-mel whisper-small SLID to override a confident in-list match;
 	// consult SLID only when Turbo picks an out-of-list language, produces a
 	// script mismatch, or yields empty output.
-	text, heardLang := t.decodeWhisperRaw(samples, "")
+	text, heardLang := t.decodeWhisperRaw(samples, "", preview)
 	resolved, opt, fellBack := t.autoLang.Resolve(heardLang)
 
 	// If Whisper labeled pure ASCII English text as "hi", align resolved tag with
 	// the script actually emitted when English is allowed so we never lock Hindi
 	// fallback on an English utterance.
 	if resolved == "hi" && slicesContains(allowed, "en") && hasOnlyLatinLetters(text) {
-		if pTxt, ok := t.tryParakeet(samples, "en"); ok {
+		if pTxt, ok := t.tryParakeet(samples, "en", preview); ok {
 			return pTxt, "en", false
 		}
 		return text, "en", false
@@ -1329,17 +1456,17 @@ func (t *Transcriber) decodeAutoConstrained(samples []float32) (string, string, 
 	// Any cross-language remap (such as Urdu -> Hindi) must always re-decode
 	// in the resolved target language so Arabic/Urdu script never leaks into Hindi.
 	if remapped && opt != "" {
-		redecoded, _ := t.decodeCommitIn(samples, opt)
+		redecoded, _ := t.decodeCommitIn(samples, opt, preview)
 		if redecoded != "" && !hasScriptMismatch(redecoded, resolved) {
 			return redecoded, resolved, false
 		}
 	}
 
 	if fellBack || text == "" || scriptMismatch {
-		if slidLang := t.detectSpokenLanguage(samples); slidLang != "" {
+		if slidLang := t.detectSpokenLanguage(samples, preview); slidLang != "" {
 			sResolved, sOpt, sFell := t.autoLang.Resolve(slidLang)
 			if !sFell && sResolved != "" {
-				redecoded, _ := t.decodeCommitIn(samples, sOpt)
+				redecoded, _ := t.decodeCommitIn(samples, sOpt, preview)
 				if redecoded != "" && !hasScriptMismatch(redecoded, sResolved) {
 					return redecoded, sResolved, false
 				}
@@ -1349,14 +1476,14 @@ func (t *Transcriber) decodeAutoConstrained(samples []float32) (string, string, 
 
 	if !fellBack && !scriptMismatch && !remapped && resolved != "" {
 		if IsParakeetEuropean(resolved) && !strings.EqualFold(resolved, "hinglish") {
-			if pTxt, ok := t.tryParakeet(samples, resolved); ok {
+			if pTxt, ok := t.tryParakeet(samples, resolved, preview); ok {
 				return pTxt, resolved, false
 			}
 		}
 		return text, resolved, false
 	}
 	if opt != "" || resolved != "" {
-		redecoded, _ := t.decodeCommitIn(samples, opt)
+		redecoded, _ := t.decodeCommitIn(samples, opt, preview)
 		if redecoded != "" && !hasScriptMismatch(redecoded, resolved) {
 			return redecoded, resolved, fellBack || scriptMismatch
 		}
@@ -1377,24 +1504,31 @@ func slicesContains(list []string, target string) bool {
 	return false
 }
 
-func (t *Transcriber) decodeQwen3(samples []float32) string {
-	t.offlineMu.Lock()
-	rec := t.qwen3
-	if rec == nil {
-		rec = t.qwen3Hi
-	}
-	t.offlineMu.Unlock()
-	return t.decodeQwen3With(rec, samples)
+type commitModelAvailability struct {
+	parakeet, qwen, qwenHi, turbo bool
 }
 
-func (t *Transcriber) decodeQwen3Hindi(samples []float32) string {
-	t.offlineMu.Lock()
-	rec := t.qwen3Hi
-	if rec == nil {
-		rec = t.qwen3
+// Routing can use this snapshot to decide which decoder to try. The decoder
+// always checks and holds the actual recognizer while using it.
+func (t *Transcriber) availableCommitModels(preview *liveSession) commitModelAvailability {
+	if !t.lockOfflineFor(preview) {
+		return commitModelAvailability{}
 	}
-	t.offlineMu.Unlock()
-	return t.decodeQwen3With(rec, samples)
+	defer t.offlineMu.Unlock()
+	return commitModelAvailability{
+		parakeet: t.parakeet != nil,
+		qwen:     t.qwen3 != nil,
+		qwenHi:   t.qwen3Hi != nil,
+		turbo:    t.offline != nil && strings.Contains(strings.ToLower(t.whisperDir), "turbo"),
+	}
+}
+
+func (t *Transcriber) decodeQwen3(samples []float32, preview *liveSession) string {
+	return t.decodeQwen3With(samples, false, preview)
+}
+
+func (t *Transcriber) decodeQwen3Hindi(samples []float32, preview *liveSession) string {
+	return t.decodeQwen3With(samples, true, preview)
 }
 
 func stripQwenASRPrefix(text string) string {
@@ -1405,8 +1539,17 @@ func stripQwenASRPrefix(text string) string {
 	return strings.TrimSpace(text)
 }
 
-func (t *Transcriber) decodeQwen3With(rec *sherpa.OfflineRecognizer, samples []float32) string {
-	if len(samples) < minCommitSamples || rec == nil {
+func qwenTranscript(result *sherpa.OfflineRecognizerResult, provisional bool) string {
+	// The native recognizer returns partial text at its generation limit.
+	// Let the existing fallback decode this span for the final transcript.
+	if !provisional && len(result.Tokens) >= qwenMaxNewTokens {
+		return ""
+	}
+	return stripQwenASRPrefix(result.Text)
+}
+
+func (t *Transcriber) decodeQwen3With(samples []float32, preferLarge bool, preview *liveSession) string {
+	if !boundedOfflineInput(samples) || preview.stopped() {
 		return ""
 	}
 	// Prepend one 10ms STFT frame (160 samples) + 400ms trailing silence so abrupt-onset
@@ -1414,18 +1557,25 @@ func (t *Transcriber) decodeQwen3With(rec *sherpa.OfflineRecognizer, samples []f
 	const leadingSilenceSamples = SampleRate / 100
 	padded := make([]float32, leadingSilenceSamples+len(samples)+trailingSilenceSamples)
 	copy(padded[leadingSilenceSamples:], samples)
-	t.offlineMu.Lock()
+	if !t.lockOfflineFor(preview) {
+		return ""
+	}
+	defer t.offlineMu.Unlock()
+	rec := t.qwen3
+	if preferLarge || rec == nil {
+		rec = t.qwen3Hi
+		if rec == nil {
+			rec = t.qwen3
+		}
+	}
 	if rec == nil {
-		t.offlineMu.Unlock()
 		return ""
 	}
 	s := sherpa.NewOfflineStream(rec)
+	defer sherpa.DeleteOfflineStream(s)
 	s.AcceptWaveform(SampleRate, padded)
 	rec.Decode(s)
-	r := s.GetResult()
-	sherpa.DeleteOfflineStream(s)
-	t.offlineMu.Unlock()
-	return stripQwenASRPrefix(r.Text)
+	return qwenTranscript(s.GetResult(), preview != nil)
 }
 
 func inferQwenAutoLang(text string, allowed []string) string {
@@ -1470,16 +1620,18 @@ func inferQwenAutoLang(text string, allowed []string) string {
 	return ""
 }
 
-func (t *Transcriber) tryParakeet(samples []float32, lang string) (string, bool) {
-	if len(samples) < minCommitSamples {
+func (t *Transcriber) tryParakeet(samples []float32, lang string, preview *liveSession) (string, bool) {
+	if !boundedOfflineInput(samples) || preview.stopped() {
 		return "", false
 	}
 	padded := make([]float32, len(samples)+trailingSilenceSamples)
 	copy(padded, samples)
-	t.offlineMu.Lock()
+	if !t.lockOfflineFor(preview) {
+		return "", false
+	}
+	defer t.offlineMu.Unlock()
 	parakeet := t.parakeet
 	if parakeet == nil {
-		t.offlineMu.Unlock()
 		return "", false
 	}
 	s := sherpa.NewOfflineStream(parakeet)
@@ -1487,7 +1639,6 @@ func (t *Transcriber) tryParakeet(samples []float32, lang string) (string, bool)
 	parakeet.Decode(s)
 	r := s.GetResult()
 	sherpa.DeleteOfflineStream(s)
-	t.offlineMu.Unlock()
 	txt := strings.TrimSpace(r.Text)
 	if txt == "" || hasUnexpectedCyrillic(txt, lang) {
 		return "", false
@@ -1495,75 +1646,150 @@ func (t *Transcriber) tryParakeet(samples []float32, lang string) (string, bool)
 	return txt, true
 }
 
-func (t *Transcriber) decodeCommitIn(samples []float32, lang string) (string, string) {
-	if len(samples) < minCommitSamples {
+// decodeLivePreview runs fast models (0.6B / Parakeet) for streaming live
+// previews so Stop() never blocks behind a heavyweight 1.7B or Whisper Turbo pass.
+func (t *Transcriber) decodeLivePreview(samples []float32, language string, preview *liveSession) (string, string, bool) {
+	models := t.availableCommitModels(preview)
+	rawPack := strings.TrimSpace(language)
+	norm := NormalizeLanguageCode(rawPack)
+	if strings.EqualFold(rawPack, "auto") {
+		allowed := t.autoLang.Allowed()
+		if len(allowed) == 1 {
+			norm = allowed[0]
+		} else {
+			if models.qwen {
+				probe := samples
+				if len(probe) > 3*SampleRate {
+					probe = probe[:3*SampleRate]
+				}
+				if qTxt := stripDisallowedScriptTokens(t.decodeQwen3(probe, preview), allowed); qTxt != "" {
+					if qLang := inferQwenAutoLang(qTxt, allowed); qLang != "" && !hasScriptMismatch(qTxt, qLang) {
+						if IsParakeetEuropean(qLang) {
+							if pTxt, ok := t.tryParakeet(samples, qLang, preview); ok {
+								return pTxt, qLang, false
+							}
+						}
+						if len(probe) < len(samples) {
+							qTxt = stripDisallowedScriptTokens(t.decodeQwen3(samples, preview), allowed)
+						}
+						return qTxt, qLang, false
+					}
+				}
+			}
+			if AllParakeetEuropean(allowed) && models.parakeet {
+				if pTxt, ok := t.tryParakeet(samples, "en", preview); ok {
+					return pTxt, "en", false
+				}
+			}
+			return t.decodeAutoConstrained(samples, preview)
+		}
+	}
+	if IsParakeetEuropean(norm) {
+		if pTxt, ok := t.tryParakeet(samples, norm, preview); ok {
+			return pTxt, norm, false
+		}
+	}
+	if (norm == "hi" || norm == "hinglish") && models.qwen {
+		allowed := []string{norm}
+		if norm == "hinglish" {
+			allowed = []string{"hi", "en"}
+		}
+		if qTxt := stripDisallowedScriptTokens(t.decodeQwen3(samples, preview), allowed); qTxt != "" {
+			return qTxt, norm, false
+		}
+	}
+	txt, _ := t.decodeCommitIn(samples, norm, preview)
+	return txt, norm, false
+}
+
+func (t *Transcriber) decodeCommitIn(samples []float32, lang string, preview *liveSession) (string, string) {
+	if len(samples) < minCommitSamples || preview.stopped() {
 		return "", ""
 	}
 	norm := NormalizeLanguageCode(lang)
 	if norm == "hinglish" {
-		return t.decodeHinglish(samples)
+		return t.decodeHinglish(samples, preview)
 	}
-	if norm == "hi" && (t.qwen3Hi != nil || t.qwen3 != nil) {
-		if qTxt := stripDisallowedScriptTokens(t.decodeQwen3Hindi(samples), []string{"hi"}); qTxt != "" && !hasScriptMismatch(qTxt, "hi") {
+	models := t.availableCommitModels(preview)
+	if norm == "hi" && (models.qwenHi || models.qwen) {
+		if qTxt := stripDisallowedScriptTokens(t.decodeQwen3Hindi(samples, preview), []string{"hi"}); qTxt != "" && !hasScriptMismatch(qTxt, "hi") {
 			return qTxt, "hi"
 		}
 	}
 	if IsParakeetEuropean(lang) {
-		if txt, ok := t.tryParakeet(samples, lang); ok {
+		if txt, ok := t.tryParakeet(samples, lang, preview); ok {
 			return txt, ""
 		}
 	}
-	if norm == "en" && t.qwen3 != nil {
-		if qTxt := stripDisallowedScriptTokens(t.decodeQwen3(samples), []string{"en"}); qTxt != "" && !hasScriptMismatch(qTxt, "en") {
+	if norm == "en" && models.qwen {
+		if qTxt := stripDisallowedScriptTokens(t.decodeQwen3(samples, preview), []string{"en"}); qTxt != "" && !hasScriptMismatch(qTxt, "en") {
 			return qTxt, "en"
 		}
 	}
-	out, heard := t.decodeWhisperRaw(samples, whisperLang(lang))
+	out, heard := t.decodeWhisperRaw(samples, whisperLang(lang), preview)
 	if norm != "" && norm != "auto" {
 		out = stripDisallowedScriptTokens(out, []string{norm})
 	}
 	return out, heard
 }
 
-func (t *Transcriber) decodeHinglish(samples []float32) (string, string) {
-	if t.qwen3Hi != nil || t.qwen3 != nil {
-		if qTxt := stripDisallowedScriptTokens(t.decodeQwen3Hindi(samples), []string{"hi", "en"}); qTxt != "" && !hasUnexpectedScript(qTxt, "hinglish") {
-			return TransliterateDevanagariToHinglish(qTxt), "hinglish"
+func (t *Transcriber) decodeHinglish(samples []float32, preview *liveSession) (string, string) {
+	// Route code-switched Hinglish through Whisper Large v3 Turbo (auto language)
+	// first when a Turbo model is loaded: benchmarked at 31.9% -> ~15% WER vs
+	// Qwen3-1.7B's 36.9% WER because Turbo keeps English tech words ("Kubernetes",
+	// "API latency", "production deploy") and digits verbatim in Latin script
+	// inside Hindi sentences. Fall back to Qwen3-1.7B whenever Turbo picks an
+	// out-of-list language (e.g. Korean on short Hindi greetings) or mismatches script.
+	models := t.availableCommitModels(preview)
+	if models.turbo {
+		text, heardLang := t.decodeWhisperWithCap(samples, "", "22", preview)
+		normHeard := NormalizeLanguageCode(heardLang)
+		if (normHeard == "hi" || normHeard == "en" || normHeard == "") && text != "" && !hasUnexpectedScript(text, "hinglish") {
+			return text, "hinglish"
+		}
+		if models.qwenHi || models.qwen {
+			if qTxt := stripDisallowedScriptTokens(t.decodeQwen3Hindi(samples, preview), []string{"hi", "en"}); qTxt != "" && !hasUnexpectedScript(qTxt, "hinglish") {
+				return qTxt, "hinglish"
+			}
+		}
+		if hiText, _ := t.decodeWhisperWithCap(samples, "hi", "22", preview); hiText != "" {
+			return hiText, "hinglish"
 		}
 	}
-	// Fallback when Qwen3-ASR is unavailable: constrained Hindi vs English so Hinglish
-	// never drifts into unrelated languages such as Spanish or Arabic/Urdu.
-	text, heardLang := t.decodeWhisperRaw(samples, "")
+	if models.qwenHi || models.qwen {
+		if qTxt := stripDisallowedScriptTokens(t.decodeQwen3Hindi(samples, preview), []string{"hi", "en"}); qTxt != "" && !hasUnexpectedScript(qTxt, "hinglish") {
+			return qTxt, "hinglish"
+		}
+	}
+	text, heardLang := t.decodeWhisperRaw(samples, "", preview)
 	normHeard := NormalizeLanguageCode(heardLang)
-
 	if normHeard == "hi" || normHeard == "ur" || (text != "" && containsDevanagari(text)) || hasUnexpectedArabic(text, "hinglish") {
-		hiText, _ := t.decodeWhisperRaw(samples, "hi")
+		hiText, _ := t.decodeWhisperRaw(samples, "hi", preview)
 		if hiText != "" {
-			return TransliterateDevanagariToHinglish(hiText), "hinglish"
+			return hiText, "hinglish"
 		}
 	}
 	if normHeard == "en" && text != "" && !hasScriptMismatch(text, "en") {
 		return text, "hinglish"
 	}
-	// Ambiguous or out-of-list guess: compare SLID between en and hi, defaulting to hi -> Hinglish Romanization.
-	if slid := t.detectSpokenLanguage(samples); NormalizeLanguageCode(slid) == "en" {
-		if pTxt, ok := t.tryParakeet(samples, "en"); ok {
+	if slid := t.detectSpokenLanguage(samples, preview); NormalizeLanguageCode(slid) == "en" {
+		if pTxt, ok := t.tryParakeet(samples, "en", preview); ok {
 			return pTxt, "hinglish"
 		}
-		enTxt, _ := t.decodeWhisperRaw(samples, "en")
+		enTxt, _ := t.decodeWhisperRaw(samples, "en", preview)
 		if enTxt != "" {
 			return enTxt, "hinglish"
 		}
 	}
-	hiText, _ := t.decodeWhisperRaw(samples, "hi")
+	hiText, _ := t.decodeWhisperRaw(samples, "hi", preview)
 	if hiText != "" {
-		return TransliterateDevanagariToHinglish(hiText), "hinglish"
+		return hiText, "hinglish"
 	}
 	return text, "hinglish"
 }
 
 func (t *Transcriber) decodeCTC(samples []float32) string {
-	if len(samples) < minCommitSamples {
+	if !boundedOfflineInput(samples) {
 		return ""
 	}
 	padded := make([]float32, len(samples)+trailingSilenceSamples)
@@ -1604,10 +1830,18 @@ func dominantChunkLang(chunks []chunkResult, fallbackLang string) (string, bool)
 // remaining tail, repairs question-mark chunk seams, trims silence/credits,
 // strips fillers and stage tags, and applies tech-word and vocabulary normalization.
 func (t *Transcriber) Stop() string {
+	if t.stream == nil {
+		return ""
+	}
 	var chunkResults []chunkResult
+	var tailCuts []int
 	sealedEnd := 0
+	if t.live != nil {
+		t.live.stopPending()
+	}
 	if t.chunks != nil {
 		sealedEnd = t.chunks.sealedEnd
+		tailCuts = t.chunks.pendingCuts
 		chunkResults = t.chunks.finish()
 		t.chunks = nil
 	}
@@ -1622,14 +1856,14 @@ func (t *Transcriber) Stop() string {
 		t.live.mu.Unlock()
 		t.live = nil
 	}
-	t.stream = nil
-	t.committed = ""
+	t.releaseOnlineStream()
 
 	buf := t.buf
 	t.buf = t.buf[:0]
 	defer func() {
-		t.sessionWords = nil
-		t.rebuildMergedVocab()
+		if len(t.sessionWords) > 0 {
+			t.SetSessionVocabulary(nil)
+		}
 	}()
 
 	if len(buf) < minCommitSamples || DigitalSilence(buf) {
@@ -1637,8 +1871,8 @@ func (t *Transcriber) Stop() string {
 	}
 	buf = NormalizeSpeech(buf)
 
-	isAuto := strings.EqualFold(strings.TrimSpace(t.packLanguage), "auto")
-	resolvedLang := t.packLanguage
+	isAuto := strings.EqualFold(strings.TrimSpace(t.recordingPack), "auto")
+	resolvedLang := t.recordingPack
 	fellBack := false
 
 	var text string
@@ -1657,7 +1891,7 @@ func (t *Transcriber) Stop() string {
 		if isAuto {
 			resolvedLang, fellBack = dominantChunkLang(chunkResults, resolvedLang)
 		}
-		text, ok = t.assembleChunked(buf, sealedEnd, chunkResults, resolvedLang)
+		text, ok = t.assembleChunked(buf, sealedEnd, chunkResults, tailCuts, resolvedLang)
 		if !ok {
 			if isAuto {
 				var heardLang string
@@ -1677,7 +1911,7 @@ func (t *Transcriber) Stop() string {
 		if strings.TrimSpace(text) != "" {
 			t.autoLang.Record(resolvedLang, fellBack)
 		}
-	} else if norm := NormalizeLanguageCode(t.packLanguage); norm != "" {
+	} else if norm := NormalizeLanguageCode(t.recordingPack); norm != "" {
 		t.sessionLang = norm
 	}
 
@@ -1685,6 +1919,32 @@ func (t *Transcriber) Stop() string {
 }
 
 func (t *Transcriber) decodeWholeAuto(buf []float32) (string, string, bool) {
+	if len(buf) > maxOfflineSamples {
+		pieces := SplitAtQuietMidpoints(buf, maxOfflineSeconds, 14)
+		var texts []string
+		resolvedLang := ""
+		fellBack := false
+		for idx, p := range pieces {
+			if len(p) < minCommitSamples {
+				continue
+			}
+			var raw string
+			if idx == 0 || resolvedLang == "" {
+				var rLang string
+				raw, rLang, fellBack = t.decodeAutoConstrained(p, nil)
+				if rLang != "" {
+					resolvedLang = rLang
+				}
+			} else {
+				raw, _ = t.decodeCommitIn(p, resolvedLang, nil)
+			}
+			raw = StripStageTags(raw)
+			if s := strings.TrimSpace(raw); s != "" {
+				texts = append(texts, s)
+			}
+		}
+		return strings.Join(texts, " "), resolvedLang, fellBack
+	}
 	trimmed, heard := t.vad.TrimWhisperEdges(buf)
 	if !heard {
 		if t.vad.HoldsNoSpeech(buf) {
@@ -1695,13 +1955,32 @@ func (t *Transcriber) decodeWholeAuto(buf []float32) (string, string, bool) {
 	if len(trimmed) < minCommitSamples {
 		trimmed = buf
 	}
-	raw, resolved, fellBack := t.decodeAutoConstrained(trimmed)
+	raw, resolved, fellBack := t.decodeAutoConstrained(trimmed, nil)
 	raw = DropSilencePhrase(!heard, raw)
 	raw = StripStageTags(raw)
 	return raw, resolved, fellBack
 }
 
 func (t *Transcriber) decodeWholeIn(buf []float32, lang string) (string, string) {
+	if len(buf) > maxOfflineSamples {
+		pieces := SplitAtQuietMidpoints(buf, maxOfflineSeconds, 14)
+		var texts []string
+		heardLang := ""
+		for _, p := range pieces {
+			if len(p) < minCommitSamples {
+				continue
+			}
+			raw, hl := t.decodeCommitIn(p, lang, nil)
+			if hl != "" {
+				heardLang = hl
+			}
+			raw = StripStageTags(raw)
+			if s := strings.TrimSpace(raw); s != "" {
+				texts = append(texts, s)
+			}
+		}
+		return strings.Join(texts, " "), heardLang
+	}
 	trimmed, heard := t.vad.TrimWhisperEdges(buf)
 	if !heard {
 		if t.vad.HoldsNoSpeech(buf) {
@@ -1712,26 +1991,60 @@ func (t *Transcriber) decodeWholeIn(buf []float32, lang string) (string, string)
 	if len(trimmed) < minCommitSamples {
 		trimmed = buf
 	}
-	raw, heardLang := t.decodeCommitIn(trimmed, lang)
+	raw, heardLang := t.decodeCommitIn(trimmed, lang, nil)
 	raw = DropSilencePhrase(!heard, raw)
 	raw = StripStageTags(raw)
 	return raw, heardLang
 }
 
-func (t *Transcriber) assembleChunked(buf []float32, sealedEnd int, chunks []chunkResult, lang string) (string, bool) {
-	tailText := ""
-	if sealedEnd < len(buf) {
-		if tail := TrimChunkEdges(buf[sealedEnd:]); len(tail) >= minCommitSamples {
-			trimmedTail, tailHeard := t.vad.TrimWhisperEdges(tail)
-			if len(trimmedTail) >= minCommitSamples {
-				rawTail, _ := t.decodeCommitIn(trimmedTail, lang)
-				tailText = StripStageTags(DropSilencePhrase(!tailHeard, rawTail))
+func (t *Transcriber) decodeChunkTail(buf []float32, sealedEnd int, tailCuts []int, lang string) string {
+	tail := TrimChunkEdges(buf[sealedEnd:])
+	if len(tail) < minCommitSamples {
+		return ""
+	}
+	if len(tail) > maxOfflineSamples {
+		if len(tailCuts) > 0 && NormalizeLanguageCode(lang) == "hi" {
+			models := t.availableCommitModels(nil)
+			if models.qwenHi || models.qwen {
+				// Keep the pause boundaries the live segmenter already found.
+				// Re-splitting this Hindi tail can shift it into a phrase and
+				// cause repeated output until Qwen hits its token limit.
+				var text []string
+				for _, piece := range queuedTailPieces(buf, sealedEnd, tailCuts) {
+					raw, _ := t.decodeWholeIn(piece, lang)
+					text = append(text, raw)
+				}
+				return joinNonEmpty(text)
 			}
 		}
+		text, _ := t.decodeWholeIn(tail, lang)
+		return text
 	}
+	trimmed, heard := t.vad.TrimWhisperEdges(tail)
+	if len(trimmed) < minCommitSamples {
+		return ""
+	}
+	text, _ := t.decodeCommitIn(trimmed, lang, nil)
+	return StripStageTags(DropSilencePhrase(!heard, text))
+}
+
+func (t *Transcriber) assembleChunked(buf []float32, sealedEnd int, chunks []chunkResult, tailCuts []int, lang string) (string, bool) {
+	tailText := t.decodeChunkTail(buf, sealedEnd, tailCuts, lang)
 
 	chunkTexts := make([]string, len(chunks))
+	targetNorm := NormalizeLanguageCode(lang)
 	for i, ch := range chunks {
+		if targetNorm != "" && targetNorm != "auto" && NormalizeLanguageCode(ch.lang) != "" && NormalizeLanguageCode(ch.lang) != targetNorm && ch.end > ch.start && ch.end <= len(buf) {
+			span := TrimChunkEdges(buf[ch.start:ch.end])
+			if len(span) >= minCommitSamples {
+				raw, _ := t.decodeCommitIn(span, lang, nil)
+				raw = StripStageTags(DropSilencePhrase(ch.unheard, raw))
+				if strings.TrimSpace(raw) != "" {
+					chunkTexts[i] = strings.TrimSpace(raw)
+					continue
+				}
+			}
+		}
 		chunkTexts[i] = ch.text
 	}
 	tailNonEmpty := strings.TrimSpace(tailText) != ""
@@ -1749,8 +2062,17 @@ func (t *Transcriber) assembleChunked(buf []float32, sealedEnd int, chunks []chu
 		totalPieces++
 	}
 
+	pieceEnd := func(end int) int {
+		if end > len(chunks) {
+			return len(buf)
+		}
+		return chunks[end-1].end
+	}
 	for _, win := range windows {
-		start, end := win[0], win[1]
+		start, end := max(cursor, win[0]), win[1]
+		if end-start < 2 || pieceEnd(end)-chunks[start].start > maxOfflineSamples {
+			continue
+		}
 		for cursor < start {
 			pieces = append(pieces, chunkTexts[cursor])
 			cursor++
@@ -1758,29 +2080,24 @@ func (t *Transcriber) assembleChunked(buf []float32, sealedEnd int, chunks []chu
 
 		for {
 			spanStart := chunks[start].start
-			var spanEnd int
-			if end > len(chunks) {
-				spanEnd = len(buf)
-				tailConsumed = true
-			} else {
-				spanEnd = chunks[end-1].end
-			}
+			spanEnd := pieceEnd(end)
 			spanAudio := TrimChunkEdges(buf[spanStart:spanEnd])
 			winTrimmed, winHeard := t.vad.TrimWhisperEdges(spanAudio)
 			if len(winTrimmed) < minCommitSamples {
 				winTrimmed = spanAudio
 			}
-			rawWin, _ := t.decodeCommitIn(winTrimmed, lang)
+			rawWin, _ := t.decodeCommitIn(winTrimmed, lang, nil)
 			winText := StripStageTags(DropSilencePhrase(!winHeard, rawWin))
 			if strings.TrimSpace(winText) == "" {
 				// Fallback to whole clip rather than silently dropping a seam clause.
 				return "", false
 			}
-			if end < totalPieces && AsksAtSeam(winText) {
+			if end < totalPieces && AsksAtSeam(winText) && pieceEnd(end+1)-spanStart <= maxOfflineSamples {
 				end++
 				continue
 			}
 			pieces = append(pieces, winText)
+			tailConsumed = end > len(chunks)
 			break
 		}
 		cursor = end
@@ -1811,12 +2128,9 @@ func (t *Transcriber) polishPartial(text, lang string) string {
 	if text == "" {
 		return ""
 	}
-	if lang == "" {
-		lang = t.packLanguage
-	}
 	text = ApplySpokenFormatting(text)
 	text = ApplySpokenSymbols(text, lang)
-	if t.stripFillers {
+	if t.stripFillers.Load() {
 		text = StripFillersForLanguage(text, lang)
 	}
 	text = CleanDisfluencies(text, lang)
@@ -1827,18 +2141,21 @@ func (t *Transcriber) polishPartial(text, lang string) string {
 		return ""
 	}
 	var allWords []string
-	if t.mergedVocab != nil {
-		allWords = t.mergedVocab.Words()
+	vocab := t.mergedVocab.Load()
+	if vocab != nil {
+		allWords = vocab.Words()
 	}
 	text = ApplyTechWords(text, lang, allWords)
-	if t.mergedVocab != nil {
-		text = t.mergedVocab.Apply(text, "")
+	if vocab != nil {
+		text = vocab.Apply(text, "")
 	}
 	if strings.EqualFold(NormalizeLanguageCode(lang), "hinglish") {
 		text = TransliterateDevanagariToHinglish(text)
-		if t.mergedVocab != nil {
-			text = t.mergedVocab.Apply(text, "")
+		if vocab != nil {
+			text = vocab.Apply(text, "")
 		}
+	} else if strings.EqualFold(NormalizeLanguageCode(lang), "hi") {
+		text = NormalizeHindi(text)
 	}
 	text = ApplyEnglishCasing(text, lang, allWords)
 	return strings.TrimSpace(text)
@@ -1850,14 +2167,18 @@ func (t *Transcriber) postProcess(text string, fullAudio []float32, lang string)
 		return ""
 	}
 	if lang == "" {
-		lang = t.packLanguage
+		lang = t.recordingPack
 	}
 	text = ApplySpokenFormatting(text)
 	text = ApplySpokenSymbols(text, lang)
-	if t.stripFillers {
+	if t.stripFillers.Load() {
 		text = StripFillersForLanguage(text, lang)
 	}
 	text = CleanDisfluencies(text, lang)
+	if strings.EqualFold(NormalizeLanguageCode(lang), "hinglish") {
+		text = NormalizeHindi(text)
+		text = TransliterateDevanagariToHinglish(text)
+	}
 	text = ApplyInverseTextNorm(text, lang)
 	text = StripSubtitleCredits(text)
 	text = strings.TrimSpace(text)
@@ -1865,22 +2186,24 @@ func (t *Transcriber) postProcess(text string, fullAudio []float32, lang string)
 		return ""
 	}
 	var allWords []string
-	if t.mergedVocab != nil {
-		allWords = t.mergedVocab.Words()
+	vocab := t.mergedVocab.Load()
+	if vocab != nil {
+		allWords = vocab.Words()
 	}
 	text = ApplyTechWords(text, lang, allWords)
-	if t.mergedVocab != nil {
+	if vocab != nil {
 		var ctcHint string
 		if t.ctc != nil && len(allWords) > 0 {
-			ctcHint = t.decodeCTC(fullAudio)
+			var hints []string
+			for _, piece := range SplitAtQuietMidpoints(fullAudio, maxOfflineSeconds, 14) {
+				hints = append(hints, t.decodeCTC(piece))
+			}
+			ctcHint = joinNonEmpty(hints)
 		}
-		text = t.mergedVocab.Apply(text, ctcHint)
+		text = vocab.Apply(text, ctcHint)
 	}
-	if strings.EqualFold(NormalizeLanguageCode(lang), "hinglish") {
-		text = TransliterateDevanagariToHinglish(text)
-		if t.mergedVocab != nil {
-			text = t.mergedVocab.Apply(text, "")
-		}
+	if strings.EqualFold(NormalizeLanguageCode(lang), "hi") {
+		text = NormalizeHindi(text)
 	}
 	text = ApplyEnglishCasing(text, lang, allWords)
 	return strings.TrimSpace(text)
@@ -1888,14 +2211,7 @@ func (t *Transcriber) postProcess(text string, fullAudio []float32, lang string)
 
 // Close releases all recognizers.
 func (t *Transcriber) Close() {
-	if t.live != nil {
-		t.live.finish()
-		t.live = nil
-	}
-	if t.chunks != nil {
-		t.chunks.finish()
-		t.chunks = nil
-	}
+	t.Cancel()
 	if t.online != nil {
 		sherpa.DeleteOnlineRecognizer(t.online)
 		t.online = nil

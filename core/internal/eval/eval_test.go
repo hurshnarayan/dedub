@@ -9,19 +9,64 @@ import (
 )
 
 func TestWERAndCER(t *testing.T) {
-	edits, total, wer := WER("Yet these thoughts affected Hester Prynne.", "yet these thoughts affected hester prynne")
-	if edits != 0 || total != 6 || wer != 0 {
-		t.Fatalf("expected 0 WER, got edits=%d total=%d wer=%f", edits, total, wer)
+	first := Compare("Yet these thoughts affected Hester Prynne.", "yet these thoughts affected hester prynne")
+	if first.Normalized.WordEdits != 0 || first.Normalized.RefWords != 6 || first.Normalized.WER() != 0 {
+		t.Fatalf("expected 0 normalized WER, got %+v", first)
 	}
 
-	edits, total, wer = WER("one two three four", "one too three")
-	if edits != 2 || total != 4 || math.Abs(wer-0.5) > 1e-6 {
-		t.Fatalf("unexpected WER: edits=%d total=%d wer=%f", edits, total, wer)
+	second := Compare("one two three four", "one too three").Normalized
+	if second.WordEdits != 2 || second.RefWords != 4 || second.WER() != 0.5 {
+		t.Fatalf("unexpected normalized WER: %+v", second)
 	}
 
-	_, _, cer := CER("hello", "helo")
-	if math.Abs(cer-0.2) > 1e-6 {
-		t.Fatalf("unexpected CER: %f", cer)
+	third := Compare("hello", "helo").Normalized
+	if math.Abs(third.CER()-0.2) > 1e-6 {
+		t.Fatalf("unexpected CER: %f", third.CER())
+	}
+}
+
+func TestScoringPreservesMeaningfulUnicode(t *testing.T) {
+	cases := []struct {
+		name, reference, hypothesis string
+		want                        EditCounts
+	}{
+		{"vowel substitution", "दिन", "दीन", EditCounts{1, 1, 1, 3}},
+		{"nukta substitution", "क़ल", "कल", EditCounts{1, 1, 1, 3}},
+		{"canonical nukta and Latin accent", "क़ल Café", "क़ल Cafe\u0301", EditCounts{0, 2, 0, 8}},
+		{"virama", "क्ति", "कति", EditCounts{1, 1, 1, 4}},
+		{"word insertion", "कल", "कल ही", EditCounts{1, 1, 3, 2}},
+		{"word deletion", "कल ही", "कल", EditCounts{1, 2, 3, 5}},
+		{"mixed punctuation and case", "API  कल।\n₹25.50", "api कल ₹25.50!", EditCounts{0, 3, 0, 13}},
+		{"currency replacement", "₹25.50", "$25.50", EditCounts{1, 1, 1, 6}},
+		{"decimal removal", "₹25.50", "₹2550", EditCounts{1, 1, 1, 6}},
+		{"Romanization stays distinct", "mein", "main", EditCounts{1, 1, 1, 4}},
+		{"empty reference", " ", "उम", EditCounts{1, 0, 2, 0}},
+		{"empty hypothesis", "दिन", "", EditCounts{1, 1, 3, 3}},
+		{"empty pair", "", "", EditCounts{}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Compare(tc.reference, tc.hypothesis).Normalized; got != tc.want {
+				t.Fatalf("counts = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestScoringMethodsRemainSeparate(t *testing.T) {
+	vowels := Compare("दिन", "दीन")
+	if vowels.Legacy.WER() != 0 || vowels.Legacy.CER() != 0 ||
+		vowels.Normalized.WER() != 1 || vowels.Normalized.CER() != 1.0/3 {
+		t.Fatalf("unexpected vowel scores: %+v", vowels)
+	}
+	formatting := Compare("API\tकल।", "api कल")
+	if formatting.Strict != (EditCounts{2, 2, 4, 7}) ||
+		formatting.Normalized.WER() != 0 || formatting.Normalized.CER() != 0 {
+		t.Fatalf("unexpected strict and normalized scores: %+v", formatting)
+	}
+	empty := Compare("", "उम").Normalized
+	if empty.WER() != 1 || empty.CER() != 1 {
+		t.Fatalf("unexpected empty-reference convention: %+v", empty)
 	}
 }
 

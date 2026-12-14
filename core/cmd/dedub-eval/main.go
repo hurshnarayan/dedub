@@ -101,10 +101,16 @@ func main() {
 			status = "FAIL"
 			failed = true
 		}
-		fmt.Printf("%s [%s] (%s): WER=%.2f%% (threshold %.2f%%) CER=%.2f%% fixtures=%d skipped=%d\n",
-			status, p.Language, p.DisplayName, res.WER*100, p.WERThreshold*100, res.CER*100, len(res.Fixtures), res.Skipped)
+		scores := res.Scores
+		fmt.Printf("%s [%s] (%s): WER=%.2f%% (normalized, threshold %.2f%%) CER=%.2f%% fixtures=%d skipped=%d\n",
+			status, p.Language, p.DisplayName, scores.Normalized.WER()*100, p.WERThreshold*100,
+			scores.Normalized.CER()*100, len(res.Fixtures), res.Skipped)
+		fmt.Printf("  Strict WER=%.2f%% CER=%.2f%% | Legacy WER=%.2f%% CER=%.2f%%\n",
+			scores.Strict.WER()*100, scores.Strict.CER()*100, scores.Legacy.WER()*100, scores.Legacy.CER()*100)
 		for _, f := range res.Fixtures {
-			fmt.Printf("  - %s: WER=%.2f%% (%d/%d) -> %q\n", f.Audio, f.WER*100, f.Edits, f.RefWords, f.Actual)
+			normalized := f.Scores.Normalized
+			fmt.Printf("  - %s: normalized WER=%.2f%% (%d/%d), CER=%.2f%% -> %q\n",
+				f.Audio, normalized.WER()*100, normalized.WordEdits, normalized.RefWords, normalized.CER()*100, f.Actual)
 		}
 	}
 

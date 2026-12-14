@@ -1,3 +1,4 @@
+import DedubKit
 import Foundation
 
 enum ModelQualityMode: String, CaseIterable, Identifiable {
@@ -91,7 +92,12 @@ struct DictationEntry: Codable, Identifiable, Equatable {
     let language: String
     let durationSeconds: Double
     let text: String
-    let pasted: Bool
+    var pasted: Bool
+    var delivery: InsertionDelivery?
+
+    var deliveryLabel: String {
+        delivery?.historyLabel ?? (pasted ? "Earlier insertion, unverified" : "Earlier clipboard copy")
+    }
 }
 
 struct LanguagePackInfo: Identifiable, Equatable {
@@ -177,6 +183,15 @@ final class HistoryStore: ObservableObject {
 
     func delete(id: UUID) {
         entries.removeAll { $0.id == id }
+        persistAll()
+    }
+
+    func confirmInsertion(id: UUID) {
+        guard let index = entries.firstIndex(where: { $0.id == id }),
+              entries[index].delivery == .sentUnconfirmed
+        else { return }
+        entries[index].delivery = .confirmed
+        entries[index].pasted = true
         persistAll()
     }
 

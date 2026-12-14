@@ -3,19 +3,23 @@ package engine
 import (
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Legitimate repeated words that carry real emphasis rather than stutters.
 var allowedDuplicateWords = map[string]struct{}{
 	"very": {}, "really": {}, "ha": {}, "bye": {}, "no": {}, "wait": {},
 	"bahut": {}, "chhote": {}, "bade": {}, "jaldi": {}, "dheere": {}, "baar": {}, "bar": {}, "saath": {},
+	"kabhi": {}, "alag": {}, "thoda": {}, "kya": {}, "kaun": {}, "kahan": {}, "subah": {}, "shaam": {}, "roz": {}, "ek": {},
 	"बहुत": {}, "छोटे": {}, "बड़े": {}, "जल्दी": {}, "धीरे": {}, "बार": {}, "साथ": {}, "धीरे-धीरे": {},
+	"कभी": {}, "अलग": {}, "थोड़ा": {}, "क्या": {}, "कौन": {}, "कहाँ": {}, "सुबह": {}, "शाम": {}, "रोज़": {}, "रोज": {},
+	"एक": {}, "अपना": {}, "अच्छे": {}, "नए": {}, "गरम": {}, "मीठे": {},
 }
 
 // Hindi / Hinglish filler words stripped cleanly without deleting valid English words.
 var hindiFillers = map[string]struct{}{
 	"umm": {}, "uhh": {}, "hmm": {}, "hm": {}, "ummm": {},
-	"उम": {}, "उम्म": {}, "अः": {}, "हम्म": {},
+	"उम": {}, "उम्म": {}, "उम्म्": {}, "अम्म": {}, "अम्म्": {}, "अः": {}, "हम्म": {}, "हम्म्": {},
 }
 
 // CleanDisfluencies removes involuntary word/bigram stutters across English,
@@ -32,6 +36,7 @@ func CleanDisfluencies(text, language string) string {
 		line = stripHindiHesitations(line, language)
 		line = collapseRepeatedClauses(line)
 		line = collapsePhraseEchoes(line)
+		line = trimTrailingPartialEcho(line)
 		line = collapseStutters(line)
 		line = resolveInlineSelfCorrection(line)
 		lines[i] = line
@@ -121,6 +126,64 @@ func collapsePhraseEchoes(line string) string {
 		right := strings.Join(tokens[half:], " ")
 		if normalizePhraseCompare(left) == normalizePhraseCompare(right) {
 			return right
+		}
+	}
+	return line
+}
+
+// trimTrailingPartialEcho strips truncated greedy-decoder repetition tails
+// such as "<clause>. <prefix of clause>" when Whisper starts repeating after a
+// sentence boundary and stops mid-clause.
+func trimTrailingPartialEcho(line string) string {
+	idx := strings.LastIndexAny(line, ".?!।")
+	if idx < 0 {
+		return line
+	}
+	_, width := utf8.DecodeRuneInString(line[idx:])
+	if idx+width >= len(line) {
+		return line
+	}
+	head := strings.TrimSpace(line[:idx+width])
+	tail := strings.TrimSpace(line[idx+width:])
+	if tail == "" {
+		return line
+	}
+	tailToks := strings.Fields(tail)
+	headToks := strings.Fields(head)
+	if len(tailToks) < 2 || len(headToks) <= len(tailToks)+1 {
+		return line
+	}
+	// Compare tail against the start of the sentence immediately preceding it (or first sentence).
+	prevStart := 0
+	for i := len(headToks) - 2; i >= 0; i-- {
+		if strings.HasSuffix(headToks[i], ".") || strings.HasSuffix(headToks[i], "?") || strings.HasSuffix(headToks[i], "!") || strings.HasSuffix(headToks[i], "।") {
+			prevStart = i + 1
+			break
+		}
+	}
+	clauseToks := headToks[prevStart:]
+	if len(clauseToks) <= len(tailToks) {
+		return line
+	}
+	// Allow skipping up to 2 leading discourse words ("Wait,", "Actually,") when
+	// Whisper restarts its greedy echo from the core clause after a period.
+	maxOffset := 2
+	if len(clauseToks)-len(tailToks) < maxOffset {
+		maxOffset = len(clauseToks) - len(tailToks)
+	}
+	for offset := 0; offset <= maxOffset; offset++ {
+		if offset > 0 && len(tailToks) < 3 {
+			break
+		}
+		matched := true
+		for i, tw := range tailToks {
+			if normalizePhraseCompare(tw) != normalizePhraseCompare(clauseToks[offset+i]) {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return head
 		}
 	}
 	return line

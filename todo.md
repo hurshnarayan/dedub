@@ -1,4 +1,4 @@
-# dedub — Implementation Plan (v0.8.0)
+# dedub: Implementation Plan (v0.10.0)
 
 Status legend: `[ ]` pending, `[~]` in progress, `[x]` completed
 
@@ -41,3 +41,10 @@ Status legend: `[ ]` pending, `[~]` in progress, `[x]` completed
 - [x] Added Chromium/Helium `AXManualAccessibility` in `ScreenVocabulary.swift`, `SoundKey` Metaphone/digit/compound matching in `vocab.go`, and vocabulary forwarding to `AppleCleaner`.
 - [x] Switched `en` and `Auto`-Latin decodes back to acoustic `Parakeet TDT v3` (fixing LLM `"is 100%."` completions), added full Unicode script gate (`Thai`/`Hangul`/`CJK`/`Arabic`/`Cyrillic`) + clause echo collapse + 3-token ITN email.
 - [x] Run final `just test`, `just smoke`, `just eval`, 25-clip e2e benchmark, and `just install` for `v0.9.1`.
+
+## 8. Hindi/Hinglish Split Routing, Stabilization & Verification (`v0.10.0`)
+- [x] Split Hindi (`Qwen3-ASR 1.7B`) and Hinglish (`Whisper Large v3 Turbo` auto with `Qwen3-1.7B` fallback), added `hindi.go` Devanagari normalizer and phonological schwa syncope in `hinglish.go`.
+- [x] Fixed native stream lifetime (`Begin`, `Stop`, `Cancel`, `Close`), worker settings snapshots, `offlineMu` serialization across selection and decode, and EOF stdin shutdown.
+- [x] Bounded offline decoder inputs to `20s`, retained queued pause cuts on long Hindi tails (`queuedTailPieces`), rejected capped (`>= 512`-token) non-provisional Qwen outputs, and cancelled pending previews ahead of chunk drain.
+- [x] Added Unicode-aware scoring (`Strict NFC`, `Normalized NFC`, `Legacy` in `eval/scoring.go`), `ModelPolicy` provisioning via `-model-policy` in `justfile`, and honest `InsertionDelivery` tracking with bounded AX range confirmation.
+- [x] Verified long-Hindi latency fix (unpaced `private-hi` down from `27.84 s` to `14.03 s` traced / `16.48 s` production; paced `1.10 s` Stop-to-final; zero 512-token warnings), 1,200-session memory stability (`9,554.8 MiB` plateau, zero leak), and full `just test`, `just smoke`, `just eval`, and staged bundle checks.

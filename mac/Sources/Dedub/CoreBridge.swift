@@ -227,6 +227,7 @@ final class CoreBridge: NSObject, ObservableObject {
     private var languageMenu: NSMenu?
     private var cancellables = Set<AnyCancellable>()
 
+    private var outputTask: Task<Void, Never>?
     private let capture = AudioCapture()
     private var captureReady = false
     private let halo = CursorHalo()
@@ -396,6 +397,10 @@ final class CoreBridge: NSObject, ObservableObject {
     }
 
     private func failWith(_ message: String) {
+        outputTask?.cancel()
+        if state == .recording || state == .transcribing {
+            send(CoreCommand(type: "cancel"))
+        }
         stoppingTail = false
         capture.stop()
         recording = nil
@@ -428,9 +433,9 @@ final class CoreBridge: NSObject, ObservableObject {
         let stdout = Pipe()
         p.standardInput = stdin
         p.standardOutput = stdout
-        p.terminationHandler = { [weak self] _ in
+        p.terminationHandler = { [weak self] exited in
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self, self.process === exited else { return }
                 self.status = "core exited"
                 self.process = nil
                 self.stdinHandle = nil
@@ -440,19 +445,23 @@ final class CoreBridge: NSObject, ObservableObject {
                 }
             }
         }
-        stdout.fileHandleForReading.readabilityHandler = { [weak self] handle in
+        stdout.fileHandleForReading.readabilityHandler = { [weak self, weak p] handle in
             let data = handle.availableData
             guard !data.isEmpty else { return }
-            DispatchQueue.main.async { self?.consume(data) }
+            DispatchQueue.main.async { [weak self, weak p] in
+                guard let self, let p, self.process === p else { return }
+                self.consume(data)
+            }
         }
         do {
             try p.run()
             process = p
             stdinHandle = stdin.fileHandleForWriting
+            readBuffer.removeAll(keepingCapacity: true)
             coreReady = false
             lastError = nil
             status = "loading models…"
-            send(CoreCommand(type: "hello", sampleRate: nil, pcm: nil))
+            send(CoreCommand(type: "hello", mode: modelQualityMode.rawValue))
         } catch {
             lastError = "Failed to start core: \(error.localizedDescription)"
             status = "core failed to start"
@@ -575,15 +584,15 @@ final class CoreBridge: NSObject, ObservableObject {
                     lastError = nil
                     let duration = Double(recordingSamples) / Double(AudioCapture.sampleRate)
                     let tokenSnapshot = stateToken
-                    if !text.isEmpty && appleCleanupEnabled && AppleCleaner.supportsLanguage(entryLanguage) && AppleCleaner.checkAvailability() == .available {
-                        let vocabContext = customVocabulary + lastSessionVocabulary
-                        Task { @MainActor [weak self] in
-                            let cleaned = await AppleCleaner.cleanIfAvailable(text, language: entryLanguage, vocabulary: vocabContext)
-                            guard let self, self.stateToken == tokenSnapshot else { return }
-                            self.finalizeDictationOutput(cleaned, language: entryLanguage, duration: duration)
-                        }
-                    } else {
-                        finalizeDictationOutput(text, language: entryLanguage, duration: duration)
+                    let shouldClean = !text.isEmpty && appleCleanupEnabled &&
+                        AppleCleaner.supportsLanguage(entryLanguage) && AppleCleaner.checkAvailability() == .available
+                    let vocabContext = customVocabulary + lastSessionVocabulary
+                    outputTask = Task { @MainActor [weak self] in
+                        let cleaned = shouldClean
+                            ? await AppleCleaner.cleanIfAvailable(text, language: entryLanguage, vocabulary: vocabContext)
+                            : text
+                        guard let self, self.stateToken == tokenSnapshot, !Task.isCancelled else { return }
+                        await self.finalizeDictationOutput(cleaned, language: entryLanguage, duration: duration)
                     }
                 }
             case "error":
@@ -776,7 +785,7 @@ final class CoreBridge: NSObject, ObservableObject {
                 if !v.isEmpty { return v }
             }
         }
-        return "v0.9.1"
+        return "v0.10.0"
     }
 
     private var menuBarIdleImage: NSImage? {
@@ -979,59 +988,67 @@ final class CoreBridge: NSObject, ObservableObject {
         }
     }
 
-    private func finalizeDictationOutput(_ text: String, language: String, duration: Double) {
-        if !text.isEmpty {
-            var pasted = false
-            if autoPasteEnabled {
-                let outcome = TextInserter.insertWithOutcome(
-                    text,
-                    restoreClipboard: restoreClipboardEnabled,
-                    activity: inputActivity
-                )
-                pasted = outcome.pasted
-                if !pasted {
-                    permissions.refresh()
-                }
-                liveText = pasted ? text : "\(text) (copied, allow Accessibility to paste)"
-                if pasted && learnCorrectionsEnabled {
-                    correctionWatch.watch(
-                        inserted: outcome.insertedText,
-                        focus: outcome.focus,
-                        knownVocabulary: { [weak self] in self?.customVocabulary ?? [] },
-                        isEnabled: { [weak self] in self?.learnCorrectionsEnabled ?? false }
-                    ) { [weak self] learned in
-                        guard let self, !learned.terms.isEmpty else { return }
-                        var updated = self.customVocabulary
-                        let existingLower = Set(updated.map { $0.lowercased() })
-                        for term in learned.terms where !existingLower.contains(term.lowercased()) {
-                            updated.append(term)
-                        }
-                        if updated.count != self.customVocabulary.count {
-                            self.updateVocabulary(updated)
-                        }
-                    }
-                }
-            } else {
-                let pb = NSPasteboard.general
-                pb.clearContents()
-                pb.setString(text, forType: .string)
-                TextInserter.resetContinuation()
-                correctionWatch.cancel()
-                liveText = text
-            }
-            history.append(
-                DictationEntry(
-                    id: UUID(),
-                    date: Date(),
-                    language: language,
-                    durationSeconds: duration,
-                    text: text,
-                    pasted: pasted
-                )
-            )
-        } else {
-            liveText = ""
+    private func finalizeDictationOutput(_ text: String, language: String, duration: Double) async {
+        guard !text.isEmpty else {
+            completeOutput("")
+            return
         }
+        let id = UUID()
+        let date = Date()
+        let delivery: InsertionDelivery
+        let dispatched: TextInserter.Outcome?
+        if autoPasteEnabled {
+            let outcome = await TextInserter.insertWithOutcome(
+                text,
+                restoreClipboard: restoreClipboardEnabled,
+                activity: inputActivity
+            )
+            dispatched = outcome
+            delivery = outcome.delivery
+        } else {
+            dispatched = nil
+            delivery = TextInserter.copy(text)
+        }
+        guard !Task.isCancelled else { return }
+
+        history.append(DictationEntry(
+            id: id, date: date, language: language, durationSeconds: duration,
+            text: text, pasted: false, delivery: delivery
+        ))
+        switch delivery {
+        case .clipboard:
+            permissions.refresh()
+            completeOutput(text + " (copied to clipboard)")
+        case .failed:
+            permissions.refresh()
+            completeOutput(text + " (saved in History)")
+        case .confirmed, .sentUnconfirmed:
+            completeOutput(text)
+        }
+        correctionWatch.cancel()
+        guard let dispatched, dispatched.delivery == .sentUnconfirmed else { return }
+        if learnCorrectionsEnabled {
+            correctionWatch.watch(
+                inserted: dispatched.insertedText,
+                focus: dispatched.focus,
+                knownVocabulary: { [weak self] in self?.customVocabulary ?? [] },
+                isEnabled: { [weak self] in self?.learnCorrectionsEnabled ?? false }
+            ) { [weak self] learned in
+                guard let self, !learned.terms.isEmpty else { return }
+                let existingLower = Set(self.customVocabulary.map { $0.lowercased() })
+                let additions = learned.terms.filter { !existingLower.contains($0.lowercased()) }
+                if !additions.isEmpty {
+                    self.updateVocabulary(self.customVocabulary + additions)
+                }
+            }
+        }
+        if await TextInserter.confirm(dispatched, activity: inputActivity) {
+            history.confirmInsertion(id: id)
+        }
+    }
+
+    private func completeOutput(_ text: String) {
+        liveText = text
         stateToken += 1
         state = .completed
         halo.hide()
@@ -1039,6 +1056,7 @@ final class CoreBridge: NSObject, ObservableObject {
     }
 
     func shutdown() {
+        outputTask?.cancel()
         permissions.setWatching(false)
         correctionWatch.cancel()
         hotkeyTap.stop()
@@ -1046,8 +1064,14 @@ final class CoreBridge: NSObject, ObservableObject {
             NSWorkspace.shared.notificationCenter.removeObserver(appFocusObserver)
             self.appFocusObserver = nil
         }
+        capture.stop()
         capture.setWarm(false)
-        process?.terminate()
+        if let handle = stdinHandle {
+            // EOF lets the core join workers and destroy native resources.
+            writeQueue.async { try? handle.close() }
+        }
+        stdinHandle = nil
+        coreReady = false
         process = nil
     }
 

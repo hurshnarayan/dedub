@@ -112,6 +112,28 @@ public enum AccessibilityCaret {
         return copyStringAttribute(element, kAXValueAttribute as CFString)
     }
 
+    public static func insertionSelection(_ focus: FocusSnapshot) -> SelectionRange? {
+        guard isFocusedUnchanged(focus), !isSecureField(focus.element) else { return nil }
+        return selectedRange(focus.element)
+    }
+
+    public static func confirmsInsertion(
+        _ text: String,
+        focus: FocusSnapshot,
+        replacing selection: SelectionRange
+    ) -> Bool {
+        let length = text.utf16.count
+        guard length > 0, length <= 512,
+              let current = insertionSelection(focus),
+              insertionCaretMatches(current, selection: selection, textLength: length)
+        else { return false }
+        return stringForRange(focus.element, location: selection.location, length: length) == text
+    }
+
+    static func insertionCaretMatches(_ current: SelectionRange, selection: SelectionRange, textLength: Int) -> Bool {
+        current.length == 0 && current.location >= textLength && current.location - textLength == selection.location
+    }
+
     private static func selectedRange(_ element: AXUIElement) -> SelectionRange? {
         var ref: CFTypeRef?
         let err = AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &ref)

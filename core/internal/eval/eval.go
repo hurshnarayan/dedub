@@ -8,8 +8,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"strings"
-	"unicode"
 
 	"dedub/core/internal/packs"
 )
@@ -19,10 +17,7 @@ type FixtureResult struct {
 	Audio    string
 	Expected string
 	Actual   string
-	Edits    int
-	RefWords int
-	WER      float64
-	CER      float64
+	Scores   Scores
 }
 
 // PackResult holds the aggregate evaluation gate outcome for one language pack.
@@ -30,67 +25,17 @@ type PackResult struct {
 	Pack     *packs.Pack
 	Fixtures []FixtureResult
 	Skipped  int
-	WER      float64
-	CER      float64
+	Scores   Scores
 	Passed   bool
 }
 
 // TranscribeFunc transcribes mono samples captured at sampleRate.
 type TranscribeFunc func(samples []float32, sampleRate int) (string, error)
 
-// NormalizeText lowercases and strips punctuation so WER compares spoken words
-// rather than formatting differences.
-func NormalizeText(s string) string {
-	var b strings.Builder
-	lastSpace := true
-	for _, r := range strings.ToLower(s) {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			b.WriteRune(r)
-			lastSpace = false
-		} else if !lastSpace {
-			b.WriteByte(' ')
-			lastSpace = true
-		}
-	}
-	return strings.TrimSpace(b.String())
-}
-
-// WER computes word error rate between reference and hypothesis strings.
-func WER(ref, hyp string) (edits, refWords int, rate float64) {
-	rw := strings.Fields(NormalizeText(ref))
-	hw := strings.Fields(NormalizeText(hyp))
-	refWords = len(rw)
-	if refWords == 0 {
-		if len(hw) == 0 {
-			return 0, 0, 0
-		}
-		return len(hw), 0, 1
-	}
-	edits = levenshteinStrings(rw, hw)
-	return edits, refWords, float64(edits) / float64(refWords)
-}
-
-// CER computes character error rate between normalized reference and hypothesis.
-func CER(ref, hyp string) (edits, refRunes int, rate float64) {
-	rr := []rune(NormalizeText(ref))
-	hr := []rune(NormalizeText(hyp))
-	refRunes = len(rr)
-	if refRunes == 0 {
-		if len(hr) == 0 {
-			return 0, 0, 0
-		}
-		return len(hr), 0, 1
-	}
-	edits = levenshteinRunes(rr, hr)
-	return edits, refRunes, float64(edits) / float64(refRunes)
-}
-
 // RunPack evaluates all available fixtures for p against p.WERThreshold.
 // When strict is true, a missing fixture WAV returns an error instead of skipping.
 func RunPack(p *packs.Pack, rootDir string, strict bool, fn TranscribeFunc) (*PackResult, error) {
 	res := &PackResult{Pack: p}
-	totalWordEdits, totalRefWords := 0, 0
-	totalCharEdits, totalRefRunes := 0, 0
 
 	for _, fix := range p.TestFixtures {
 		audioPath := fix.Audio
@@ -117,30 +62,17 @@ func RunPack(p *packs.Pack, rootDir string, strict bool, fn TranscribeFunc) (*Pa
 			return nil, fmt.Errorf("pack %s: transcribe %s: %w", p.Language, fix.Audio, err)
 		}
 
-		wEdits, rWords, wer := WER(expected, actual)
-		cEdits, rRunes, cer := CER(expected, actual)
-		totalWordEdits += wEdits
-		totalRefWords += rWords
-		totalCharEdits += cEdits
-		totalRefRunes += rRunes
+		scores := Compare(expected, actual)
+		res.Scores.add(scores)
 
 		res.Fixtures = append(res.Fixtures, FixtureResult{
 			Audio:    fix.Audio,
 			Expected: expected,
 			Actual:   actual,
-			Edits:    wEdits,
-			RefWords: rWords,
-			WER:      wer,
-			CER:      cer,
+			Scores:   scores,
 		})
 	}
 
-	if totalRefWords > 0 {
-		res.WER = float64(totalWordEdits) / float64(totalRefWords)
-	}
-	if totalRefRunes > 0 {
-		res.CER = float64(totalCharEdits) / float64(totalRefRunes)
-	}
 	if len(res.Fixtures) == 0 {
 		if strict {
 			return nil, fmt.Errorf("pack %s has no runnable fixtures", p.Language)
@@ -148,7 +80,7 @@ func RunPack(p *packs.Pack, rootDir string, strict bool, fn TranscribeFunc) (*Pa
 		res.Passed = true
 		return res, nil
 	}
-	res.Passed = res.WER <= p.WERThreshold
+	res.Passed = res.Scores.Normalized.WER() <= p.WERThreshold
 	return res, nil
 }
 
@@ -234,44 +166,17 @@ func LoadWAV(path string) ([]float32, int, error) {
 	}
 }
 
-func levenshteinStrings(a, b []string) int {
+func levenshtein[T comparable](a, b []T) int {
 	prev := make([]int, len(b)+1)
 	curr := make([]int, len(b)+1)
 	for j := range prev {
 		prev[j] = j
 	}
-	for i, sa := range a {
+	for i, left := range a {
 		curr[0] = i + 1
-		for j, sb := range b {
+		for j, right := range b {
 			cost := 1
-			if sa == sb {
-				cost = 0
-			}
-			m := curr[j] + 1
-			if prev[j+1]+1 < m {
-				m = prev[j+1] + 1
-			}
-			if prev[j]+cost < m {
-				m = prev[j] + cost
-			}
-			curr[j+1] = m
-		}
-		prev, curr = curr, prev
-	}
-	return prev[len(b)]
-}
-
-func levenshteinRunes(a, b []rune) int {
-	prev := make([]int, len(b)+1)
-	curr := make([]int, len(b)+1)
-	for j := range prev {
-		prev[j] = j
-	}
-	for i, ca := range a {
-		curr[0] = i + 1
-		for j, cb := range b {
-			cost := 1
-			if ca == cb {
+			if left == right {
 				cost = 0
 			}
 			m := curr[j] + 1

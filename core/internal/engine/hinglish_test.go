@@ -15,6 +15,8 @@ func TestTransliterateDevanagariToHinglish(t *testing.T) {
 		{"online_vowel_o", "ऑन कॉल है", "On call hai"},
 		{"mixed_already_latin", "Check karo आज का code please", "Check karo aaj ka code please"},
 		{"pure_latin_untouched", "What is for dinner today?", "What is for dinner today?"},
+		{"schwa_syncope_natural", "कितनी बड़ी बात करनी होगी शायद थोड़ी देर में।", "Kitni badi baat karni hogi shayad thodi der mein."},
+		{"mixed_tech_deploy", "आज production deploy करने से पहले pull request merge करनी है।", "Aaj production deploy karne se pehle pull request merge karni hai."},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

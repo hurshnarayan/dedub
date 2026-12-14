@@ -1230,7 +1230,7 @@ private struct HistoryPane: View {
                         if entry.durationSeconds > 0 {
                             HistoryFactRow(label: "Duration", value: String(format: "%.1f s", entry.durationSeconds))
                         }
-                        HistoryFactRow(label: "Delivery", value: entry.pasted ? "Pasted into active app" : "Copied to clipboard")
+                        HistoryFactRow(label: "Delivery", value: entry.deliveryLabel)
                         HistoryFactRow(label: "Saved", value: entry.date.formatted(date: .abbreviated, time: .shortened))
                     }
                     .padding(.top, 4)

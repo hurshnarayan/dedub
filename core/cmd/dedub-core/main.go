@@ -2,7 +2,7 @@
 // Shells (SwiftUI today, gomobile later) spawn it and speak JSON.
 //
 // Protocol: hello→ready, start (optionally carrying sampleRate)→Begin,
-// audio→partial, stop→final, vocab→SetVocabulary, pack→SetLanguage, ping→pong.
+// audio→partial, stop→final, cancel discards a recording, ping→pong.
 package main
 
 import (
@@ -39,11 +39,16 @@ func main() {
 	modelsDir := flag.String("models", "models", "directory holding streaming/ and whisper/ model dirs")
 	packsDir := flag.String("packs", "packs", "directory containing language pack manifests")
 	defaultLang := flag.String("pack", "en", "initial language pack")
+	policyMode := flag.String("model-policy", "", "print model eligibility for a quality mode and exit")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 
 	if *showVersion {
 		fmt.Printf("dedub-core %s\n", version.Version)
+		return
+	}
+	if *policyMode != "" {
+		fmt.Println(engine.DetectHardware().ModelPolicy(*policyMode))
 		return
 	}
 
@@ -130,7 +135,10 @@ func main() {
 			_ = applyPack(activeLang)
 			if tr == nil {
 				var err error
-				tr, err = engine.NewWithLanguage(*modelsDir, activeLang)
+				if m.Mode != "" {
+					modelQuality = m.Mode
+				}
+				tr, err = engine.NewWithQuality(*modelsDir, activeLang, modelQuality)
 				if err != nil {
 					emit(msg{Type: "error", Text: err.Error()})
 					continue
@@ -138,9 +146,6 @@ func main() {
 				defer tr.Close()
 				tr.SetStripFillers(stripFillers)
 				tr.SetAllowedLanguages(allowedLanguages)
-				if modelQuality != "auto" {
-					_ = tr.SetModelQuality(modelQuality)
-				}
 				merged := append(append([]string(nil), packWords...), customWords...)
 				tr.SetVocabulary(merged)
 			}
@@ -217,6 +222,12 @@ func main() {
 				lastPartialLang = lang
 				emit(msg{Type: "partial", Text: text, Lang: lang})
 			}
+		case "cancel":
+			if tr != nil {
+				tr.Cancel()
+			}
+			lastPartial = ""
+			lastPartialLang = ""
 		case "stop":
 			if tr == nil {
 				emit(msg{Type: "final", Text: ""})
