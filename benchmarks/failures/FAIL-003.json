@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "failure_id": "FAIL-003",
+  "title": "Long Hinglish controls exhibit 28.9% to 34.7% WER on 70s-90s composite recordings",
+  "status": "open",
+  "severity": "high",
+  "category": "substitution",
+  "origin_layer": "inference",
+  "first_affected_version": "v0.10.0",
+  "run_id": "hist-v0.10.0-queued-fix-long-hinglish",
+  "observed_behavior": "Reported 61/211 word edits (28.91%) on 70.07s varied Hinglish and 95/274 word edits (34.67%) on 90.80s varied Hinglish controls.",
+  "expected_behavior": "Maintain Hinglish accuracy consistent with short Hinglish suites across long multi-turn code-switched speech.",
+  "supporting_evidence": [
+    "benchmarks/releases/v0.10.0-stabilization/hist-v0.10.0-queued-fix-long-hinglish/summary.json"
+  ],
+  "suspected_cause": "Code-switching script drift and Romanization/transliteration mismatches across Whisper Turbo auto-detect boundaries."
+}

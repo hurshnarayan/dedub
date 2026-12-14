@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "policy_id": "default-advisory-v1",
+  "mode": "advisory_with_critical_blocks",
+  "notes": "Initial policy calibrated to v0.10.0 M4 Max pack-core baselines. Zero critical defects (crashes, timeouts, meaning alterations, script leaks, truncation warnings) are allowed; accuracy/latency/resource deltas warn or fail only with sufficient matched sample counts.",
+  "min_samples_for_accuracy_gate": 3,
+  "min_samples_for_latency_gate": 3,
+  "critical_invariants": {
+    "max_crashes": 0,
+    "max_timeouts": 0,
+    "max_script_errors": 0,
+    "max_meaning_alterations": 0,
+    "max_truncation_warnings": 0
+  },
+  "accuracy_gates": {
+    "warn_wer_delta_pp": 1.0,
+    "fail_wer_delta_pp": 2.5,
+    "warn_lid_drop_pp": 2.0,
+    "fail_lid_drop_pp": 5.0
+  },
+  "latency_gates": {
+    "warn_stop_median_rel_delta": 0.15,
+    "fail_stop_median_rel_delta": 0.35,
+    "warn_cold_start_rel_delta": 0.20,
+    "fail_cold_start_rel_delta": 0.50
+  },
+  "resource_gates": {
+    "warn_child_max_rss_delta_mib": 256.0,
+    "fail_child_max_rss_delta_mib": 512.0,
+    "warn_cpu_util_delta_pct": 25.0,
+    "fail_cpu_util_delta_pct": 50.0
+  },
+  "required_languages": ["en", "hi", "hinglish"]
+}

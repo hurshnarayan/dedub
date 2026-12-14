@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "experiment_id": "EXP-006",
+  "title": "High-tier Apple Silicon inference threads: 5 vs 7 on M4 Max (10 perf cores)",
+  "status": "completed",
+  "decision": "accepted",
+  "problem": "5 threads left performance headroom unused on 10-perf-core M4 Max during long Hindi Qwen3-1.7B inference.",
+  "hypothesis": "Scaling high-tier threads to perfCPUs * 3 / 4 (capped at 8 -> 7 threads on M4 Max) lowers offline decode latency without hurting contention.",
+  "baseline_ref": "v0.9.1 (5 threads)",
+  "candidate_ref": "v0.10.0 (7 threads)",
+  "changed_variables": ["hardware_threads"],
+  "dataset_and_hardware": "M4 Max 36 GB",
+  "results_summary": "Contributed to short Hindi median drop (1,096.8 ms -> 905.1 ms alongside lightweight 0.6B previews).",
+  "rationale": "Better utilizes Apple Silicon performance cores while staying below hyper/E-core thrashing."
+}

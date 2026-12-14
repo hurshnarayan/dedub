@@ -235,3 +235,76 @@ func TestAggregationComparisonAndSanitizedPrivacy(t *testing.T) {
 		t.Fatalf("expected INCOMPARABLE for paced vs unpaced, got %s", incomp.Comparability)
 	}
 }
+
+func TestVMMAPParserAndRegressionGates(t *testing.T) {
+	sample := `
+Physical footprint:         8.8G
+Physical footprint (peak):  8.9G
+MALLOC_LARGE                       8.1G     8.0G     8.0G       0K       0K       0K       0K     1103
+MALLOC_SMALL                     776.0M   737.2M   576.6M       0K       0K       0K       0K      194
+MALLOC ZONE                         SIZE       SIZE       SIZE       SIZE      COUNT  ALLOCATED  FRAG SIZE  % FRAG   COUNT
+DefaultMallocZone_0x104abc000       9.2G       9.1G       8.6G         0K    2614063       8.7G         0K      0%    1443
+`
+	vm := ParseVMMAPSummary(sample)
+	if vm.Status != "measured" || vm.MallocAllocCount != 2614063 || vm.MallocAllocatedBytes == 0 || vm.PhysicalFootprintBytes == 0 {
+		t.Fatalf("unexpected vmmap parse: %+v", vm)
+	}
+
+	repoRoot := filepath.Clean(filepath.Join("..", "..", ".."))
+	pol, err := LoadRegressionPolicy(DefaultPolicyPath(repoRoot))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	baseRun := &RunRecord{
+		SchemaVersion: 1, RunID: "base", ScoringVersion: ScoringVersion,
+		Hardware: HardwareSnapshot{HardwareID: "mac16_9-high-36gb", Kind: "physical"},
+		ExecutionPolicy: ExecutionPolicy{Pacing: "unpaced", InstrumentationLevel: "metrics"},
+		ChildMaxRSSBytes: 9500 * 1024 * 1024,
+	}
+	candRun := *baseRun
+	candRun.RunID = "cand"
+	candRun.ChildMaxRSSBytes = 10200 * 1024 * 1024 // +700 MiB -> triggers RSS fail
+
+	good := eval.CompareDetailed("one two three", "one two three")
+	bad := eval.CompareDetailed("do not deploy today", "deploy today") // dropped negation!
+	w0, wBad := 0.0, 2.0/4.0
+	makeSet := func(runID string, sc eval.DetailedScores, wer float64, raw, fin string) []ResultRecord {
+		var out []ResultRecord
+		for _, spec := range []struct{ id, lang string }{
+			{"r1", "en"}, {"r2", "en"}, {"r3", "en"},
+			{"h1", "hi"}, {"h2", "hi"}, {"h3", "hi"},
+			{"g1", "hinglish"}, {"g2", "hinglish"}, {"g3", "hinglish"},
+		} {
+			s := sc
+			w := wer
+			if spec.lang != "en" {
+				s = good
+				w = 0
+			}
+			out = append(out, ResultRecord{
+				SchemaVersion: 1, RunID: runID, RecordingID: spec.id, ConfigID: "cfg-" + spec.lang,
+				Repetition: 1, Status: "ok", Pacing: "unpaced", ExpectedLanguage: spec.lang,
+				RawASRText: raw, FinalText: fin, Scores: &s, NormalizedWER: &w,
+				Latency: LatencyMetrics{StopToFinalMS: 100},
+			})
+		}
+		return out
+	}
+
+	baseRes := makeSet("base", good, w0, "do not deploy today", "do not deploy today")
+	candResPass := makeSet("cand", good, w0, "do not deploy today", "do not deploy today")
+	candRunPass := *baseRun
+	candRunPass.RunID = "cand-pass"
+	passRep := EvaluateRegressions(pol, baseRun, baseRes, &candRunPass, candResPass, false)
+	if passRep.OverallStatus != GatePass || passRep.ExitCode != 0 {
+		t.Fatalf("expected PASS (exit 0), got %s (exit %d): %+v", passRep.OverallStatus, passRep.ExitCode, passRep.Gates)
+	}
+
+	// Deliberate regression: dropped negation + +50pp EN WER + +700 MiB RSS.
+	candResFail := makeSet("cand", bad, wBad, "do not deploy today", "deploy today")
+	failRep := EvaluateRegressions(pol, baseRun, baseRes, &candRun, candResFail, false)
+	if failRep.OverallStatus != GateFail || failRep.ExitCode != 1 {
+		t.Fatalf("expected FAIL (exit 1), got %s (exit %d)", failRep.OverallStatus, failRep.ExitCode)
+	}
+}

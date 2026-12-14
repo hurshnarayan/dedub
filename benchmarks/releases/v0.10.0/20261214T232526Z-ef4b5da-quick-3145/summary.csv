@@ -1,0 +1,6 @@
+run_id,version,git_commit,config_id,language,pacing,evaluations,unique_audio,ok_count,failed_count,ref_words,norm_wer_pct,norm_cer_pct,strict_wer_pct,legacy_wer_pct,lid_correct,lid_tested,stop_median_ms,stop_mean_ms,wall_median_ms,mean_wall_rtf,mean_stop_ratio,sampled_peak_rss_mib
+20261214T232526Z-ef4b5da-quick-3145,v0.10.0,ef4b5dac38ddc5e145af05f9879ce5ab3bf16a34,cfg-auto-en_hi-auto-unpaced,en,unpaced,18,6,18,0,102,0.00,0.00,0.00,0.00,18,18,234.04,299.81,236.23,0.1310,0.1299,11515.70
+20261214T232526Z-ef4b5da-quick-3145,v0.10.0,ef4b5dac38ddc5e145af05f9879ce5ab3bf16a34,cfg-auto-en_hi-auto-unpaced,hi,unpaced,9,3,9,0,63,0.00,0.00,4.76,0.00,9,9,808.21,984.40,810.46,0.3868,0.3858,11515.80
+20261214T232526Z-ef4b5da-quick-3145,v0.10.0,ef4b5dac38ddc5e145af05f9879ce5ab3bf16a34,cfg-en-auto-unpaced,en,unpaced,9,3,9,0,231,1.30,0.23,100.00,1.30,0,0,153.51,339.95,259.39,0.0445,0.0297,10683.42
+20261214T232526Z-ef4b5da-quick-3145,v0.10.0,ef4b5dac38ddc5e145af05f9879ce5ab3bf16a34,cfg-hi-auto-unpaced,hi,unpaced,6,2,6,0,54,0.00,0.00,5.56,0.00,0,0,829.26,827.90,833.22,0.2524,0.2513,11045.94
+20261214T232526Z-ef4b5da-quick-3145,v0.10.0,ef4b5dac38ddc5e145af05f9879ce5ab3bf16a34,cfg-hinglish-auto-unpaced,hinglish,unpaced,6,2,6,0,21,0.00,0.00,0.00,0.00,0,0,831.12,829.45,832.54,0.5877,0.5867,11391.84

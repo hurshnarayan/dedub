@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "experiment_id": "EXP-003",
+  "title": "Hinglish primary model: Qwen3-ASR 1.7B vs Whisper Large v3 Turbo (auto) with Qwen3-1.7B fallback",
+  "status": "completed",
+  "decision": "accepted",
+  "problem": "Qwen3-1.7B transcribed embedded English tech terms into phonetic Devanagari (35.91% WER on 21-clip Hinglish).",
+  "hypothesis": "Whisper Large v3 Turbo auto-detects mixed English/Hindi cleanly while preserving Latin tech terms, with Qwen3-1.7B fallback catching short-clip script/language drift.",
+  "baseline_ref": "v0.9.1 (Qwen3-1.7B primary Hinglish)",
+  "candidate_ref": "v0.10.0 (Whisper Turbo auto + 10ms pad + 22 tok/s cap + Qwen3-1.7B fallback)",
+  "changed_variables": ["primary_hinglish_model", "leading_10ms_pad", "max_tok_per_sec", "hinglish_schwa_syncope"],
+  "dataset_and_hardware": "21-clip Hinglish suite + packs/hinglish on M4 Max 36 GB",
+  "results_summary": "21-clip Hinglish WER dropped from 35.91% (17.41% CER) to 9.15% (3.62% CER), median latency 1252 ms -> 1392 ms.",
+  "regressions": ["Opening 3.5s Hinglish phrase drops in English-dominated 19.5s Whisper chunk (FAIL-001).", "70s-90s composite Hinglish remains 28.9%-34.7% WER (FAIL-003)."],
+  "rationale": "Large accuracy win on everyday mixed Hinglish dictation; open regressions tracked explicitly.",
+  "limitations": "Multiple routing and Romanization changes landed together in v0.10.0."
+}

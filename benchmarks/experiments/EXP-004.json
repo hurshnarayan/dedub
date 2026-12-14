@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "experiment_id": "EXP-004",
+  "title": "Global pack hotword prompt injection into Qwen3-ASR",
+  "status": "completed",
+  "decision": "rejected",
+  "problem": "Attempted to boost custom dictionary words via global Qwen3 prompt biasing.",
+  "hypothesis": "Passing pack boosting words globally as Qwen3 hotwords improves proper-noun recall.",
+  "baseline_ref": "v0.9.0-rc (no global Qwen3 hotwords)",
+  "candidate_ref": "v0.9.0-trial (global Qwen3 hotwords enabled)",
+  "changed_variables": ["global_qwen_hotwords"],
+  "dataset_and_hardware": "25-clip e2e suite on M4 Max 36 GB",
+  "results_summary": "Degraded unrelated normal words ('Asap' bent to 'ASP', 'पार्क' bent to 'पार्ट').",
+  "rationale": "Pulled global hotword injection in v0.9.0; post-ASR Vocabulary + SoundKey matching handles proper nouns without acoustic bias.",
+  "follow_up": "Do not re-enable global Qwen prompt hotwords without narrow context gating."
+}

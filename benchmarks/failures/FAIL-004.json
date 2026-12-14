@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "failure_id": "FAIL-004",
+  "title": "Spanish/Portuguese pack audio fixtures absent and desktop live insertion unverified interactively",
+  "status": "open",
+  "severity": "low",
+  "category": "insertion_failure",
+  "origin_layer": "coverage_gap",
+  "first_affected_version": "v0.4.0",
+  "observed_behavior": "packs/es.yaml and packs/pt.yaml skip during just eval (0 WAVs on disk); interactive desktop paste across Helium, Electron, and secure fields requires manual verification after app install.",
+  "expected_behavior": "Verified WAV fixtures for es and pt plus end-to-end desktop delivery verification.",
+  "supporting_evidence": [
+    "packs/es.yaml",
+    "packs/pt.yaml",
+    "progress.md#L128"
+  ],
+  "suspected_cause": "Audio fixtures not yet recorded/approved; interactive AX verification deferred until user installs Dedub.app."
+}

@@ -1,0 +1,7 @@
+experiment_id,decision,status,baseline_ref,candidate_ref,title
+EXP-001,accepted,completed,v0.9.0 (Qwen3-ASR 0.6B primary EN),"v0.9.1 (Parakeet TDT v3 primary EN, Qwen3-0.6B kept for Auto script probe)",English primary model: Qwen3-ASR 0.6B vs Parakeet TDT 0.6b v3
+EXP-002,accepted,completed,v0.8.0 (Qwen3-ASR 0.6B),"v0.9.0+ (Qwen3-ASR 1.7B INT8 for >=24 GiB, 0.6B fallback)",Hindi primary model: Qwen3-ASR 0.6B vs Qwen3-ASR 1.7B INT8
+EXP-003,accepted,completed,v0.9.1 (Qwen3-1.7B primary Hinglish),v0.10.0 (Whisper Turbo auto + 10ms pad + 22 tok/s cap + Qwen3-1.7B fallback),Hinglish primary model: Qwen3-ASR 1.7B vs Whisper Large v3 Turbo (auto) with Qwen3-1.7B fallback
+EXP-004,rejected,completed,v0.9.0-rc (no global Qwen3 hotwords),v0.9.0-trial (global Qwen3 hotwords enabled),Global pack hotword prompt injection into Qwen3-ASR
+EXP-005,accepted,completed,preview-run / trace-baseline (re-split tail),trace-queued-fix & uninstrumented dedub-core (v0.10.0),Long Hindi tail handling: SplitAtQuietMidpoints re-split vs queuedTailPieces preservation
+EXP-006,accepted,completed,v0.9.1 (5 threads),v0.10.0 (7 threads),High-tier Apple Silicon inference threads: 5 vs 7 on M4 Max (10 perf cores)

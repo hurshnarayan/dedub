@@ -2,6 +2,7 @@ package engine
 
 import (
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -44,6 +45,32 @@ type ModelCallMetric struct {
 	DetectedLang   string  `json:"detectedLang,omitempty"`
 }
 
+// TraceEvent captures a privacy-safe execution milestone or native decoder call
+// during a session when detailed tracing is enabled. Never stores spoken text.
+type TraceEvent struct {
+	Event             string  `json:"event"`
+	TMS               float64 `json:"tMs"`
+	Stage             string  `json:"stage,omitempty"`
+	Model             string  `json:"model,omitempty"`
+	RequestedLang     string  `json:"requestedLang,omitempty"`
+	DetectedLang      string  `json:"detectedLang,omitempty"`
+	ChunkIndex        int     `json:"chunkIndex,omitempty"`
+	StartSample       int     `json:"startSample,omitempty"`
+	EndSample         int     `json:"endSample,omitempty"`
+	Samples           int     `json:"samples,omitempty"`
+	DurationS         float64 `json:"durationS,omitempty"`
+	LockWaitMS        float64 `json:"lockWaitMs,omitempty"`
+	DecodeMS          float64 `json:"decodeMs,omitempty"`
+	ElapsedMS         float64 `json:"elapsedMs,omitempty"`
+	Tokens            int     `json:"tokens,omitempty"`
+	DecoderLimit      int     `json:"decoderLimit,omitempty"`
+	OutputRunes       int     `json:"outputRunes,omitempty"`
+	TruncationWarning bool    `json:"truncationWarning,omitempty"`
+	Provisional       bool    `json:"provisional,omitempty"`
+	Accepted          *bool   `json:"accepted,omitempty"`
+	Reason            string  `json:"reason,omitempty"`
+}
+
 // SessionMetrics captures optional per-utterance timing and model-usage
 // breakdown when metrics instrumentation is enabled.
 type SessionMetrics struct {
@@ -58,11 +85,14 @@ type SessionMetrics struct {
 	TruncationWarning bool              `json:"truncationWarning,omitempty"`
 	ModelSequence     []string          `json:"modelSequence,omitempty"`
 	ModelCalls        []ModelCallMetric `json:"modelCalls,omitempty"`
+	Traces            []TraceEvent      `json:"traces,omitempty"`
 }
 
 type metricsCollector struct {
 	mu      sync.Mutex
 	enabled bool
+	trace   bool
+	epoch   time.Time
 	current SessionMetrics
 }
 
@@ -72,10 +102,26 @@ func (m *metricsCollector) reset() {
 	}
 	m.mu.Lock()
 	m.current = SessionMetrics{}
+	m.epoch = time.Now()
 	m.mu.Unlock()
 }
 
-func (m *metricsCollector) recordCall(call ModelCallMetric) {
+func (m *metricsCollector) recordTrace(ev TraceEvent) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	if m.trace {
+		if m.epoch.IsZero() {
+			m.epoch = time.Now()
+		}
+		ev.TMS = float64(time.Since(m.epoch)) / float64(time.Millisecond)
+		m.current.Traces = append(m.current.Traces, ev)
+	}
+	m.mu.Unlock()
+}
+
+func (m *metricsCollector) recordCall(call ModelCallMetric, ev *TraceEvent) {
 	if m == nil {
 		return
 	}
@@ -86,6 +132,14 @@ func (m *metricsCollector) recordCall(call ModelCallMetric) {
 	m.current.ModelCalls = append(m.current.ModelCalls, call)
 	if !call.Provisional {
 		m.current.ModelSequence = append(m.current.ModelSequence, call.Model)
+	}
+	if m.trace && ev != nil {
+		if m.epoch.IsZero() {
+			m.epoch = time.Now()
+		}
+		cp := *ev
+		cp.TMS = float64(time.Since(m.epoch)) / float64(time.Millisecond)
+		m.current.Traces = append(m.current.Traces, cp)
 	}
 	m.mu.Unlock()
 }
@@ -114,8 +168,38 @@ func (m *metricsCollector) snapshot() SessionMetrics {
 	cp := m.current
 	cp.ModelSequence = append([]string(nil), m.current.ModelSequence...)
 	cp.ModelCalls = append([]ModelCallMetric(nil), m.current.ModelCalls...)
+	cp.Traces = append([]TraceEvent(nil), m.current.Traces...)
 	return cp
 }
+
+func inferTraceStage(provisional bool) string {
+	if provisional {
+		return "preview"
+	}
+	pcs := make([]uintptr, 12)
+	n := runtime.Callers(2, pcs)
+	frames := runtime.CallersFrames(pcs[:n])
+	for {
+		fr, more := frames.Next()
+		fn := fr.Function
+		switch {
+		case strings.Contains(fn, "newChunkSession"):
+			return "chunk"
+		case strings.Contains(fn, "assembleChunked"), strings.Contains(fn, "decodeChunkTail"):
+			return "assemble"
+		case strings.Contains(fn, "newLiveSession"):
+			return "preview"
+		case strings.Contains(fn, "decodeWhole"):
+			return "final"
+		}
+		if !more {
+			break
+		}
+	}
+	return "commit"
+}
+
+func boolPtr(v bool) *bool { return &v }
 
 func msSince(start time.Time) float64 {
 	return float64(time.Since(start)) / float64(time.Millisecond)

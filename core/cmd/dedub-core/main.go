@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"syscall"
 
 	"dedub/core/internal/engine"
 	"dedub/core/internal/packs"
@@ -21,12 +22,19 @@ import (
 )
 
 type runtimeStats struct {
-	HeapAlloc  uint64 `json:"heapAlloc"`
-	HeapInuse  uint64 `json:"heapInuse"`
-	HeapSys    uint64 `json:"heapSys"`
-	StackInuse uint64 `json:"stackInuse"`
-	NumGC      uint32 `json:"numGC"`
-	Goroutines int    `json:"goroutines"`
+	HeapAlloc   uint64  `json:"heapAlloc"`
+	HeapInuse   uint64  `json:"heapInuse"`
+	HeapSys     uint64  `json:"heapSys"`
+	StackInuse  uint64  `json:"stackInuse"`
+	NumGC       uint32  `json:"numGC"`
+	Goroutines  int     `json:"goroutines"`
+	UserCPUMS   float64 `json:"userCpuMs"`
+	SysCPUMS    float64 `json:"sysCpuMs"`
+	MaxRSSBytes int64   `json:"maxRssBytes"`
+	MinFlt      int64   `json:"minFlt"`
+	MajFlt      int64   `json:"majFlt"`
+	Inblock     int64   `json:"inblock"`
+	Oublock     int64   `json:"oublock"`
 }
 
 type msg struct {
@@ -45,6 +53,7 @@ type msg struct {
 	Version     string                  `json:"version,omitempty"`
 	Enabled     *bool                   `json:"enabled,omitempty"`
 	MetricsFlag *bool                   `json:"metrics,omitempty"`
+	TraceFlag   *bool                   `json:"trace,omitempty"`
 	StatsFlag   bool                    `json:"stats,omitempty"`
 	Build       *version.BuildInfo      `json:"build,omitempty"`
 	Config      *engine.ResolvedConfig  `json:"config,omitempty"`
@@ -90,6 +99,7 @@ func main() {
 	activeLang := *defaultLang
 	stripFillers := true
 	metricsEnabled := false
+	traceEnabled := false
 	modelQuality := "auto"
 	var allowedLanguages []string
 	var packWords []string
@@ -163,8 +173,14 @@ func main() {
 		switch m.Type {
 		case "hello":
 			_ = applyPack(activeLang)
+			if m.TraceFlag != nil {
+				traceEnabled = *m.TraceFlag
+				if traceEnabled {
+					metricsEnabled = true
+				}
+			}
 			if m.MetricsFlag != nil {
-				metricsEnabled = *m.MetricsFlag
+				metricsEnabled = *m.MetricsFlag || traceEnabled
 			}
 			if tr == nil {
 				var err error
@@ -178,12 +194,14 @@ func main() {
 				}
 				defer tr.Close()
 				tr.SetMetricsEnabled(metricsEnabled)
+				tr.SetTraceEnabled(traceEnabled)
 				tr.SetStripFillers(stripFillers)
 				tr.SetAllowedLanguages(allowedLanguages)
 				merged := append(append([]string(nil), packWords...), customWords...)
 				tr.SetVocabulary(merged)
-			} else if m.MetricsFlag != nil {
+			} else if m.MetricsFlag != nil || m.TraceFlag != nil {
 				tr.SetMetricsEnabled(metricsEnabled)
+				tr.SetTraceEnabled(traceEnabled)
 			}
 			emitReady()
 		case "fillers":
@@ -285,13 +303,26 @@ func main() {
 			if m.StatsFlag {
 				var mem runtime.MemStats
 				runtime.ReadMemStats(&mem)
+				var ru syscall.Rusage
+				_ = syscall.Getrusage(syscall.RUSAGE_SELF, &ru)
+				maxRSS := int64(ru.Maxrss)
+				if runtime.GOOS != "darwin" {
+					maxRSS *= 1024
+				}
 				outMsg.Stats = &runtimeStats{
-					HeapAlloc:  mem.HeapAlloc,
-					HeapInuse:  mem.HeapInuse,
-					HeapSys:    mem.HeapSys,
-					StackInuse: mem.StackInuse,
-					NumGC:      mem.NumGC,
-					Goroutines: runtime.NumGoroutine(),
+					HeapAlloc:   mem.HeapAlloc,
+					HeapInuse:   mem.HeapInuse,
+					HeapSys:     mem.HeapSys,
+					StackInuse:  mem.StackInuse,
+					NumGC:       mem.NumGC,
+					Goroutines:  runtime.NumGoroutine(),
+					UserCPUMS:   float64(ru.Utime.Sec)*1000.0 + float64(ru.Utime.Usec)/1000.0,
+					SysCPUMS:    float64(ru.Stime.Sec)*1000.0 + float64(ru.Stime.Usec)/1000.0,
+					MaxRSSBytes: maxRSS,
+					MinFlt:      int64(ru.Minflt),
+					MajFlt:      int64(ru.Majflt),
+					Inblock:     int64(ru.Inblock),
+					Oublock:     int64(ru.Oublock),
 				}
 			}
 			emit(outMsg)

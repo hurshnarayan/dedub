@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "failure_id": "FAIL-001",
+  "title": "Whisper Turbo auto-mode drops opening 3.5s Hinglish phrase before 16s English speech",
+  "status": "open",
+  "severity": "high",
+  "category": "missing_beginning",
+  "origin_layer": "routing",
+  "first_affected_version": "v0.10.0",
+  "run_id": "hist-v0.10.0-queued-fix-long-controls",
+  "recording_id": "varied-hinglish-60s",
+  "config_id": "hist-hinglish-unpaced",
+  "observed_behavior": "First 19.5s chunk (3.5s Hinglish followed by 16s continuous English) omitted the opening Hinglish phrases when decoded by Whisper Large v3 Turbo auto mode.",
+  "expected_behavior": "Preserve opening Hinglish speech as well as subsequent English segments.",
+  "supporting_evidence": [
+    "benchmarks/releases/v0.10.0-stabilization/hist-v0.10.0-queued-fix-long-controls/summary.json",
+    "progress.md#L115"
+  ],
+  "suspected_cause": "English-dominated 19.5s Whisper chunk commits language token to English and drops opening code-switched Hindi tokens.",
+  "regression_fixture": "pending_composite_hinglish_opening_switch"
+}

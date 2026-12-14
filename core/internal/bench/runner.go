@@ -43,6 +43,7 @@ type RunOptions struct {
 	Repetitions    int
 	WarmupClips    int
 	MetricsEnabled bool
+	TraceEnabled   bool
 	InProcess      bool
 	SampleMemory   bool
 	FailFast       bool
@@ -284,12 +285,19 @@ func ExecuteRun(opts RunOptions) (*RunRecord, error) {
 	defer lock.Release()
 
 	instLevel := "none"
-	if opts.MetricsEnabled {
+	if opts.TraceEnabled {
+		instLevel = "trace"
+	} else if opts.MetricsEnabled {
 		instLevel = "metrics"
 	}
 	timeoutFloor := opts.TimeoutFloorS
 	if timeoutFloor <= 0 {
 		timeoutFloor = 45
+	}
+	storage := MeasureStorageFootprint(opts.RepoRoot, opts.LocalRoot, opts.BinaryPath, opts.ModelsDir)
+	var tracesPath string
+	if opts.TraceEnabled {
+		tracesPath = filepath.Join(runDir, "traces.jsonl")
 	}
 
 	run := &RunRecord{
@@ -316,10 +324,12 @@ func ExecuteRun(opts RunOptions) (*RunRecord, error) {
 			SampleMemory:         opts.SampleMemory,
 			TimeoutFloorSec:      timeoutFloor,
 		},
+		Storage: &storage,
 		ArtifactPaths: ArtifactPaths{
 			RunJSON:    filepath.Join(runDir, "run.json"),
 			Checkpoint: filepath.Join(runDir, "checkpoint.json"),
 			Results:    filepath.Join(runDir, "results.jsonl"),
+			Traces:     tracesPath,
 			Stderr:     filepath.Join(runDir, "stderr.log"),
 			Summary:    filepath.Join(runDir, "summary.json"),
 		},
@@ -447,6 +457,15 @@ func executePlanItems(runDir string, run *RunRecord, opts RunOptions, tasks []Pl
 	}
 	defer stderrFile.Close()
 
+	var traceFile *os.File
+	if run.ArtifactPaths.Traces != "" {
+		traceFile, err = os.OpenFile(run.ArtifactPaths.Traces, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+		if err != nil {
+			return nil, err
+		}
+		defer traceFile.Close()
+	}
+
 	var client *coreClient
 	restartNeeded := true
 	warmStateNext := "cold"
@@ -535,9 +554,25 @@ func executePlanItems(runDir string, run *RunRecord, opts RunOptions, tasks []Pl
 			}
 		}
 
-		rec := runSingleItem(ctx, client, opts, run, task, warmStateNext, audioCounts[task.Item.AudioSHA256] > 1)
+		rec, traces := runSingleItem(ctx, client, opts, run, task, warmStateNext, audioCounts[task.Item.AudioSHA256] > 1)
 		if warmStateNext != "warm" {
 			warmStateNext = "warm"
+		}
+		if traceFile != nil && len(traces) > 0 {
+			for _, ev := range traces {
+				trLine, mErr := json.Marshal(RunTraceRecord{
+					SchemaVersion: SchemaVersion,
+					RunID:         run.RunID,
+					RecordingID:   task.Item.RecordingID,
+					ConfigID:      task.Config.ConfigID,
+					Repetition:    task.Repetition,
+					Event:         ev,
+				})
+				if mErr == nil {
+					_, _ = traceFile.Write(append(trLine, '\n'))
+				}
+			}
+			_ = traceFile.Sync()
 		}
 
 		if rec.Status == "timeout" || rec.Status == "crashed" {
@@ -653,7 +688,7 @@ func warmupTask(ctx context.Context, c *coreClient, repoRoot string, item Datase
 	return err
 }
 
-func runSingleItem(ctx context.Context, c *coreClient, opts RunOptions, run *RunRecord, task PlanItem, warmState string, isDup bool) ResultRecord {
+func runSingleItem(ctx context.Context, c *coreClient, opts RunOptions, run *RunRecord, task PlanItem, warmState string, isDup bool) (ResultRecord, []engine.TraceEvent) {
 	item := task.Item
 	cfg := task.Config
 	rec := ResultRecord{
@@ -682,7 +717,7 @@ func runSingleItem(ctx context.Context, c *coreClient, opts RunOptions, run *Run
 	if err != nil {
 		rec.Status = "failed"
 		rec.Error = "load wav: " + err.Error()
-		return rec
+		return rec, nil
 	}
 	if rate > 0 {
 		rec.DurationS = float64(len(samples)) / float64(rate)
@@ -691,7 +726,7 @@ func runSingleItem(ctx context.Context, c *coreClient, opts RunOptions, run *Run
 	if err != nil {
 		rec.Status = "failed"
 		rec.Error = "load reference: " + err.Error()
-		return rec
+		return rec, nil
 	}
 	if item.Visibility == "public" {
 		rec.ReferenceText = refText
@@ -703,6 +738,11 @@ func runSingleItem(ctx context.Context, c *coreClient, opts RunOptions, run *Run
 	}
 	timeout := time.Duration(run.ExecutionPolicy.TimeoutFloorSec)*time.Second + time.Duration(rec.DurationS*4.0)*time.Second
 	paced := cfg.Requested.Pacing == "paced"
+
+	var beforeStats *coreRuntimeStats
+	if run.ExecutionPolicy.InstrumentationLevel != "none" || run.ExecutionPolicy.SampleMemory {
+		beforeStats, _ = c.PingStats(ctx)
+	}
 
 	out, err := c.Transcribe(ctx, samples, rate, paced, chunkSamples, timeout, run.ExecutionPolicy.SampleMemory)
 	if err != nil {
@@ -716,7 +756,12 @@ func runSingleItem(ctx context.Context, c *coreClient, opts RunOptions, run *Run
 			rec.Status = "crashed"
 			rec.Error = err.Error()
 		}
-		return rec
+		return rec, nil
+	}
+
+	var afterStats *coreRuntimeStats
+	if run.ExecutionPolicy.InstrumentationLevel != "none" || run.ExecutionPolicy.SampleMemory {
+		afterStats, _ = c.PingStats(ctx)
 	}
 
 	rec.Status = "ok"
@@ -744,6 +789,7 @@ func runSingleItem(ctx context.Context, c *coreClient, opts RunOptions, run *Run
 		WallRTF:          wallRTF,
 		StopToFinalRatio: stopRatio,
 	}
+	var traces []engine.TraceEvent
 	if out.Metrics != nil {
 		rec.ModelSequence = out.Metrics.ModelSequence
 		rec.FallbackUsed = out.Metrics.FallbackUsed
@@ -760,10 +806,30 @@ func runSingleItem(ctx context.Context, c *coreClient, opts RunOptions, run *Run
 		}
 		rec.Latency.NativeDecodeMS = natMS
 		rec.Latency.LockWaitMS = lockMS
+		traces = out.Metrics.Traces
 	}
 	rec.Resources = ResourceMetrics{
 		RSSKiBAfter:       out.RSSKiBAfter,
+		ProcessTreeRSSKiB: out.ProcessTreeRSSKiB,
 		SampledPeakRSSKiB: out.SampledPeakRSSKiB,
+	}
+	if afterStats != nil {
+		rec.Resources.HeapAllocBytes = afterStats.HeapAlloc
+		rec.Resources.HeapInuseBytes = afterStats.HeapInuse
+		rec.Resources.Goroutines = afterStats.Goroutines
+		if beforeStats != nil {
+			dUser := afterStats.UserCPUMS - beforeStats.UserCPUMS
+			dSys := afterStats.SysCPUMS - beforeStats.SysCPUMS
+			rec.Resources.UserCPUMS = round2(dUser)
+			rec.Resources.SysCPUMS = round2(dSys)
+			if out.WallMS > 0 {
+				rec.Resources.CPUUtilPct = round2(((dUser + dSys) / out.WallMS) * 100.0)
+			}
+			rec.Resources.PageFaultsMinor = afterStats.MinFlt - beforeStats.MinFlt
+			rec.Resources.PageFaultsMajor = afterStats.MajFlt - beforeStats.MajFlt
+			rec.Resources.BlockIn = afterStats.Inblock - beforeStats.Inblock
+			rec.Resources.BlockOut = afterStats.Oublock - beforeStats.Oublock
+		}
 	}
 	if len(out.Warnings) > 0 {
 		rec.Warnings = out.Warnings
@@ -787,7 +853,7 @@ func runSingleItem(ctx context.Context, c *coreClient, opts RunOptions, run *Run
 		rec.NormalizedCER = &cer
 	}
 	rec.ScriptError = checkScriptViolation(out.FinalText, item.ExpectedOutputScript)
-	return rec
+	return rec, traces
 }
 
 func checkScriptViolation(text, expectedScript string) bool {
@@ -822,6 +888,22 @@ type stampedMsg struct {
 	eof bool
 }
 
+type coreRuntimeStats struct {
+	HeapAlloc   uint64  `json:"heapAlloc"`
+	HeapInuse   uint64  `json:"heapInuse"`
+	HeapSys     uint64  `json:"heapSys"`
+	StackInuse  uint64  `json:"stackInuse"`
+	NumGC       uint32  `json:"numGC"`
+	Goroutines  int     `json:"goroutines"`
+	UserCPUMS   float64 `json:"userCpuMs"`
+	SysCPUMS    float64 `json:"sysCpuMs"`
+	MaxRSSBytes int64   `json:"maxRssBytes"`
+	MinFlt      int64   `json:"minFlt"`
+	MajFlt      int64   `json:"majFlt"`
+	Inblock     int64   `json:"inblock"`
+	Oublock     int64   `json:"oublock"`
+}
+
 type coreWireMsg struct {
 	Type        string                 `json:"type"`
 	PCM         []float32              `json:"pcm,omitempty"`
@@ -837,10 +919,12 @@ type coreWireMsg struct {
 	Version     string                 `json:"version,omitempty"`
 	Enabled     *bool                  `json:"enabled,omitempty"`
 	MetricsFlag *bool                  `json:"metrics,omitempty"`
+	TraceFlag   *bool                  `json:"trace,omitempty"`
 	StatsFlag   bool                   `json:"stats,omitempty"`
 	Build       *version.BuildInfo     `json:"build,omitempty"`
 	Config      json.RawMessage        `json:"config,omitempty"`
 	Metrics     *engine.SessionMetrics `json:"metricsData,omitempty"`
+	Stats       *coreRuntimeStats      `json:"statsData,omitempty"`
 }
 
 type transcribeOutput struct {
@@ -851,6 +935,7 @@ type transcribeOutput struct {
 	StopToFinalMS     float64
 	FirstPartialMS    *float64
 	RSSKiBAfter       int64
+	ProcessTreeRSSKiB int64
 	SampledPeakRSSKiB int64
 	Metrics           *engine.SessionMetrics
 	Warnings          []string
@@ -941,11 +1026,13 @@ func startCoreClient(ctx context.Context, opts RunOptions, policy ExecutionPolic
 		}
 	}()
 
-	metricsFlag := policy.InstrumentationLevel == "metrics"
+	metricsFlag := policy.InstrumentationLevel == "metrics" || policy.InstrumentationLevel == "trace"
+	traceFlag := policy.InstrumentationLevel == "trace"
 	if err := c.send(coreWireMsg{
 		Type:        "hello",
 		Mode:        qualityMode,
 		MetricsFlag: &metricsFlag,
+		TraceFlag:   &traceFlag,
 	}); err != nil {
 		_ = c.Close()
 		return nil, 0, 0, nil, nil, err
@@ -1002,6 +1089,17 @@ func (c *coreClient) waitFor(ctx context.Context, wantType string, timeout time.
 			}
 		}
 	}
+}
+
+func (c *coreClient) PingStats(ctx context.Context) (*coreRuntimeStats, error) {
+	if err := c.send(coreWireMsg{Type: "ping", StatsFlag: true}); err != nil {
+		return nil, err
+	}
+	sm, err := c.waitFor(ctx, "pong", 10*time.Second, nil)
+	if err != nil {
+		return nil, err
+	}
+	return sm.msg.Stats, nil
 }
 
 func (c *coreClient) Configure(req RequestedConfig, packsDir, repoRoot string) error {
@@ -1138,9 +1236,10 @@ func (c *coreClient) Transcribe(ctx context.Context, samples []float32, rate int
 		return transcribeOutput{}, err
 	}
 
-	var afterRSS int64
+	var afterRSS, treeRSS int64
 	if c.cmd.Process != nil {
 		afterRSS = samplePIDRSSKiB(c.cmd.Process.Pid)
+		treeRSS = SampleProcessTreeRSSKiB(c.cmd.Process.Pid)
 		if afterRSS > peakRSS {
 			peakRSS = afterRSS
 		}
@@ -1157,6 +1256,7 @@ func (c *coreClient) Transcribe(ctx context.Context, samples []float32, rate int
 		StopToFinalMS:     float64(finalMsg.at.Sub(stopped)) / float64(time.Millisecond),
 		FirstPartialMS:    firstPartial,
 		RSSKiBAfter:       afterRSS,
+		ProcessTreeRSSKiB: treeRSS,
 		SampledPeakRSSKiB: peakRSS,
 		Metrics:           finalMsg.msg.Metrics,
 		Warnings:          warns,

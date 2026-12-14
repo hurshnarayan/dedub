@@ -152,6 +152,22 @@ bench-report run_id:
 bench-import-stabilization:
 	cd core && go run -ldflags "{{LDFLAGS}}" ./cmd/dedub-bench import-stabilization
 
+# Evaluate configurable regression gates between baseline and candidate runs
+bench-regressions base cand:
+	cd core && go run -ldflags "{{LDFLAGS}}" ./cmd/dedub-bench regressions {{base}} {{cand}}
+
+# Run repeated-session memory, CPU, heap, and vmmap stability suite
+bench-resources *args: core
+	cd core && go run -ldflags "{{LDFLAGS}}" ./cmd/dedub-bench resources "$@"
+
+# Run targeted engineering queries (--failures, --experiments, --bottlenecks, --worst)
+bench-query *args:
+	cd core && go run -ldflags "{{LDFLAGS}}" ./cmd/dedub-bench query "$@"
+
+# Regenerate compact coding-agent overview at benchmarks/OVERVIEW.md
+bench-overview:
+	cd core && go run -ldflags "{{LDFLAGS}}" ./cmd/dedub-bench overview
+
 # Build a standalone macOS app bundle at dist/Dedub.app
 bundle: core models
 	#!/usr/bin/env bash

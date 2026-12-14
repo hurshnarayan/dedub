@@ -15,6 +15,7 @@ func TestMetricsCollectorDisabledByDefaultAndRaceSafe(t *testing.T) {
 		t.Fatal("expected metrics disabled by default")
 	}
 	tr.SetMetricsEnabled(true)
+	tr.SetTraceEnabled(true)
 	m := tr.metrics.Load()
 	if m == nil {
 		t.Fatal("expected metrics collector after enabling")
@@ -32,6 +33,11 @@ func TestMetricsCollectorDisabledByDefaultAndRaceSafe(t *testing.T) {
 					Samples:     16000,
 					DecodeMS:    12.5,
 					Provisional: id%2 == 0,
+				}, &TraceEvent{
+					Event:       "native_decode",
+					Stage:       "commit",
+					Model:       "parakeet",
+					Provisional: id%2 == 0,
 				})
 				_, _, _ = tr.LastMetrics()
 			}
@@ -43,8 +49,8 @@ func TestMetricsCollectorDisabledByDefaultAndRaceSafe(t *testing.T) {
 	if !ok {
 		t.Fatal("expected metrics snapshot")
 	}
-	if len(snap.ModelCalls) != 400 {
-		t.Fatalf("expected 400 recorded calls, got %d", len(snap.ModelCalls))
+	if len(snap.ModelCalls) != 400 || len(snap.Traces) != 400 {
+		t.Fatalf("expected 400 recorded calls and 400 traces, got calls=%d traces=%d", len(snap.ModelCalls), len(snap.Traces))
 	}
 	if len(snap.ModelSequence) != 200 {
 		t.Fatalf("expected 200 non-provisional sequence entries, got %d", len(snap.ModelSequence))

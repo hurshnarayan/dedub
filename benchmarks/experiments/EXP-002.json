@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "experiment_id": "EXP-002",
+  "title": "Hindi primary model: Qwen3-ASR 0.6B vs Qwen3-ASR 1.7B INT8",
+  "status": "completed",
+  "decision": "accepted",
+  "problem": "Qwen3-0.6B missed Hindi words and proper nouns ('पार्क', 'लेखा', 'हूँ', 'डिनर').",
+  "hypothesis": "Qwen3-1.7B INT8 improves Devanagari accuracy on >=24 GiB Macs.",
+  "baseline_ref": "v0.8.0 (Qwen3-ASR 0.6B)",
+  "candidate_ref": "v0.9.0+ (Qwen3-ASR 1.7B INT8 for >=24 GiB, 0.6B fallback)",
+  "changed_variables": ["hindi_model_size"],
+  "dataset_and_hardware": "Hindi clips + packs/hi on M4 Max 36 GB",
+  "results_summary": "10-clip Hindi reached 4.33% WER in v0.10.0 (pack eval 0.00% WER/CER), outperforming Whisper Turbo (14.12% short) and Qwen3-0.6B (8.09% short).",
+  "resource_tradeoff": "Adds ~2.4 GB disk and ~2.6 GB RAM residency; restricted to >=24 GiB policy.",
+  "rationale": "Materially higher Hindi accuracy with acceptable RAM cost on 24+ GiB systems."
+}

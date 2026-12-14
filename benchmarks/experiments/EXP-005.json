@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "experiment_id": "EXP-005",
+  "title": "Long Hindi tail handling: SplitAtQuietMidpoints re-split vs queuedTailPieces preservation",
+  "status": "completed",
+  "decision": "accepted",
+  "problem": "20s bounding shifted an 81.56s studio Hindi tail into a 19.72s piece that triggered Qwen 512-token loop and 27.84s unpaced Stop-to-final.",
+  "hypothesis": "Preserving already-detected PauseSegmenter tail cuts (queuedTailPieces) and rejecting >=512-token outputs eliminates the runaway tail loop.",
+  "baseline_ref": "preview-run / trace-baseline (re-split tail)",
+  "candidate_ref": "trace-queued-fix & uninstrumented dedub-core (v0.10.0)",
+  "changed_variables": ["queuedTailPieces", "qwenTranscript_512_cap_reject"],
+  "dataset_and_hardware": "81.56s studio Hindi + synthetic long controls on M4 Max 36 GB",
+  "run_ids": ["hist-v0.10.0-queued-fix-private-hi-unpaced", "hist-v0.10.0-prod-private-hi-unpaced"],
+  "results_summary": "81.56s unpaced Stop-to-final dropped from 27.84s to 14.03s traced (16.48s prod uninstrumented), paced Stop-to-final 1.10s, Normalized WER improved 13.89% -> 13.19%, zero 512-token warnings.",
+  "rationale": "Resolved critical stabilization latency and truncation regression (FAIL-005)."
+}

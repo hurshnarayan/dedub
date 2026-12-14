@@ -220,7 +220,26 @@ GODEBUG=gctrace=1 just -f Measure.just isolate "$PWD/diagnose-memory-final" resu
   - Existing production verification: `GOPROXY=off just test` (Go `bench`, `engine`, `eval`, `packs` + 15/15 Swift tests), `GOPROXY=off just smoke`, `GOPROXY=off just eval`, and `go test -race` across `internal/eval`, `internal/bench`, `internal/packs`, and `internal/engine` (`TestMetricsCollector|TestOnlineStreamLifetime|TestReconfigureModelsWithPendingPreview|TestAutoLanguageRealAudioEnVsHi`) all passed.
   - Privacy audit: `git status` confirms `.testvoices/`, `/hindi-test1-expected-output.txt`, and `benchmarks/local/` remain excluded; `benchmarks/releases/` contains zero transcripts, local paths, or private hashes.
 
-### Phase 1 Milestone & Next
+### Phase 2: Automated Engineering Analysis (In progress)
 
-- **Completed**: Phase 1 (Reliable Foundation). Good milestone to review and optionally commit on `feature/benchmarking-infrastructure`.
-- **Next (awaiting user review and approval)**: Begin Phase 2 (Automated Engineering Analysis: per-chunk/per-stage tracing, failure taxonomy & registry, experiment registry, repeated-session memory runner, configurable regression gates, targeted queries, and auto-generated `benchmarks/OVERVIEW.md`).
+- **Objective**: Establish clean `ef4b5da` baseline, then build optional per-stage/per-chunk tracing (`traces.jsonl`), repeated-session memory/resource runner (`resources`, `vmmap`, `ReadMemStats`), failure taxonomy & `benchmarks/failures/`, experiment registry & `benchmarks/experiments/`, configurable regression gates (`policies/default.json`), `dedub-bench query`, and auto-generated `benchmarks/OVERVIEW.md`.
+- **Completed (Phase 1)**: Committed & pushed `ef4b5da` on `feature/benchmarking-infrastructure`.
+- **Completed (Phase 2, Step 1)**: Ran fresh Phase 1 baseline (`20261214T231921Z-ef4b5da-quick-3a61`, 3 reps, `48/48` OK).
+- **Completed (Phase 2, Step 2)**: Added optional privacy-safe `TraceEvent` collection in `engine/observer.go`, `transcriber.go` (chunk candidate/enqueued/job, native decode, queued tail, outlier/seam retries, stop/final milestones), `dedub-core` `hello.trace` flag + `ping.stats` (`Getrusage` CPU/MaxRSS/PageFaults/IO), verified race-free with `go test -race ./internal/engine -run TestMetricsCollector`.
+- **Completed (Phase 2, Step 3)**: Implemented `core/internal/bench/resources.go` (`MeasureStorageFootprint`, `SampleProcessTreeRSSKiB`, `DetectMemoryPressure`, `RunVMMAPSummary`/`ParseVMMAPSummary`, `RunResourceStability`), wired `traces.jsonl` + `ping.stats` (`UserCPUMS`, `SysCPUMS`, `CPUUtilPct`, page faults, block I/O, Go heap) into `runner.go` and `aggregate.go`. Passed `go test -race ./internal/bench`.
+- **Completed (Phase 2, Step 4)**: Implemented deterministic failure/meaning analyzer (`core/internal/bench/analysis.go`), seeded `benchmarks/failures/` (`FAIL-001`..`FAIL-005`) and `benchmarks/experiments/` (`EXP-001`..`EXP-006`).
+- **Completed (Phase 2, Step 5)**: Added `benchmarks/policies/default.json`, `core/internal/bench/regression.go`, `query.go`, `overview.go`, wired `regressions`, `resources`, `query`, `overview`, and `--trace` into `core/cmd/dedub-bench/main.go` and `justfile`, and added `TestVMMAPParserAndRegressionGates` to `bench_test.go`.
+- **Completed (Phase 2, Step 6 — Full Phase 2 Verification)**:
+  - `go test -race -v ./internal/bench`: 5/5 passed (including `TestVMMAPParserAndRegressionGates`).
+  - Traced 3-rep quick run (`20261214T232526Z-ef4b5da-quick-3145`, `--trace --sample-memory --publish-summary`): `48/48` OK, `traces.jsonl` populated (`begin`, `native_decode`, `stop`, `final`), `NormWER`: `en` `1.30%`, `hi` `0.00%`, `hinglish` `0.00%`, `auto [en,hi]` `18/18` EN / `9/9` HI LID (`0.00%` WER).
+  - Paired uninstrumented `--no-metrics` run (`20261214T232640Z-ef4b5da-quick-0f07`, `48/48` OK): zero measurable `--trace` overhead (`en` `0.90%` vs `0.90%` NormWER, Stop p50 `229.8 ms` vs `227.5 ms`; `hi` `782.1 ms` vs `808.2 ms`; `hinglish` `809.4 ms` vs `831.1 ms`).
+  - 50-session EN resource stability run (`20261214T232609Z-ef4b5da-resources-9891`, `--vmmap`): `coldStart=4934.4 ms`, `after_load` RSS `9,245.5 MiB` / footprint `8,908.8 MiB` (`mallocCount=2,613,699`), `iter=50` RSS `9,517.7 MiB` / footprint `9,113.6 MiB` (`mallocCount=2,614,069`, `0.0%` frag, Go heap `1.85 MB`), `after_idle` `9,517.7 MiB` (`idleDelta=+0.00 MiB`), `leakSuspected=false`; storage: binary `5.25 MiB`, models `6.13 GiB`.
+  - Regression gate (`just bench-regressions 20261214T231921Z-ef4b5da-quick-3a61 20261214T232526Z-ef4b5da-quick-3145`): **PASS** (exit code `0`).
+  - `just bench-query` (`--failures`, `--experiments`, `--bottlenecks`, `--worst 5`) and `just bench-overview` (`benchmarks/OVERVIEW.md`, 60 lines) verified.
+  - Existing suites: `GOPROXY=off just test` (Go + 15/15 Swift tests), `just smoke`, `just eval`, `-race` across `eval`, `bench`, `packs`, and `engine`, and privacy audit (`ZERO_PRIVACY_LEAKS`) all passed.
+
+### Phase 2 Milestone & Next
+
+- **Completed**: Phase 2 (Automated Engineering Analysis). Good milestone to review and optionally commit on `feature/benchmarking-infrastructure`.
+- **Next (awaiting user review and approval)**: Begin Phase 3 (Rigorous Expanded Evaluation: large-dataset sharding, robustness/stress manifests including silence & composite Hinglish fixtures, paired statistical comparisons, multi-repetition hardware qualification, and optional Swift desktop delivery latency hooks).
+- **Next steps**: Trace hooks -> resource runner -> failure/experiment registries -> regression gates + query + `OVERVIEW.md` -> full verification.

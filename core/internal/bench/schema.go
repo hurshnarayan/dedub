@@ -4,6 +4,7 @@
 package bench
 
 import (
+	"dedub/core/internal/engine"
 	"dedub/core/internal/eval"
 	"dedub/core/internal/version"
 )
@@ -127,8 +128,84 @@ type ArtifactPaths struct {
 	RunJSON    string `json:"run_json"`
 	Checkpoint string `json:"checkpoint"`
 	Results    string `json:"results"`
+	Traces     string `json:"traces,omitempty"`
+	Resources  string `json:"resources,omitempty"`
 	Stderr     string `json:"stderr,omitempty"`
 	Summary    string `json:"summary,omitempty"`
+}
+
+// RunTraceRecord wraps engine.TraceEvent with run/recording/config identity.
+type RunTraceRecord struct {
+	SchemaVersion int               `json:"schema_version"`
+	RunID         string            `json:"run_id"`
+	RecordingID   string            `json:"recording_id"`
+	ConfigID      string            `json:"config_id"`
+	Repetition    int               `json:"repetition"`
+	Event         engine.TraceEvent `json:"event"`
+}
+
+// StorageFootprint records measured disk usage of binaries, models, and cache.
+type StorageFootprint struct {
+	BinarySizeBytes       int64            `json:"binary_size_bytes"`
+	AppBundleSizeBytes    *int64           `json:"app_bundle_size_bytes,omitempty"`
+	ModelsTotalBytes      int64            `json:"models_total_bytes"`
+	ModelDirBytes         map[string]int64 `json:"model_dir_bytes,omitempty"`
+	LocalArtifactsBytes   int64            `json:"local_artifacts_bytes,omitempty"`
+	AppBundleStatus       string           `json:"app_bundle_status"`
+}
+
+// VMMAPSummary records parsed macOS `vmmap -summary` allocator and footprint metrics.
+type VMMAPSummary struct {
+	PhysicalFootprintBytes     int64   `json:"physical_footprint_bytes,omitempty"`
+	PhysicalFootprintPeakBytes int64   `json:"physical_footprint_peak_bytes,omitempty"`
+	MallocAllocatedBytes       int64   `json:"malloc_allocated_bytes,omitempty"`
+	MallocAllocCount           int64   `json:"malloc_alloc_count,omitempty"`
+	MallocFragmentationPct     float64 `json:"malloc_fragmentation_pct,omitempty"`
+	MallocLargeBytes           int64   `json:"malloc_large_bytes,omitempty"`
+	MallocSmallBytes           int64   `json:"malloc_small_bytes,omitempty"`
+	Status                     string  `json:"status"` // "measured" or "unavailable"
+}
+
+type ResourceCheckpoint struct {
+	Phase            string        `json:"phase"` // "after_load", "after_warmup", "session", "after_idle"
+	Iteration        int           `json:"iteration"`
+	Timestamp        string        `json:"timestamp"`
+	RSSKiB           int64         `json:"rss_kib"`
+	ProcessTreeRSSKiB int64        `json:"process_tree_rss_kib"`
+	HeapAllocBytes   uint64        `json:"heap_alloc_bytes"`
+	HeapInuseBytes   uint64        `json:"heap_inuse_bytes"`
+	NumGC            uint32        `json:"num_gc"`
+	Goroutines       int           `json:"goroutines"`
+	UserCPUMS        float64       `json:"user_cpu_ms"`
+	SysCPUMS         float64       `json:"sys_cpu_ms"`
+	SwapUsedBytes    *int64        `json:"swap_used_bytes,omitempty"`
+	MemoryPressure   string        `json:"memory_pressure"`
+	VMMAP            *VMMAPSummary `json:"vmmap,omitempty"`
+}
+
+type ResourceStabilityReport struct {
+	SchemaVersion             int                  `json:"schema_version"`
+	RunID                     string               `json:"run_id"`
+	StartedAt                 string               `json:"started_at"`
+	CompletedAt               string               `json:"completed_at"`
+	AppVersion                string               `json:"app_version"`
+	GitCommit                 string               `json:"git_commit"`
+	ProvenanceStatus          string               `json:"provenance_status"`
+	Hardware                  HardwareSnapshot     `json:"hardware"`
+	Mode                      string               `json:"mode"`
+	QualityMode               string               `json:"quality_mode"`
+	SessionsRequested         int                  `json:"sessions_requested"`
+	SessionsCompleted         int                  `json:"sessions_completed"`
+	ColdStartMS               float64              `json:"cold_start_ms"`
+	Storage                   StorageFootprint     `json:"storage"`
+	Checkpoints               []ResourceCheckpoint `json:"checkpoints"`
+	WarmupGrowthMiB           float64              `json:"warmup_growth_mib"`
+	PostWarmupGrowthMiB       float64              `json:"post_warmup_growth_mib"`
+	PostWarmupSlopeKiBPerSess float64              `json:"post_warmup_slope_kib_per_session"`
+	IdleRetentionDeltaMiB     float64              `json:"idle_retention_delta_mib"`
+	LeakSuspected             bool                 `json:"leak_suspected"`
+	MetricSources             map[string]string    `json:"metric_sources"`
+	Notes                     string               `json:"notes,omitempty"`
 }
 
 type RunRecord struct {
@@ -151,6 +228,7 @@ type RunRecord struct {
 	ExecutionPolicy    ExecutionPolicy       `json:"execution_policy"`
 	ColdStartMS        float64               `json:"cold_start_ms,omitempty"`
 	InitialRSSKiB      int64                 `json:"initial_rss_kib,omitempty"`
+	Storage            *StorageFootprint     `json:"storage,omitempty"`
 	ProcessRestarts    []ProcessRestartEvent `json:"process_restarts,omitempty"`
 	ChildMaxRSSBytes   int64                 `json:"child_max_rss_bytes,omitempty"`
 	ArtifactPaths      ArtifactPaths         `json:"artifact_paths"`
@@ -173,11 +251,19 @@ type LatencyMetrics struct {
 }
 
 type ResourceMetrics struct {
-	RSSKiBAfter        int64 `json:"rss_kib_after,omitempty"`
-	SampledPeakRSSKiB  int64 `json:"sampled_peak_rss_kib,omitempty"`
-	HeapAllocBytes     uint64 `json:"heap_alloc_bytes,omitempty"`
-	HeapInuseBytes     uint64 `json:"heap_inuse_bytes,omitempty"`
-	Goroutines         int    `json:"goroutines,omitempty"`
+	RSSKiBAfter        int64   `json:"rss_kib_after,omitempty"`
+	ProcessTreeRSSKiB  int64   `json:"process_tree_rss_kib,omitempty"`
+	SampledPeakRSSKiB  int64   `json:"sampled_peak_rss_kib,omitempty"`
+	HeapAllocBytes     uint64  `json:"heap_alloc_bytes,omitempty"`
+	HeapInuseBytes     uint64  `json:"heap_inuse_bytes,omitempty"`
+	Goroutines         int     `json:"goroutines,omitempty"`
+	UserCPUMS          float64 `json:"user_cpu_ms,omitempty"`
+	SysCPUMS           float64 `json:"sys_cpu_ms,omitempty"`
+	CPUUtilPct         float64 `json:"cpu_util_pct,omitempty"`
+	PageFaultsMinor    int64   `json:"page_faults_minor,omitempty"`
+	PageFaultsMajor    int64   `json:"page_faults_major,omitempty"`
+	BlockIn            int64   `json:"block_in,omitempty"`
+	BlockOut           int64   `json:"block_out,omitempty"`
 }
 
 type ResultRecord struct {
@@ -265,6 +351,9 @@ type SanitizedGroupSummary struct {
 	MeanWallRTF                float64             `json:"mean_wall_rtf"`
 	MeanStopToFinalRatio       float64             `json:"mean_stop_to_final_ratio"`
 	SampledPeakRSSMiB          *float64            `json:"sampled_peak_rss_mib,omitempty"`
+	MeanCPUUtilPct             *float64            `json:"mean_cpu_util_pct,omitempty"`
+	TotalUserCPUMS             float64             `json:"total_user_cpu_ms,omitempty"`
+	TotalSysCPUMS              float64             `json:"total_sys_cpu_ms,omitempty"`
 }
 
 type SanitizedDatasetSummary struct {
@@ -312,6 +401,7 @@ type SanitizedRunSummary struct {
 	ColdStartMS          float64                   `json:"cold_start_ms,omitempty"`
 	InitialRSSMiB        float64                   `json:"initial_rss_mib,omitempty"`
 	ChildMaxRSSMiB       float64                   `json:"child_max_rss_mib,omitempty"`
+	Storage              *StorageFootprint         `json:"storage,omitempty"`
 	ProcessRestartCount  int                       `json:"process_restart_count"`
 	TotalEvaluations     int                       `json:"total_evaluations"`
 	UniqueAudioCount     int                       `json:"unique_audio_count"`

@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "failure_id": "FAIL-005",
+  "title": "Long Hindi tail re-splitting triggered 512-token Qwen runaway loop and 27.8s latency",
+  "status": "resolved",
+  "severity": "critical",
+  "category": "token_truncation",
+  "origin_layer": "chunking",
+  "first_affected_version": "v0.10.0-pre",
+  "fixed_version": "v0.10.0",
+  "run_id": "hist-v0.10.0-queued-fix-private-hi-unpaced",
+  "observed_behavior": "Shifting a 19.72s Hindi tail piece caused Qwen3-1.7B to emit 512 tokens in 11.9-12.4s, inflating unpaced 81.56s Stop-to-final from 16.4-18.0s to 27.84s Forced Hindi / 27.58s Auto.",
+  "expected_behavior": "Preserve natural pause boundaries and reject capped >=512-token non-provisional outputs.",
+  "supporting_evidence": [
+    "benchmarks/releases/v0.10.0-stabilization/hist-v0.10.0-queued-fix-private-hi-unpaced/summary.json",
+    "benchmarks/releases/v0.10.0-stabilization/hist-v0.10.0-prod-private-hi-unpaced/summary.json"
+  ],
+  "confirmed_cause": "SplitAtQuietMidpoints re-split queued tail pieces into a phrase boundary that triggered Qwen repetition.",
+  "associated_experiment": "EXP-005"
+}

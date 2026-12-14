@@ -41,6 +41,7 @@ func AggregateRun(run *RunRecord, results []ResultRecord) *SanitizedRunSummary {
 		ColdStartMS:          round2(run.ColdStartMS),
 		InitialRSSMiB:        round2(float64(run.InitialRSSKiB) / 1024.0),
 		ChildMaxRSSMiB:       round2(float64(run.ChildMaxRSSBytes) / (1024.0 * 1024.0)),
+		Storage:              run.Storage,
 		ProcessRestartCount:  len(run.ProcessRestarts),
 		Notes:                run.Notes,
 	}
@@ -129,8 +130,9 @@ func aggregateGroup(configID, lang, pacing string, items []ResultRecord) Sanitiz
 	}
 	uniqueAudio := make(map[string]struct{})
 	var strictEdits, normEdits, legacyEdits, rawNormEdits eval.EditCounts
-	var stopMS, wallMS, wallRTFs, stopRatios []float64
+	var stopMS, wallMS, wallRTFs, stopRatios, cpuPcts []float64
 	var peakRSSKiB int64
+	var totalUserCPU, totalSysCPU float64
 
 	for _, r := range items {
 		if r.AudioSHA256 != "" {
@@ -180,6 +182,11 @@ func aggregateGroup(configID, lang, pacing string, items []ResultRecord) Sanitiz
 		if r.Resources.SampledPeakRSSKiB > peakRSSKiB {
 			peakRSSKiB = r.Resources.SampledPeakRSSKiB
 		}
+		if r.Resources.CPUUtilPct > 0 {
+			cpuPcts = append(cpuPcts, r.Resources.CPUUtilPct)
+		}
+		totalUserCPU += r.Resources.UserCPUMS
+		totalSysCPU += r.Resources.SysCPUMS
 	}
 
 	if len(uniqueAudio) > 0 {
@@ -227,6 +234,12 @@ func aggregateGroup(configID, lang, pacing string, items []ResultRecord) Sanitiz
 		v := round2(float64(peakRSSKiB) / 1024.0)
 		g.SampledPeakRSSMiB = &v
 	}
+	if len(cpuPcts) > 0 {
+		v := round2(mean(cpuPcts))
+		g.MeanCPUUtilPct = &v
+	}
+	g.TotalUserCPUMS = round2(totalUserCPU)
+	g.TotalSysCPUMS = round2(totalSysCPU)
 	return g
 }
 

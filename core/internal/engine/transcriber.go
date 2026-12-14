@@ -483,6 +483,7 @@ func (t *Transcriber) Begin() {
 	if m := t.metrics.Load(); m != nil {
 		m.reset()
 		t.lastRawText = ""
+		m.recordTrace(TraceEvent{Event: "begin", RequestedLang: t.packLanguage})
 	}
 	if t.online == nil {
 		return
@@ -782,8 +783,26 @@ func (t *Transcriber) observePauseChunks(rs []float32) {
 		}
 		idx := s.nextIndex
 		job := chunkJob{index: idx, start: s.sealedEnd, end: cut, samples: trimmed}
+		if m := t.metrics.Load(); m != nil && m.trace {
+			m.recordTrace(TraceEvent{
+				Event:       "candidate",
+				ChunkIndex:  idx,
+				StartSample: s.sealedEnd,
+				EndSample:   cut,
+				Samples:     len(trimmed),
+			})
+		}
 		s.inFlight.Add(1)
 		if s.enqueue(job) {
+			if m := t.metrics.Load(); m != nil && m.trace {
+				m.recordTrace(TraceEvent{
+					Event:       "enqueued",
+					ChunkIndex:  idx,
+					StartSample: job.start,
+					EndSample:   job.end,
+					Samples:     len(job.samples),
+				})
+			}
 			s.nextIndex++
 			s.sealedEnd = cut
 			s.pendingCuts = s.pendingCuts[1:]
@@ -807,6 +826,18 @@ func (t *Transcriber) newChunkSession() *chunkSession {
 			if s.cancelled.Load() {
 				return
 			}
+			var jobStart time.Time
+			if m := t.metrics.Load(); m != nil && m.trace {
+				jobStart = time.Now()
+				m.recordTrace(TraceEvent{
+					Event:       "job_begin",
+					Stage:       "chunk",
+					ChunkIndex:  job.index,
+					StartSample: job.start,
+					EndSample:   job.end,
+					Samples:     len(job.samples),
+				})
+			}
 			trimmed, heard := t.vad.TrimWhisperEdges(NormalizeSpeech(job.samples))
 			text := ""
 			lang := NormalizeLanguageCode(language)
@@ -820,11 +851,26 @@ func (t *Transcriber) newChunkSession() *chunkSession {
 				text = DropSilencePhrase(!heard, text)
 				text = StripStageTags(text)
 			}
+			trimmedText := strings.TrimSpace(text)
+			if m := t.metrics.Load(); m != nil && m.trace {
+				m.recordTrace(TraceEvent{
+					Event:        "job_end",
+					Stage:        "chunk",
+					ChunkIndex:   job.index,
+					StartSample:  job.start,
+					EndSample:    job.end,
+					Samples:      len(trimmed),
+					ElapsedMS:    msSince(jobStart),
+					DetectedLang: lang,
+					OutputRunes:  len([]rune(trimmedText)),
+					Accepted:     boolPtr(heard),
+				})
+			}
 			s.record(chunkResult{
 				index:    job.index,
 				start:    job.start,
 				end:      job.end,
-				text:     strings.TrimSpace(text),
+				text:     trimmedText,
 				lang:     lang,
 				fellBack: fellBack,
 				unheard:  !heard,
@@ -919,13 +965,36 @@ func (t *Transcriber) ActiveModelName() string {
 // an atomic pointer nil check with zero allocations.
 func (t *Transcriber) SetMetricsEnabled(enabled bool) {
 	if enabled {
-		if t.metrics.Load() == nil {
+		cur := t.metrics.Load()
+		if cur == nil {
 			t.metrics.Store(&metricsCollector{enabled: true})
 		}
 		return
 	}
 	t.metrics.Store(nil)
 	t.lastRawText = ""
+}
+
+// SetTraceEnabled turns detailed privacy-safe per-chunk and per-stage trace
+// events on or off (implies metrics collection when enabled).
+func (t *Transcriber) SetTraceEnabled(enabled bool) {
+	if enabled {
+		cur := t.metrics.Load()
+		if cur == nil {
+			t.metrics.Store(&metricsCollector{enabled: true, trace: true})
+			return
+		}
+		cur.mu.Lock()
+		cur.trace = true
+		cur.mu.Unlock()
+		return
+	}
+	if cur := t.metrics.Load(); cur != nil {
+		cur.mu.Lock()
+		cur.trace = false
+		cur.current.Traces = nil
+		cur.mu.Unlock()
+	}
 }
 
 // LastMetrics returns the collected metrics and pre-postProcess raw commit text
@@ -1134,6 +1203,21 @@ func (t *Transcriber) detectSpokenLanguage(samples []float32, preview *liveSessi
 	}
 	if res == nil {
 		if m != nil {
+			var ev *TraceEvent
+			if m.trace {
+				st := inferTraceStage(preview != nil)
+				ev = &TraceEvent{
+					Event:       "native_decode",
+					Stage:       st,
+					Model:       "slid",
+					Samples:     len(clip),
+					DurationS:   float64(len(clip)) / float64(SampleRate),
+					LockWaitMS:  lockWaitMS,
+					DecodeMS:    decodeMS,
+					Provisional: preview != nil,
+					Accepted:    boolPtr(false),
+				}
+			}
 			m.recordCall(ModelCallMetric{
 				Model:       "slid",
 				Stage:       "lid",
@@ -1141,12 +1225,28 @@ func (t *Transcriber) detectSpokenLanguage(samples []float32, preview *liveSessi
 				LockWaitMS:  lockWaitMS,
 				DecodeMS:    decodeMS,
 				Provisional: preview != nil,
-			})
+			}, ev)
 		}
 		return ""
 	}
 	lang := NormalizeLanguageCode(res.Lang)
 	if m != nil {
+		var ev *TraceEvent
+		if m.trace {
+			st := inferTraceStage(preview != nil)
+			ev = &TraceEvent{
+				Event:        "native_decode",
+				Stage:        st,
+				Model:        "slid",
+				Samples:      len(clip),
+				DurationS:    float64(len(clip)) / float64(SampleRate),
+				LockWaitMS:   lockWaitMS,
+				DecodeMS:     decodeMS,
+				Provisional:  preview != nil,
+				DetectedLang: lang,
+				Accepted:     boolPtr(lang != ""),
+			}
+		}
 		m.recordCall(ModelCallMetric{
 			Model:        "slid",
 			Stage:        "lid",
@@ -1155,7 +1255,7 @@ func (t *Transcriber) detectSpokenLanguage(samples []float32, preview *liveSessi
 			DecodeMS:     decodeMS,
 			Provisional:  preview != nil,
 			DetectedLang: lang,
-		})
+		}, ev)
 	}
 	return lang
 }
@@ -1455,17 +1555,40 @@ func (t *Transcriber) decodeWhisperWithCap(samples []float32, langOpt, maxTokPer
 		stage := "commit"
 		if preview != nil {
 			stage = "preview"
+		} else if m.trace {
+			stage = inferTraceStage(false)
+		}
+		decMS := msSince(decodeStart)
+		modelName := modelLabelFromDir(t.whisperDir)
+		var ev *TraceEvent
+		if m.trace {
+			ev = &TraceEvent{
+				Event:         "native_decode",
+				Stage:         stage,
+				Model:         modelName,
+				RequestedLang: langOpt,
+				DetectedLang:  lang,
+				Samples:       len(samples),
+				DurationS:     float64(len(samples)) / float64(SampleRate),
+				LockWaitMS:    lockWaitMS,
+				DecodeMS:      decMS,
+				Tokens:        len(r.Tokens),
+				DecoderLimit:  224,
+				OutputRunes:   len([]rune(strings.TrimSpace(r.Text))),
+				Provisional:   preview != nil,
+				Accepted:      boolPtr(strings.TrimSpace(r.Text) != ""),
+			}
 		}
 		m.recordCall(ModelCallMetric{
-			Model:        modelLabelFromDir(t.whisperDir),
+			Model:        modelName,
 			Stage:        stage,
 			Samples:      len(samples),
 			LockWaitMS:   lockWaitMS,
-			DecodeMS:     msSince(decodeStart),
+			DecodeMS:     decMS,
 			Tokens:       len(r.Tokens),
 			Provisional:  preview != nil,
 			DetectedLang: lang,
-		})
+		}, ev)
 	}
 	return strings.TrimSpace(r.Text), lang
 }
@@ -1725,17 +1848,46 @@ func (t *Transcriber) decodeQwen3With(samples []float32, preferLarge bool, previ
 		stage := "commit"
 		if preview != nil {
 			stage = "preview"
+		} else if m.trace {
+			stage = inferTraceStage(false)
+		}
+		decMS := msSince(decodeStart)
+		modelName := modelLabelFromDir(modelDir)
+		trunc := len(r.Tokens) >= qwenMaxNewTokens
+		outText := qwenTranscript(r, preview != nil)
+		var ev *TraceEvent
+		if m.trace {
+			reason := ""
+			if trunc && preview == nil {
+				reason = "qwen_512_cap"
+			}
+			ev = &TraceEvent{
+				Event:             "native_decode",
+				Stage:             stage,
+				Model:             modelName,
+				Samples:           len(samples),
+				DurationS:         float64(len(samples)) / float64(SampleRate),
+				LockWaitMS:        lockWaitMS,
+				DecodeMS:          decMS,
+				Tokens:            len(r.Tokens),
+				DecoderLimit:      qwenMaxNewTokens,
+				OutputRunes:       len([]rune(r.Text)),
+				TruncationWarning: trunc,
+				Provisional:       preview != nil,
+				Accepted:          boolPtr(outText != ""),
+				Reason:            reason,
+			}
 		}
 		m.recordCall(ModelCallMetric{
-			Model:          modelLabelFromDir(modelDir),
+			Model:          modelName,
 			Stage:          stage,
 			Samples:        len(samples),
 			LockWaitMS:     lockWaitMS,
-			DecodeMS:       msSince(decodeStart),
+			DecodeMS:       decMS,
 			Tokens:         len(r.Tokens),
-			TruncationWarn: len(r.Tokens) >= qwenMaxNewTokens,
+			TruncationWarn: trunc,
 			Provisional:    preview != nil,
-		})
+		}, ev)
 	}
 	return qwenTranscript(r, preview != nil)
 }
@@ -1818,17 +1970,38 @@ func (t *Transcriber) tryParakeet(samples []float32, lang string, preview *liveS
 		stage := "commit"
 		if preview != nil {
 			stage = "preview"
+		} else if m.trace {
+			stage = inferTraceStage(false)
+		}
+		decMS := msSince(decodeStart)
+		modelName := modelLabelFromDir(t.parakeetDir)
+		var ev *TraceEvent
+		if m.trace {
+			ev = &TraceEvent{
+				Event:        "native_decode",
+				Stage:        stage,
+				Model:        modelName,
+				DetectedLang: NormalizeLanguageCode(lang),
+				Samples:      len(samples),
+				DurationS:    float64(len(samples)) / float64(SampleRate),
+				LockWaitMS:   lockWaitMS,
+				DecodeMS:     decMS,
+				Tokens:       len(r.Tokens),
+				OutputRunes:  len([]rune(strings.TrimSpace(r.Text))),
+				Provisional:  preview != nil,
+				Accepted:     boolPtr(strings.TrimSpace(r.Text) != "" && !hasUnexpectedCyrillic(strings.TrimSpace(r.Text), lang)),
+			}
 		}
 		m.recordCall(ModelCallMetric{
-			Model:        modelLabelFromDir(t.parakeetDir),
+			Model:        modelName,
 			Stage:        stage,
 			Samples:      len(samples),
 			LockWaitMS:   lockWaitMS,
-			DecodeMS:     msSince(decodeStart),
+			DecodeMS:     decMS,
 			Tokens:       len(r.Tokens),
 			Provisional:  preview != nil,
 			DetectedLang: NormalizeLanguageCode(lang),
-		})
+		}, ev)
 	}
 	txt := strings.TrimSpace(r.Text)
 	if txt == "" || hasUnexpectedCyrillic(txt, lang) {
@@ -2026,6 +2199,13 @@ func (t *Transcriber) Stop() string {
 	}
 	m := t.metrics.Load()
 	var chunkDrainMS, previewJoinMS, assembleMS, postProcessMS float64
+	if m != nil && m.trace {
+		m.recordTrace(TraceEvent{
+			Event:     "stop",
+			Samples:   len(t.buf),
+			DurationS: float64(len(t.buf)) / float64(SampleRate),
+		})
+	}
 
 	var chunkResults []chunkResult
 	var tailCuts []int
@@ -2143,6 +2323,18 @@ func (t *Transcriber) Stop() string {
 	if m != nil {
 		postProcessMS = msSince(postStart)
 		m.setStopTimings(len(buf), chunkDrainMS, previewJoinMS, assembleMS, postProcessMS, len(chunkResults), fellBack || t.sessionFell)
+		if m.trace {
+			m.recordTrace(TraceEvent{
+				Event:        "final",
+				Stage:        "stop",
+				DetectedLang: t.sessionLang,
+				Samples:      len(buf),
+				DurationS:    float64(len(buf)) / float64(SampleRate),
+				ElapsedMS:    chunkDrainMS + previewJoinMS + assembleMS + postProcessMS,
+				OutputRunes:  len([]rune(finalText)),
+				ChunkIndex:   len(chunkResults),
+			})
+		}
 	}
 	return finalText
 }
@@ -2239,7 +2431,18 @@ func (t *Transcriber) decodeChunkTail(buf []float32, sealedEnd int, tailCuts []i
 				// Re-splitting this Hindi tail can shift it into a phrase and
 				// cause repeated output until Qwen hits its token limit.
 				var text []string
-				for _, piece := range queuedTailPieces(buf, sealedEnd, tailCuts) {
+				pieces := queuedTailPieces(buf, sealedEnd, tailCuts)
+				if m := t.metrics.Load(); m != nil && m.trace {
+					m.recordTrace(TraceEvent{
+						Event:       "queued_tail",
+						Stage:       "assemble",
+						StartSample: sealedEnd,
+						EndSample:   len(buf),
+						ChunkIndex:  len(pieces),
+						Reason:      "preserve_pause_cuts",
+					})
+				}
+				for _, piece := range pieces {
 					raw, _ := t.decodeWholeIn(piece, lang)
 					text = append(text, raw)
 				}
@@ -2266,6 +2469,18 @@ func (t *Transcriber) assembleChunked(buf []float32, sealedEnd int, chunks []chu
 		if targetNorm != "" && targetNorm != "auto" && NormalizeLanguageCode(ch.lang) != "" && NormalizeLanguageCode(ch.lang) != targetNorm && ch.end > ch.start && ch.end <= len(buf) {
 			span := TrimChunkEdges(buf[ch.start:ch.end])
 			if len(span) >= minCommitSamples {
+				if m := t.metrics.Load(); m != nil && m.trace {
+					m.recordTrace(TraceEvent{
+						Event:         "outlier_retry",
+						Stage:         "assemble",
+						ChunkIndex:    i,
+						StartSample:   ch.start,
+						EndSample:     ch.end,
+						RequestedLang: targetNorm,
+						DetectedLang:  ch.lang,
+						Reason:        "language_mismatch",
+					})
+				}
 				raw, _ := t.decodeCommitIn(span, lang, nil)
 				raw = StripStageTags(DropSilencePhrase(ch.unheard, raw))
 				if strings.TrimSpace(raw) != "" {
@@ -2314,6 +2529,16 @@ func (t *Transcriber) assembleChunked(buf []float32, sealedEnd int, chunks []chu
 			winTrimmed, winHeard := t.vad.TrimWhisperEdges(spanAudio)
 			if len(winTrimmed) < minCommitSamples {
 				winTrimmed = spanAudio
+			}
+			if m := t.metrics.Load(); m != nil && m.trace {
+				m.recordTrace(TraceEvent{
+					Event:       "seam_retry",
+					Stage:       "assemble",
+					StartSample: spanStart,
+					EndSample:   spanEnd,
+					Samples:     len(winTrimmed),
+					Reason:      "question_mark_seam",
+				})
 			}
 			rawWin, _ := t.decodeCommitIn(winTrimmed, lang, nil)
 			winText := StripStageTags(DropSilencePhrase(!winHeard, rawWin))

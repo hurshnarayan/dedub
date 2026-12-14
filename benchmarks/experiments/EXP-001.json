@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "experiment_id": "EXP-001",
+  "title": "English primary model: Qwen3-ASR 0.6B vs Parakeet TDT 0.6b v3",
+  "status": "completed",
+  "decision": "accepted",
+  "problem": "Qwen3-ASR 0.6B autocompleted clipped English questions (e.g. 'The probability of getting this right is 100%.') in v0.9.0.",
+  "hypothesis": "Acoustic transducer Parakeet TDT v3 cannot hallucinate unuttered completions while keeping lower latency.",
+  "baseline_ref": "v0.9.0 (Qwen3-ASR 0.6B primary EN)",
+  "candidate_ref": "v0.9.1 (Parakeet TDT v3 primary EN, Qwen3-0.6B kept for Auto script probe)",
+  "changed_variables": ["primary_english_model"],
+  "dataset_and_hardware": "25-clip e2e suite + packs/en on M4 Max 36 GB",
+  "results_summary": "English avg latency improved from 579 ms (v0.9.0) to 250 ms (v0.9.1), strict token match improved 93.25% -> 93.86%, pack WER 1.30%, zero LLM completions.",
+  "rationale": "Non-generative acoustic transducer prevents semantic hallucination and cuts latency by >2x.",
+  "limitations": "Historical v0.9.0/v0.9.1 measurement without raw JSONL artifacts (documented in CHANGELOG.md)."
+}

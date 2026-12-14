@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "failure_id": "FAIL-002",
+  "title": "Upstream sherpa-onnx v2.0.4 Go wrapper comments out SLID result C-free call",
+  "status": "open",
+  "severity": "medium",
+  "category": "memory_growth",
+  "origin_layer": "inference",
+  "first_affected_version": "v0.7.0",
+  "observed_behavior": "SpokenLanguageIdentification.Compute in sherpa-onnx-go v2.0.4 does not call SherpaOnnxDestroySpokenLanguageIdentificationResult and does not expose the native pointer to Dedub.",
+  "expected_behavior": "Every native SLID result must be freed after reading res.Lang.",
+  "supporting_evidence": [
+    "progress.md#L107",
+    "progress.md#L122"
+  ],
+  "suspected_cause": "Upstream Go binding commented out C-API free call; bypassed on en, hi, hinglish, and Qwen-backed Auto [en,hi], but exercised on European-only Auto sets.",
+  "confirmed_cause": "Confirmed in sherpa-onnx v2.0.4 Go wrapper source during v0.10.0 stabilization."
+}
