@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "experiment_id": "EXP-020",
+  "title": "Apple Silicon ONNX Runtime execution provider comparison (CoreML and XNNPACK vs CPU + ArmKleidiAI)",
+  "status": "completed",
+  "decision": "rejected",
+  "problem": "Determine whether Apple Silicon CoreML or XNNPACK execution providers in Sherpa-ONNX (libonnxruntime.dylib 1.28.2) can reduce latency or CPU physical footprint relative to the default CPUExecutionProvider with ArmKleidiAI kernels.",
+  "hypothesis": "Offloading speech encoder/decoder graphs to CoreML/ANE or XNNPACK might lower RAM consumption or speed up decoding on Apple Silicon.",
+  "baseline_ref": "Default Sherpa-ONNX CPUExecutionProvider (ArmKleidiAI, 7 threads)",
+  "candidate_ref": "Provider overrides coreml and xnnpack via Go probe harness across 6 bundled models",
+  "changed_variables": [
+    "onnx_execution_provider"
+  ],
+  "dataset_and_hardware": "en-0, hi dictation, and model micro-probes across Silero VAD, Zipformer EN 20M INT8, Parakeet TDT v3 INT8, Whisper Small INT8, Whisper Large v3 Turbo INT8, and Qwen3-ASR 0.6B INT8 on 36 GiB M4 Max (macOS 26.5.1)",
+  "run_ids": [
+    "20261215T171650Z-3a42d84-release-4c0d"
+  ],
+  "results_summary": "xnnpack is not compiled into bundled libonnxruntime.dylib (1.28.2) and silently falls back to CPU. CoreMLExecutionProvider was strictly worse on every tested model: 3.1x to 6.8x slower decode (Whisper Turbo 2,794 ms vs 908 ms, Qwen3-0.6B 4,071 ms vs 597 ms, Parakeet 516 ms vs 87 ms) and 1.8x to 4.3x larger physical footprint (Whisper Turbo 12,390.4 MiB vs 2,867.2 MiB, Qwen3-0.6B 4,710.4 MiB vs 2,150.4 MiB, Parakeet 3,379.2 MiB vs 1,843.2 MiB) plus CoreML context leak warnings.",
+  "rationale": "Dynamic-shape autoregressive KV-cache decoders and transducer loops cause graph partitioning and host/ANE copies under CoreML, exploding footprint and latency. Retained CPUExecutionProvider (ArmKleidiAI).",
+  "limitations": "Re-evaluating Apple Silicon acceleration later requires a dedicated native MLX/CoreML runtime migration rather than ORT CoreMLExecutionProvider, which requires explicit architectural approval."
+}

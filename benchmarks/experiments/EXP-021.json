@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "experiment_id": "EXP-021",
+  "title": "Substituting Qwen3-ASR 0.6B for Qwen3-ASR 1.7B on high-memory Hindi and Hinglish short-clause paths",
+  "status": "completed",
+  "decision": "rejected",
+  "problem": "Evaluate whether replacing Qwen3-ASR 1.7B INT8 (4,300.8 MiB active footprint) with Qwen3-ASR 0.6B INT8 (2,150.4 MiB) across Hindi and Hinglish Devanagari fallback/rescue paths can bring active Hindi/Hinglish memory near or below 2 GB without degrading accuracy.",
+  "hypothesis": "Using Qwen3-0.6B on Hindi and Hinglish clauses even on >=24 GiB Macs might halve Hindi memory footprint and speed up finalization.",
+  "baseline_ref": "High-memory tier Qwen3-1.7B primary Hindi and <2.2s Devanagari Hinglish rescue (release-4c0d, release-c98b)",
+  "candidate_ref": "Qwen3-0.6B substitution on 81.56s studio Hindi, 40s Hindi stress, and Hinglish rob-fail001 rescue (observed in release-5d4d)",
+  "changed_variables": [
+    "qwen3_1_7b_vs_0_6b_high_tier_routing"
+  ],
+  "dataset_and_hardware": "pack-core, robustness-core, 81.56s private studio Hindi, 40s Hindi stress on 36 GiB M4 Max (macOS 26.5.1)",
+  "run_ids": [
+    "20261215T181529Z-b38d93c-release-5d4d",
+    "20261215T190758Z-b38d93c-release-c98b"
+  ],
+  "results_summary": "When Hinglish translation rescue returned 0.6B output instead of upgrading to 1.7B in release-5d4d, rob-fail001-hinglish-en regressed from 1.82% to 5.45% NormWER ('Tum kaise ho?' misheard as 'Tum kya se ho?'), tripping the release Hinglish WER gate (+3.23 pp). On 81.56s studio Hindi, 0.6B ran 34% faster (8,379.5 ms vs 12,716.6 ms) and saved ~2.05 GiB RAM but increased normalized word errors from 12.33% (18/146) to 13.70% (20/146), and increased raw errors on 40s Hindi stress from 1/90 to 3/90.",
+  "rationale": "Rejected replacing Qwen3-1.7B on >=24 GiB hosts to protect Hindi and Hinglish accuracy; instead kept 1.7B on >=24 GiB quality-hi, routed 8 to 23 GiB hosts cleanly to 0.6B, and solved high-tier residency cost via lazy deferral and idle unloading (EXP-019).",
+  "limitations": "Lower-RAM Macs (8 to 23 GiB) intentionally trade the 0.6B accuracy difference to avoid swap thrashing under 1.7B's 4.3 GiB ONNX allocation."
+}

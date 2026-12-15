@@ -15,8 +15,9 @@ type nativeThread struct {
 }
 
 func newNativeThread() *nativeThread {
+	tasks := make(chan func())
 	n := &nativeThread{
-		tasks: make(chan func()),
+		tasks: tasks,
 	}
 	n.wg.Add(1)
 	go func() {
@@ -24,7 +25,7 @@ func newNativeThread() *nativeThread {
 		// Stay locked until the channel closes and intentionally omit
 		// UnlockOSThread so Go terminates the native-tainted OS thread on exit.
 		runtime.LockOSThread()
-		for fn := range n.tasks {
+		for fn := range tasks {
 			fn()
 		}
 	}()

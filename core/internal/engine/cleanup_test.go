@@ -14,8 +14,8 @@ func TestCleanDisfluenciesAndScriptGuards(t *testing.T) {
 		{"english_pause_period_self_correction", "Schedule the stand-up for Tuesday. No wait, Wednesday at 9:30 A.M.", "en", "Schedule the stand-up for Wednesday at 9:30 A.M."},
 		{"english_i_mean_and_chained", "Meet Monday, I mean Tuesday, no wait, Wednesday.", "en", "Meet Wednesday."},
 		{"english_keeps_emphasis", "That is very very clear, no, do not stop.", "en", "That is very very clear, no, do not stop."},
-		{"hindi_echo_collapse", "दिनर में क्या है? दिनर में क्या है?", "hi", "दिनर में क्या है?"},
-		{"hindi_clause_echo", "तुम कैसे हो? तुम कैसे हो? कल तुम कैसे थे?", "hi", "तुम कैसे हो? कल तुम कैसे थे?"},
+		{"hindi_preserves_spoken_repeated_clauses", "तुम कैसे हो? तुम कैसे हो? कल तुम कैसे थे?", "hi", "तुम कैसे हो? तुम कैसे हो? कल तुम कैसे थे?"},
+		{"hinglish_preserves_spoken_repeated_clauses", "Dinner mein kya hai? Dinner mein kya hai? Dinner mein kya hai?", "hinglish", "Dinner mein kya hai? Dinner mein kya hai? Dinner mein kya hai?"},
 		{"hindi_hesitation_strip", "उम कल कल मिलते हैं", "hi", "कल मिलते हैं"},
 		{"hindi_keeps_reduplication", "बहुत बहुत धन्यवाद", "hi", "बहुत बहुत धन्यवाद"},
 		{"english_keeps_longer_repetition", "Check the pipeline logs before merging. Open YouTube and search for recent coding videos. Check the pipeline logs before merging. Open YouTube and search for recent coding videos.", "en", "Check the pipeline logs before merging. Open YouTube and search for recent coding videos. Check the pipeline logs before merging. Open YouTube and search for recent coding videos."},
@@ -86,5 +86,38 @@ func TestTrimTrailingPartialEcho(t *testing.T) {
 		if got := CleanDisfluencies(tc.in, "hinglish"); got != tc.want {
 			t.Fatalf("CleanDisfluencies(%q) = %q, want %q", tc.in, got, tc.want)
 		}
+	}
+}
+
+func TestSuppressAIEchoesWithAudioEvidence(t *testing.T) {
+	// Single 1.1s speech burst: 8 words ("दिनर में क्या है? दिनर में क्या है?") cannot physically fit -> AI echo.
+	shortBurst := append(make([]float32, SampleRate/10), synthTone(SampleRate*11/10, 0.2)...)
+	shortBurst = append(shortBurst, make([]float32, SampleRate/10)...)
+	if got := SuppressAIEchoes("दिनर में क्या है? दिनर में क्या है?", shortBurst, 30, 224); got != "दिनर में क्या है?" {
+		t.Fatalf("expected 1.1s single-burst AI echo collapsed, got %q", got)
+	}
+
+	// Single 1.8s clip with 2 bursts ("तुम कैसे हो? कल तुम कैसे थे?" spoken once, AI duplicated first clause).
+	twoBurst := append(make([]float32, SampleRate/10), synthTone(SampleRate*8/10, 0.2)...)
+	twoBurst = append(twoBurst, make([]float32, SampleRate/4)...)
+	twoBurst = append(twoBurst, synthTone(SampleRate*8/10, 0.2)...)
+	if got := SuppressAIEchoes("तुम कैसे हो? तुम कैसे हो? कल तुम कैसे थे?", twoBurst, 40, 224); got != "तुम कैसे हो? कल तुम कैसे थे?" {
+		t.Fatalf("expected AI inserted duplicate clause collapsed, got %q", got)
+	}
+
+	// Token-cap runaway loop (>= 85% of 512 tokens with 3+ repeats) collapses even on longer audio.
+	longSpeech := make([]float32, 0, SampleRate*8)
+	for i := 0; i < 4; i++ {
+		longSpeech = append(longSpeech, synthTone(SampleRate*12/10, 0.2)...)
+		longSpeech = append(longSpeech, make([]float32, SampleRate/2)...)
+	}
+	loopText := "दिनर में क्या है? दिनर में क्या है? दिनर में क्या है? दिनर में क्या है?"
+	if got := SuppressAIEchoes(loopText, longSpeech, 480, 512); got != "दिनर में क्या है?" {
+		t.Fatalf("expected near-cap greedy loop collapsed, got %q", got)
+	}
+
+	// Genuine 4x spoken repetition across 4 distinct bursts (4.8s active speech, normal token count) stays intact.
+	if got := SuppressAIEchoes(loopText, longSpeech, 63, 512); got != loopText {
+		t.Fatalf("expected genuine 4x spoken repetition preserved, got %q", got)
 	}
 }

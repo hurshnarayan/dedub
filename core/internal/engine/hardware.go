@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -116,6 +117,21 @@ func (hw HardwareProfile) ModelPolicy(qualityMode string) string {
 		return "quality"
 	default:
 		return "compact"
+	}
+}
+
+// IdleUnloadDelays returns the adaptive light and deep inactivity timeouts for
+// releasing heavy offline recognizers (and eventually the streaming previewer)
+// based on host RAM tier.
+func (hw HardwareProfile) IdleUnloadDelays() (light, deep time.Duration) {
+	const gib = uint64(1 << 30)
+	switch {
+	case hw.TotalRAMBytes >= 24*gib:
+		return 120 * time.Second, 15 * time.Minute
+	case hw.TotalRAMBytes >= 16*gib:
+		return 90 * time.Second, 10 * time.Minute
+	default:
+		return 45 * time.Second, 5 * time.Minute
 	}
 }
 

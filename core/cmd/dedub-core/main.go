@@ -94,6 +94,36 @@ func main() {
 		out.Flush()
 	}
 
+	buildPongMsg := func(withStats bool) msg {
+		outMsg := msg{Type: "pong"}
+		if withStats {
+			var mem runtime.MemStats
+			runtime.ReadMemStats(&mem)
+			var ru syscall.Rusage
+			_ = syscall.Getrusage(syscall.RUSAGE_SELF, &ru)
+			maxRSS := int64(ru.Maxrss)
+			if runtime.GOOS != "darwin" {
+				maxRSS *= 1024
+			}
+			outMsg.Stats = &runtimeStats{
+				HeapAlloc:   mem.HeapAlloc,
+				HeapInuse:   mem.HeapInuse,
+				HeapSys:     mem.HeapSys,
+				StackInuse:  mem.StackInuse,
+				NumGC:       mem.NumGC,
+				Goroutines:  runtime.NumGoroutine(),
+				UserCPUMS:   float64(ru.Utime.Sec)*1000.0 + float64(ru.Utime.Usec)/1000.0,
+				SysCPUMS:    float64(ru.Stime.Sec)*1000.0 + float64(ru.Stime.Usec)/1000.0,
+				MaxRSSBytes: maxRSS,
+				MinFlt:      int64(ru.Minflt),
+				MajFlt:      int64(ru.Majflt),
+				Inblock:     int64(ru.Inblock),
+				Oublock:     int64(ru.Oublock),
+			}
+		}
+		return outMsg
+	}
+
 	var tr *engine.Transcriber
 	srcRate := engine.SampleRate
 	lastPartial := ""
@@ -302,33 +332,13 @@ func main() {
 			}
 			emit(outMsg)
 		case "ping":
-			outMsg := msg{Type: "pong"}
-			if m.StatsFlag {
-				var mem runtime.MemStats
-				runtime.ReadMemStats(&mem)
-				var ru syscall.Rusage
-				_ = syscall.Getrusage(syscall.RUSAGE_SELF, &ru)
-				maxRSS := int64(ru.Maxrss)
-				if runtime.GOOS != "darwin" {
-					maxRSS *= 1024
-				}
-				outMsg.Stats = &runtimeStats{
-					HeapAlloc:   mem.HeapAlloc,
-					HeapInuse:   mem.HeapInuse,
-					HeapSys:     mem.HeapSys,
-					StackInuse:  mem.StackInuse,
-					NumGC:       mem.NumGC,
-					Goroutines:  runtime.NumGoroutine(),
-					UserCPUMS:   float64(ru.Utime.Sec)*1000.0 + float64(ru.Utime.Usec)/1000.0,
-					SysCPUMS:    float64(ru.Stime.Sec)*1000.0 + float64(ru.Stime.Usec)/1000.0,
-					MaxRSSBytes: maxRSS,
-					MinFlt:      int64(ru.Minflt),
-					MajFlt:      int64(ru.Majflt),
-					Inblock:     int64(ru.Inblock),
-					Oublock:     int64(ru.Oublock),
-				}
-			}
+			outMsg := buildPongMsg(m.StatsFlag)
 			emit(outMsg)
+		case "idle_unload":
+			if tr != nil {
+				tr.UnloadIdle(m.Mode == "deep")
+			}
+			emit(buildPongMsg(m.StatsFlag))
 		default:
 			emit(msg{Type: "error", Text: "unknown message type: " + m.Type})
 		}

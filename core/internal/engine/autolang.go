@@ -41,6 +41,13 @@ func (t *AutoLanguageTracker) Allowed() []string {
 	return append([]string(nil), t.allowed...)
 }
 
+// LastPicked returns the most recent confident Auto language selection.
+func (t *AutoLanguageTracker) LastPicked() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.lastPicked
+}
+
 // Fallback returns the last confident pick still inside Allowed, or the first
 // allowed language, or "" when unconstrained.
 func (t *AutoLanguageTracker) Fallback() string {

@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "failure_id": "FAIL-008",
+  "title": "Intentional spoken repetitions collapse to one sentence (hist-01 40x and hist-02 59x)",
+  "status": "resolved",
+  "severity": "high",
+  "category": "missing_speech",
+  "origin_layer": "postprocess_and_inference",
+  "first_affected_version": "v0.10.0",
+  "fixed_version": "feature/model-efficiency (pending clean commit)",
+  "run_id": "hist-v0.10.0-queued-fix-long-hinglish",
+  "recording_id": "hist-01-repetition-60s-target",
+  "config_id": "hist-hinglish-unpaced",
+  "observed_behavior": "Reproduced on commit 3a42d84 (1/40 on hist-01 61.1s and 1/59 on hist-02 90.12s): Whisper Turbo collapsed 4x repeated phrases per 6.09s chunk into 1 copy (yielding 10/40 in rawText), and collapseRepeatedClauses() in CleanDisfluencies() collapsed the remaining cross-chunk repetitions down to 1/40 and 1/59. After fix: hist-01 preserves 40/40 and hist-02 preserves 59/59 repetitions.",
+  "expected_behavior": "Preserve all genuinely spoken repetitions across chunks and within single decodes when audio duration and speech burst evidence support real speech, while continuing to suppress genuine AI greedy-decoder repetition loops.",
+  "supporting_evidence": [
+    "benchmarks/local/imported/hist-v0.10.0-queued-fix-long-hinglish/results.jsonl",
+    "benchmarks/local/imported/hist-v0.10.0-queued-fix-long-hinglish/summary.json",
+    "core/internal/engine/cleanup_test.go",
+    "core/internal/engine/autolang_audio_test.go"
+  ],
+  "resolution": "Removed unconditional clause/phrase collapse from CleanDisfluencies() so cross-chunk repetitions are never collapsed; added audio-duration, speech-burst, and decoder token-cap evidenced SuppressAIEchoes() per single Whisper/Qwen decode; added recoverWhisperDroppedSpeech() in decodeHinglishClause() when Whisper Turbo emits <1.55 words/sec across multi-burst active speech >=2.2s.",
+  "regression_fixture": "tests/hinglish/code-switch-01.wav"
+}

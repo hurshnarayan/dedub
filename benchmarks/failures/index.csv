@@ -6,3 +6,4 @@ FAIL-004,open,low,insertion_failure,coverage_gap,v0.4.0,,Spanish/Portuguese pack
 FAIL-005,resolved,critical,token_truncation,chunking,v0.10.0-pre,v0.10.0,Long Hindi tail re-splitting triggered 512-token Qwen runaway loop and 27.8s latency
 FAIL-006,resolved,high,memory_growth,inference,v0.10.0,v0.10.0,Hinglish native memory grows in steps across repeated sessions
 FAIL-007,resolved,high,language_routing_failure,routing,v0.10.0,3a42d84,Intra-recording English-to-Hindi code-switch fixture hits 40.00% WER under Auto mode
+FAIL-008,resolved,high,missing_speech,postprocess_and_inference,v0.10.0,feature/model-efficiency,Intentional spoken repetitions collapse to one sentence (hist-01 40x and hist-02 59x)

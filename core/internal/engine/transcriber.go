@@ -42,41 +42,50 @@ const qwenMaxNewTokens = 512
 // serializes session and configuration changes. The preview and chunk workers
 // take their own snapshots of settings and share the locked offline decoders.
 type Transcriber struct {
-	modelsDir     string
-	whisperDir    string
-	hw            HardwareProfile
-	qualityMode   string
-	language      string
-	packLanguage  string
-	recordingPack string
-	autoLang      *AutoLanguageTracker
-	online        *sherpa.OnlineRecognizer
-	native        *nativeThread
-	offlineMu     sync.Mutex
-	offlineAudio  []float32 // reusable padded input, owned by offlineMu
-	offline       *sherpa.OfflineRecognizer
-	parakeet      optionalOfflineModel
-	qwen3         optionalOfflineModel
-	qwen3Hi       optionalOfflineModel
-	ctc           *sherpa.OfflineRecognizer
-	slidMu        sync.Mutex
-	slid          *nativeSLID
-	slidAttempted bool
-	vad           *SpeechDetector
-	stream        *sherpa.OnlineStream
-	closed        bool
-	committed     string    // text finalized by endpoint rules within the utterance
-	buf           []float32 // full utterance audio at SampleRate, for commit/seam passes
-	chunks        *chunkSession
-	live          *liveSession
-	sessionLang   string
-	sessionFell   bool
-	vocab         *Vocabulary
-	sessionWords  []string
-	mergedVocab   atomic.Pointer[Vocabulary]
-	stripFillers  atomic.Bool
-	metrics       atomic.Pointer[metricsCollector]
-	lastRawText   string
+	modelsDir       string
+	hw              HardwareProfile
+	qualityMode     string
+	language        string
+	packLanguage    string
+	recordingPack   string
+	autoLang        *AutoLanguageTracker
+	onlineMu        sync.Mutex
+	online          *sherpa.OnlineRecognizer
+	native          *nativeThread
+	offlineMu       sync.Mutex
+	offlineAudio    []float32 // reusable padded input, owned by offlineMu
+	whisper         optionalOfflineModel
+	parakeet        optionalOfflineModel
+	qwen3           optionalOfflineModel
+	qwen3Hi         optionalOfflineModel
+	ctc             *sherpa.OfflineRecognizer
+	slidMu          sync.Mutex
+	slid            *nativeSLID
+	slidAttempted   bool
+	vad             *SpeechDetector
+	stream          *sherpa.OnlineStream
+	closed          atomic.Bool
+	committed       string    // text finalized by endpoint rules within the utterance
+	buf             []float32 // full utterance audio at SampleRate, for commit/seam passes
+	chunks          *chunkSession
+	live            *liveSession
+	sessionLang     string
+	sessionFell     bool
+	vocab           *Vocabulary
+	sessionWords    []string
+	mergedVocab     atomic.Pointer[Vocabulary]
+	stripFillers    atomic.Bool
+	metrics         atomic.Pointer[metricsCollector]
+	lastRawText     string
+	activeSession   atomic.Bool
+	idleMu          sync.Mutex
+	idleTimeout     time.Duration
+	deepIdleTimeout time.Duration
+	idleTimer       *time.Timer
+	deepIdleTimer   *time.Timer
+	idleGen         uint64
+	warmWg          sync.WaitGroup
+	idleWg          sync.WaitGroup
 }
 
 const (
@@ -166,42 +175,36 @@ func NewWithQualityAndThreads(modelsDir, language, qualityMode string, threadsOv
 	}
 	qualityMode = NormalizeQualityMode(qualityMode)
 	whisperDir := ResolveWhisperDir(modelsDir, qualityMode, hw)
+	if !hasWhisperModel(whisperDir) {
+		return nil, fmt.Errorf("commit recognizer: no whisper model in %s (run `just models`?)", whisperDir)
+	}
+	lightIdle, deepIdle := hw.IdleUnloadDelays()
 	t := &Transcriber{
-		modelsDir:    modelsDir,
-		whisperDir:   whisperDir,
-		hw:           hw,
-		qualityMode:  qualityMode,
-		language:     whisperLang(language),
-		packLanguage: language,
-		autoLang:     NewAutoLanguageTracker(allowedLanguages),
-		native:       newNativeThread(),
-		parakeet:     optionalOfflineModel{dir: ResolveParakeetDir(modelsDir, qualityMode, hw)},
-		qwen3:        optionalOfflineModel{dir: ResolveQwen3Dir(modelsDir, qualityMode, hw)},
-		qwen3Hi:      optionalOfflineModel{dir: ResolveQwen3HiDir(modelsDir, qualityMode, hw)},
+		modelsDir:       modelsDir,
+		hw:              hw,
+		qualityMode:     qualityMode,
+		language:        whisperLang(language),
+		packLanguage:    language,
+		autoLang:        NewAutoLanguageTracker(allowedLanguages),
+		native:          newNativeThread(),
+		whisper:         optionalOfflineModel{dir: whisperDir},
+		parakeet:        optionalOfflineModel{dir: ResolveParakeetDir(modelsDir, qualityMode, hw)},
+		qwen3:           optionalOfflineModel{dir: ResolveQwen3Dir(modelsDir, qualityMode, hw)},
+		qwen3Hi:         optionalOfflineModel{dir: ResolveQwen3HiDir(modelsDir, qualityMode, hw)},
+		idleTimeout:     lightIdle,
+		deepIdleTimeout: deepIdle,
 	}
 	if err := t.warmOnlineForPack(language, t.autoLang.Allowed()); err != nil {
 		t.native.close()
 		return nil, err
 	}
-	var offline *sherpa.OfflineRecognizer
-	var err error
-	t.native.do(func() {
-		offline, err = newOffline(whisperDir, hw.Threads)
-	})
-	if err != nil {
-		if t.online != nil {
-			sherpa.DeleteOnlineRecognizer(t.online)
-		}
-		t.native.close()
-		return nil, fmt.Errorf("commit recognizer: %w", err)
-	}
-	t.offline = offline
 	t.native.do(func() {
 		t.ctc = tryNewCTC(filepath.Join(modelsDir, "ctc"), hw.Threads)
 	})
 	t.vad = tryNewSpeechDetector(modelsDir)
 	t.warmPackModels()
 	t.stripFillers.Store(true)
+	t.scheduleIdleTimers()
 	return t, nil
 }
 
@@ -211,7 +214,9 @@ func needsEnglishStreaming(pack string, allowed []string) bool {
 }
 
 func (t *Transcriber) warmOnlineForPack(pack string, allowed []string) error {
-	if t.closed {
+	t.onlineMu.Lock()
+	defer t.onlineMu.Unlock()
+	if t.closed.Load() {
 		return fmt.Errorf("transcriber is closed")
 	}
 	needsStreaming := needsEnglishStreaming(pack, allowed)
@@ -254,15 +259,15 @@ func newOnline(dir string, threads int) (*sherpa.OnlineRecognizer, error) {
 	if err != nil {
 		return nil, err
 	}
-	encoder, err := pickFile(dir, "encoder-*.onnx")
+	encoder, err := pickFilePreferInt8(dir, "encoder-*.onnx")
 	if err != nil {
 		return nil, err
 	}
-	decoder, err := pickFile(dir, "decoder-*.onnx")
+	decoder, err := pickFilePreferInt8(dir, "decoder-*.onnx")
 	if err != nil {
 		return nil, err
 	}
-	joiner, err := pickFile(dir, "joiner-*.onnx")
+	joiner, err := pickFilePreferInt8(dir, "joiner-*.onnx")
 	if err != nil {
 		return nil, err
 	}
@@ -291,6 +296,14 @@ func newOnline(dir string, threads int) (*sherpa.OnlineRecognizer, error) {
 		return nil, fmt.Errorf("could not load online recognizer from %s", dir)
 	}
 	return recognizer, nil
+}
+
+func tryNewWhisper(dir string, threads int) *sherpa.OfflineRecognizer {
+	rec, err := newOffline(dir, threads)
+	if err != nil {
+		return nil
+	}
+	return rec
 }
 
 func newOffline(dir string, threads int) (*sherpa.OfflineRecognizer, error) {
@@ -448,8 +461,11 @@ func (t *Transcriber) warmPackModels() {
 		} else {
 			if len(allowed) == 0 || slices.ContainsFunc(allowed, IsParakeetEuropean) || slicesContains(allowed, "hinglish") {
 				t.parakeet.loadOn(t.native, t.hw.Threads, tryNewParakeet, nil)
+			} else {
+				t.parakeet.unloadOn(t.native)
 			}
 			if t.parakeet.rec != nil && AllParakeetEuropean(allowed) {
+				t.whisper.unloadOn(t.native)
 				t.qwen3Hi.unloadOn(t.native)
 				t.qwen3.unloadOn(t.native)
 				t.slidMu.Lock()
@@ -458,39 +474,68 @@ func (t *Transcriber) warmPackModels() {
 				return
 			}
 			t.qwen3.loadOn(t.native, t.hw.Threads, tryNewQwen3, nil)
-			if len(allowed) == 0 || slicesContains(allowed, "hi") || slicesContains(allowed, "hinglish") {
+			// Adaptive Auto residency: defer Qwen3-1.7B at cold startup unless Hindi
+			// was already selected or the allowed set excludes Hindi/Hinglish. Keep an
+			// already-warm 1.7B resident across alternating English/Hindi turns; idle
+			// timers handle inactivity unloading.
+			wantsHi := len(allowed) == 0 || slicesContains(allowed, "hi") || slicesContains(allowed, "hinglish")
+			if t.autoLang.LastPicked() == "hi" && wantsHi {
 				t.qwen3Hi.loadOn(t.native, t.hw.Threads, tryNewQwen3, nil)
-			} else {
+			} else if !wantsHi {
 				t.qwen3Hi.unloadOn(t.native)
+			}
+			if t.qwen3.rec == nil && t.qwen3Hi.rec == nil {
+				t.whisper.loadOn(t.native, t.hw.Threads, tryNewWhisper, nil)
+			} else {
+				t.whisper.unloadOn(t.native)
 			}
 			return
 		}
 	}
 	if IsParakeetEuropean(pack) || pack == "hinglish" {
 		t.parakeet.loadOn(t.native, t.hw.Threads, tryNewParakeet, nil)
+	} else {
+		t.parakeet.unloadOn(t.native)
 	}
 	switch pack {
 	case "hi":
-		t.qwen3.loadOn(t.native, t.hw.Threads, tryNewQwen3, nil)
-		t.qwen3Hi.loadOn(t.native, t.hw.Threads, tryNewQwen3, nil)
 		t.unloadSLID()
+		t.whisper.unloadOn(t.native)
+		if t.qwen3Hi.dir != "" {
+			t.qwen3Hi.loadOn(t.native, t.hw.Threads, tryNewQwen3, nil)
+			t.qwen3.unloadOn(t.native)
+		} else if t.qwen3.dir != "" {
+			t.qwen3.loadOn(t.native, t.hw.Threads, tryNewQwen3, nil)
+		} else {
+			t.whisper.loadOn(t.native, t.hw.Threads, tryNewWhisper, nil)
+		}
 	case "hinglish":
+		t.whisper.loadOn(t.native, t.hw.Threads, tryNewWhisper, nil)
 		t.qwen3.loadOn(t.native, t.hw.Threads, tryNewQwen3, nil)
-		if !strings.Contains(filepath.Base(t.whisperDir), "turbo") {
+		if !strings.Contains(filepath.Base(t.whisper.dir), "turbo") {
 			t.qwen3Hi.loadOn(t.native, t.hw.Threads, tryNewQwen3, nil)
 		}
 	case "en":
 		t.unloadSLID()
 		if t.parakeet.rec == nil {
 			t.qwen3.loadOn(t.native, t.hw.Threads, tryNewQwen3, nil)
+			if t.qwen3.rec == nil {
+				t.whisper.loadOn(t.native, t.hw.Threads, tryNewWhisper, nil)
+			} else {
+				t.whisper.unloadOn(t.native)
+			}
 		} else {
+			t.whisper.unloadOn(t.native)
 			t.qwen3Hi.unloadOn(t.native)
 			t.qwen3.unloadOn(t.native)
 		}
 	default:
 		if IsParakeetEuropean(pack) && t.parakeet.rec != nil {
+			t.whisper.unloadOn(t.native)
 			t.qwen3Hi.unloadOn(t.native)
 			t.qwen3.unloadOn(t.native)
+		} else {
+			t.whisper.loadOn(t.native, t.hw.Threads, tryNewWhisper, nil)
 		}
 	}
 }
@@ -643,21 +688,29 @@ func (t *Transcriber) Begin() {
 		t.lastRawText = ""
 		m.recordTrace(TraceEvent{Event: "begin", RequestedLang: t.packLanguage})
 	}
-	if t.closed {
+	if t.closed.Load() {
 		return
 	}
+	t.cancelIdleTimers()
+	t.activeSession.Store(true)
 	t.recordingPack = t.packLanguage
 	t.sessionLang = NormalizeLanguageCode(t.recordingPack)
+	_ = t.warmOnlineForPack(t.recordingPack, t.autoLang.Allowed())
 	t.chunks = t.newChunkSession()
 	t.live = t.newLiveSession()
+	t.onlineMu.Lock()
 	if t.online != nil && t.useFastEnglishStream() {
 		t.stream = sherpa.NewOnlineStream(t.online)
 	}
+	t.onlineMu.Unlock()
+	t.startAsyncWarm()
 }
 
 // Cancel discards recording work and joins workers before releasing session
 // resources. A decode already inside sherpa-onnx must return on its own.
 func (t *Transcriber) Cancel() {
+	t.activeSession.Store(false)
+	t.cancelIdleTimers()
 	if t.live != nil {
 		t.live.stopPending()
 	}
@@ -679,13 +732,18 @@ func (t *Transcriber) Cancel() {
 	if len(t.sessionWords) > 0 {
 		t.SetSessionVocabulary(nil)
 	}
+	if !t.closed.Load() {
+		t.scheduleIdleTimers()
+	}
 }
 
 func (t *Transcriber) releaseOnlineStream() {
+	t.onlineMu.Lock()
 	if t.stream != nil {
 		sherpa.DeleteOnlineStream(t.stream)
 		t.stream = nil
 	}
+	t.onlineMu.Unlock()
 	t.committed = ""
 }
 
@@ -702,6 +760,7 @@ func (t *Transcriber) Feed(samples []float32, srcRate int) string {
 	}
 	t.buf = append(t.buf, rs...)
 
+	t.onlineMu.Lock()
 	if t.online != nil && t.useFastEnglishStream() {
 		if t.stream == nil {
 			t.stream = sherpa.NewOnlineStream(t.online)
@@ -717,6 +776,7 @@ func (t *Transcriber) Feed(samples []float32, srcRate int) string {
 			}
 		}
 	}
+	t.onlineMu.Unlock()
 
 	t.observePauseChunks(rs)
 	t.scheduleLivePreview()
@@ -901,12 +961,14 @@ func (t *Transcriber) currentPartialText() string {
 		t.live.mu.Unlock()
 	}
 
-	if liveTail == "" && t.useFastEnglishStream() && t.stream != nil {
+	t.onlineMu.Lock()
+	if liveTail == "" && t.useFastEnglishStream() && t.online != nil && t.stream != nil {
 		rawFast := strings.TrimSpace(t.committed + " " + t.online.GetResult(t.stream).Text)
 		if rawFast != "" {
 			liveTail = t.polishPartial(formatZipformerLive(rawFast), "en")
 		}
 	}
+	t.onlineMu.Unlock()
 	if s := strings.TrimSpace(liveTail); s != "" {
 		parts = append(parts, s)
 	}
@@ -1103,9 +1165,11 @@ func (t *Transcriber) SetAllowedLanguages(codes []string) error {
 	}
 	t.autoLang.SetAllowed(codes)
 	if strings.EqualFold(strings.TrimSpace(t.packLanguage), "auto") {
+		t.cancelIdleTimers()
 		t.offlineMu.Lock()
 		t.warmPackModels()
 		t.offlineMu.Unlock()
+		t.scheduleIdleTimers()
 	}
 	return nil
 }
@@ -1119,7 +1183,7 @@ func (t *Transcriber) Hardware() HardwareProfile {
 func (t *Transcriber) ActiveModelName() string {
 	t.offlineMu.Lock()
 	defer t.offlineMu.Unlock()
-	hasTurbo := strings.Contains(filepath.Base(t.whisperDir), "turbo")
+	hasTurbo := strings.Contains(filepath.Base(t.whisper.dir), "turbo")
 	qwenLabel := "Qwen3-ASR 0.6B"
 	if t.qwen3Hi.available() && t.qwen3.available() {
 		qwenLabel = "Qwen3-ASR 0.6B/1.7B"
@@ -1204,7 +1268,7 @@ func (t *Transcriber) ResolvedConfig() ResolvedConfig {
 		Threads:                 t.hw.Threads,
 		StripFillers:            t.stripFillers.Load(),
 		StreamingModel:          modelLabelFromDir(filepath.Join(t.modelsDir, "streaming")),
-		WhisperModel:            modelLabelFromDir(t.whisperDir),
+		WhisperModel:            modelLabelFromDir(t.whisper.dir),
 		ParakeetModel:           modelLabelFromDir(t.parakeet.dir),
 		Qwen3Model:              modelLabelFromDir(t.qwen3.dir),
 		Qwen3HiModel:            modelLabelFromDir(t.qwen3Hi.dir),
@@ -1230,29 +1294,22 @@ func (t *Transcriber) LastDetectedLanguage() string {
 func (t *Transcriber) SetModelQuality(mode string) error {
 	norm := NormalizeQualityMode(mode)
 	nextWhisper := ResolveWhisperDir(t.modelsDir, norm, t.hw)
+	if !hasWhisperModel(nextWhisper) {
+		return fmt.Errorf("commit recognizer: no whisper model in %s", nextWhisper)
+	}
 	nextParakeet := ResolveParakeetDir(t.modelsDir, norm, t.hw)
 	nextQwen3 := ResolveQwen3Dir(t.modelsDir, norm, t.hw)
 	nextQwen3Hi := ResolveQwen3HiDir(t.modelsDir, norm, t.hw)
 
+	t.cancelIdleTimers()
 	t.offlineMu.Lock()
-	defer t.offlineMu.Unlock()
+	defer func() {
+		t.offlineMu.Unlock()
+		t.scheduleIdleTimers()
+	}()
 
-	if nextWhisper != t.whisperDir {
-		var next *sherpa.OfflineRecognizer
-		var err error
-		t.native.do(func() {
-			next, err = newOffline(nextWhisper, t.hw.Threads)
-		})
-		if err != nil {
-			return err
-		}
-		if t.offline != nil {
-			prev := t.offline
-			t.native.do(func() {
-				sherpa.DeleteOfflineRecognizer(prev)
-			})
-		}
-		t.offline = next
+	if nextWhisper != t.whisper.dir {
+		t.whisper.setDirOn(t.native, nextWhisper)
 		t.slidMu.Lock()
 		if t.slid != nil {
 			slid := t.slid
@@ -1261,7 +1318,6 @@ func (t *Transcriber) SetModelQuality(mode string) error {
 			})
 			t.slid = nil
 		}
-		t.whisperDir = nextWhisper
 		t.slidAttempted = false
 		t.slidMu.Unlock()
 	}
@@ -1329,11 +1385,13 @@ func (t *Transcriber) SetLanguage(language string) error {
 	if err := t.warmOnlineForPack(language, t.autoLang.Allowed()); err != nil {
 		return err
 	}
+	t.cancelIdleTimers()
 	t.offlineMu.Lock()
-	defer t.offlineMu.Unlock()
 	t.packLanguage = language
 	t.language = whisperLang(language)
 	t.warmPackModels()
+	t.offlineMu.Unlock()
+	t.scheduleIdleTimers()
 	return nil
 }
 
@@ -1342,7 +1400,7 @@ func (t *Transcriber) loadSLID() {
 		t.slidAttempted = true
 		// SLID prefers the 80-mel Whisper Small models. Turbo uses 128 mel bins.
 		t.native.do(func() {
-			t.slid = tryNewSLID(filepath.Join(t.modelsDir, "whisper"), t.whisperDir, t.hw.Threads)
+			t.slid = tryNewSLID(filepath.Join(t.modelsDir, "whisper"), t.whisper.dir, t.hw.Threads)
 		})
 	}
 }
@@ -1379,7 +1437,8 @@ func (t *Transcriber) detectSpokenLanguage(samples []float32, preview *liveSessi
 	}
 	var rawLang string
 	slid := t.slid
-	t.native.do(func() {
+	native := t.native
+	native.do(func() {
 		s := slid.newStream(clip)
 		if s == nil {
 			return
@@ -1703,7 +1762,8 @@ func (t *Transcriber) decodeWhisperWithCap(samples []float32, langOpt, maxTokPer
 	if m != nil {
 		lockWaitMS = msSince(lockStart)
 	}
-	if t.offline == nil {
+	whisperRec := t.whisper.loadOn(t.native, t.hw.Threads, tryNewWhisper, preview)
+	if whisperRec == nil || preview.stopped() {
 		return "", ""
 	}
 	padded := t.paddedOfflineAudio(samples, SampleRate/100)
@@ -1713,7 +1773,7 @@ func (t *Transcriber) decodeWhisperWithCap(samples []float32, langOpt, maxTokPer
 	}
 	var r *sherpa.OfflineRecognizerResult
 	t.native.do(func() {
-		s := sherpa.NewOfflineStream(t.offline)
+		s := sherpa.NewOfflineStream(whisperRec)
 		defer sherpa.DeleteOfflineStream(s)
 		if langOpt != "" {
 			s.SetOption("language", langOpt)
@@ -1723,7 +1783,7 @@ func (t *Transcriber) decodeWhisperWithCap(samples []float32, langOpt, maxTokPer
 		s.SetOption("max_context_tokens", "224")
 		// Ten milliseconds of leading silence preserve onset alignment.
 		s.AcceptWaveform(SampleRate, padded)
-		t.offline.Decode(s)
+		whisperRec.Decode(s)
 		r = s.GetResult()
 	})
 	lang := NormalizeLanguageCode(r.Lang)
@@ -1735,7 +1795,7 @@ func (t *Transcriber) decodeWhisperWithCap(samples []float32, langOpt, maxTokPer
 			stage = inferTraceStage(false)
 		}
 		decMS := msSince(decodeStart)
-		modelName := modelLabelFromDir(t.whisperDir)
+		modelName := modelLabelFromDir(t.whisper.dir)
 		var ev *TraceEvent
 		if m.trace {
 			ev = &TraceEvent{
@@ -1766,7 +1826,7 @@ func (t *Transcriber) decodeWhisperWithCap(samples []float32, langOpt, maxTokPer
 			DetectedLang: lang,
 		}, ev)
 	}
-	return strings.TrimSpace(r.Text), lang
+	return SuppressAIEchoes(strings.TrimSpace(r.Text), samples, len(r.Tokens), 224), lang
 }
 
 func joinSegmentTexts(segs []langSegment) string {
@@ -2180,7 +2240,7 @@ func (t *Transcriber) availableCommitModels(preview *liveSession) commitModelAva
 		parakeet: t.parakeet.available(),
 		qwen:     t.qwen3.available(),
 		qwenHi:   t.qwen3Hi.available(),
-		turbo:    t.offline != nil && strings.Contains(strings.ToLower(t.whisperDir), "turbo"),
+		turbo:    t.whisper.available() && strings.Contains(strings.ToLower(t.whisper.dir), "turbo"),
 	}
 }
 
@@ -2298,7 +2358,7 @@ func (t *Transcriber) decodeQwen3With(samples []float32, preferLarge bool, previ
 			Provisional:    preview != nil,
 		}, ev)
 	}
-	return qwenTranscript(r, preview != nil)
+	return SuppressAIEchoes(qwenTranscript(r, preview != nil), samples, len(r.Tokens), qwenMaxNewTokens)
 }
 
 func inferQwenAutoLang(text string, allowed []string) string {
@@ -2486,6 +2546,16 @@ func (t *Transcriber) decodeLivePreview(samples []float32, language string, prev
 		}
 	}
 	if (norm == "hi" || norm == "hinglish") && models.qwen {
+		// On fixed Hindi with Qwen3-1.7B primary, avoid loading an extra 2.15 GiB
+		// Qwen3-0.6B instance solely for provisional live previews.
+		if norm == "hi" && models.qwenHi {
+			t.offlineMu.Lock()
+			qwenLoaded := t.qwen3.rec != nil
+			t.offlineMu.Unlock()
+			if !qwenLoaded {
+				return "", norm, false
+			}
+		}
 		allowed := []string{norm}
 		if norm == "hinglish" {
 			allowed = []string{"hi", "en"}
@@ -2568,31 +2638,36 @@ func (t *Transcriber) decodeHinglish(samples []float32, preview *liveSession) (s
 	return t.decodeHinglishClause(samples, preview, false)
 }
 
-func (t *Transcriber) qwenSaysPureEnglish(samples []float32, preview *liveSession) (isEnglish bool, hasDeva bool) {
+func (t *Transcriber) qwenSaysPureEnglish(samples []float32, preview *liveSession) (isEnglish bool, hasDeva bool, fullText string) {
 	probe := samples
+	probedPrefix := false
 	if len(samples) > 3*SampleRate+SampleRate/2 {
 		probe = samples[:3*SampleRate]
+		probedPrefix = true
 	}
 	qTxt := stripDisallowedScriptTokens(t.decodeQwen3(probe, preview), []string{"en", "hi"})
 	if qTxt == "" {
-		return false, false
+		return false, false, ""
+	}
+	if !probedPrefix {
+		fullText = qTxt
 	}
 	if containsDevanagari(qTxt) {
-		return false, true
+		return false, true, fullText
 	}
 	if preview == nil && len(samples) >= 7*SampleRate {
 		tailTxt := stripDisallowedScriptTokens(t.decodeQwen3(samples[len(samples)-2*SampleRate:], preview), []string{"en", "hi"})
 		if containsDevanagari(tailTxt) || containsCommonHinglishLatin(tailTxt) {
-			return false, containsDevanagari(tailTxt)
+			return false, containsDevanagari(tailTxt), ""
 		}
 	}
 	if (hasOnlyLatinLetters(qTxt) || containsLatinLetter(qTxt)) && !containsCommonHinglishLatin(qTxt) {
 		if len(samples) < 2*SampleRate && !hasLikelyEnglishWord(qTxt) {
-			return false, false
+			return false, false, fullText
 		}
-		return true, false
+		return true, false, fullText
 	}
-	return false, false
+	return false, false, fullText
 }
 
 var shortClauseEnglishMarkers = map[string]struct{}{
@@ -2629,10 +2704,11 @@ func (t *Transcriber) decodeHinglishClause(samples []float32, preview *liveSessi
 	models := t.availableCommitModels(preview)
 	probedQwen := false
 	qwenDeva := false
+	qwenProbeText := ""
 	if preview == nil && models.qwen && models.parakeet && (multiClause || len(samples) >= SampleRate) {
 		probedQwen = true
 		var isEng bool
-		isEng, qwenDeva = t.qwenSaysPureEnglish(samples, preview)
+		isEng, qwenDeva, qwenProbeText = t.qwenSaysPureEnglish(samples, preview)
 		if isEng {
 			if pTxt, ok, ran := t.tryParakeetChecked(samples, "en", preview); ran {
 				if ok {
@@ -2644,9 +2720,19 @@ func (t *Transcriber) decodeHinglishClause(samples []float32, preview *liveSessi
 	}
 
 	// Short (<2.2s) Devanagari clauses confuse Whisper Turbo into English translations
-	// or foreign-language drift (e.g. "ko"); decoding directly via Qwen3-1.7B avoids both.
+	// or foreign-language drift (e.g. "ko"). When Qwen3-1.7B is eligible (>=24 GiB),
+	// use it to preserve exact Devanagari morphology; on 8-23 GiB systems reuse 0.6B.
 	if probedQwen && qwenDeva && len(samples) < SampleRate*22/10 && (models.qwenHi || models.qwen) {
-		if qTxt := stripDisallowedScriptTokens(t.decodeQwen3Hindi(samples, preview), []string{"hi", "en"}); qTxt != "" && !hasUnexpectedScript(qTxt, "hinglish") {
+		if !models.qwenHi && qwenProbeText != "" && !hasUnexpectedScript(qwenProbeText, "hinglish") {
+			return qwenProbeText, "hinglish"
+		}
+		var qRaw string
+		if models.qwenHi {
+			qRaw = t.decodeQwen3Hindi(samples, preview)
+		} else {
+			qRaw = t.decodeQwen3(samples, preview)
+		}
+		if qTxt := stripDisallowedScriptTokens(qRaw, []string{"hi", "en"}); qTxt != "" && !hasUnexpectedScript(qTxt, "hinglish") {
 			return qTxt, "hinglish"
 		}
 	}
@@ -2655,13 +2741,29 @@ func (t *Transcriber) decodeHinglishClause(samples []float32, preview *liveSessi
 		text, heardLang := t.decodeWhisperWithCap(samples, "", "22", preview)
 		normHeard := NormalizeLanguageCode(heardLang)
 		if (normHeard == "hi" || normHeard == "en" || normHeard == "") && text != "" && !hasUnexpectedScript(text, "hinglish") {
+			// Guard against Whisper Turbo collapsing genuine repeated spoken clauses
+			// inside a multi-burst audio chunk into a single phrase.
+			if preview == nil && len(samples) >= 3*SampleRate {
+				if recovered, ok := t.recoverWhisperDroppedSpeech(samples, text, models); ok {
+					return recovered, "hinglish"
+				}
+			}
 			// Guard against Whisper Turbo translating a Hindi/Hinglish clause into broken English.
 			if normHeard == "en" && !containsDevanagari(text) && !containsCommonHinglishLatin(text) && (models.qwenHi || models.qwen) {
 				if !probedQwen {
-					_, qwenDeva = t.qwenSaysPureEnglish(samples, preview)
+					_, qwenDeva, qwenProbeText = t.qwenSaysPureEnglish(samples, preview)
 				}
 				if qwenDeva {
-					if qTxt := stripDisallowedScriptTokens(t.decodeQwen3Hindi(samples, preview), []string{"hi", "en"}); qTxt != "" && !hasUnexpectedScript(qTxt, "hinglish") {
+					if !models.qwenHi && qwenProbeText != "" && !hasUnexpectedScript(qwenProbeText, "hinglish") {
+						return qwenProbeText, "hinglish"
+					}
+					var qRaw string
+					if models.qwenHi {
+						qRaw = t.decodeQwen3Hindi(samples, preview)
+					} else {
+						qRaw = t.decodeQwen3(samples, preview)
+					}
+					if qTxt := stripDisallowedScriptTokens(qRaw, []string{"hi", "en"}); qTxt != "" && !hasUnexpectedScript(qTxt, "hinglish") {
 						return qTxt, "hinglish"
 					}
 				}
@@ -2669,7 +2771,13 @@ func (t *Transcriber) decodeHinglishClause(samples []float32, preview *liveSessi
 			return text, "hinglish"
 		}
 		if models.qwenHi || models.qwen {
-			if qTxt := stripDisallowedScriptTokens(t.decodeQwen3Hindi(samples, preview), []string{"hi", "en"}); qTxt != "" && !hasUnexpectedScript(qTxt, "hinglish") {
+			var qRaw string
+			if models.qwenHi {
+				qRaw = t.decodeQwen3Hindi(samples, preview)
+			} else {
+				qRaw = t.decodeQwen3(samples, preview)
+			}
+			if qTxt := stripDisallowedScriptTokens(qRaw, []string{"hi", "en"}); qTxt != "" && !hasUnexpectedScript(qTxt, "hinglish") {
 				return qTxt, "hinglish"
 			}
 		}
@@ -2707,6 +2815,50 @@ func (t *Transcriber) decodeHinglishClause(samples []float32, preview *liveSessi
 		return hiText, "hinglish"
 	}
 	return text, "hinglish"
+}
+
+func (t *Transcriber) recoverWhisperDroppedSpeech(samples []float32, whisperText string, models commitModelAvailability) (string, bool) {
+	activeSec, bursts := speechTimingEvidence(samples)
+	wCount := len(strings.Fields(whisperText))
+	if activeSec < 2.2 || bursts < 2 || float64(wCount)/activeSec >= 1.55 {
+		return "", false
+	}
+	if models.qwen || models.qwenHi {
+		var qRaw string
+		if models.qwen {
+			qRaw = t.decodeQwen3(samples, nil)
+		} else {
+			qRaw = t.decodeQwen3Hindi(samples, nil)
+		}
+		qTxt := stripDisallowedScriptTokens(qRaw, []string{"hi", "en"})
+		if qTxt != "" && !hasUnexpectedScript(qTxt, "hinglish") && len(strings.Fields(qTxt)) >= max(wCount*2, 6) {
+			return qTxt, true
+		}
+	}
+	subClauses := SplitAtPauses(samples, SampleRate, 10, 2*SampleRate)
+	if len(subClauses) > 1 {
+		var parts []string
+		for _, sub := range subClauses {
+			trimmed := TrimChunkEdges(sub)
+			if len(trimmed) < minCommitSamples {
+				continue
+			}
+			vt, heard := t.vad.TrimWhisperEdges(trimmed)
+			if !heard || len(vt) < minCommitSamples {
+				continue
+			}
+			subTxt, _ := t.decodeWhisperWithCap(vt, "", "22", nil)
+			subTxt = strings.TrimSpace(StripStageTags(DropSilencePhrase(!heard, subTxt)))
+			if subTxt != "" && !hasUnexpectedScript(subTxt, "hinglish") {
+				parts = append(parts, subTxt)
+			}
+		}
+		joined := strings.Join(parts, " ")
+		if len(strings.Fields(joined)) >= max(wCount*2, 6) {
+			return joined, true
+		}
+	}
+	return "", false
 }
 
 func (t *Transcriber) decodeCTC(samples []float32) string {
@@ -2827,8 +2979,16 @@ func (t *Transcriber) Stop() string {
 	buf := t.buf
 	t.buf = t.buf[:0]
 	defer func() {
+		t.activeSession.Store(false)
 		if len(t.sessionWords) > 0 {
 			t.SetSessionVocabulary(nil)
+		}
+		if !t.closed.Load() {
+			if memoryPressureLevel() >= 2 {
+				t.schedulePressureUnload()
+			} else {
+				t.scheduleIdleTimers()
+			}
 		}
 	}()
 
@@ -3459,22 +3619,185 @@ func (t *Transcriber) postProcessText(text, lang, ctcHint string, partial bool) 
 	return strings.TrimSpace(text)
 }
 
+// SetIdleUnloadDelays overrides the light and deep inactivity timeouts (<= 0 disables that timer).
+func (t *Transcriber) SetIdleUnloadDelays(light, deep time.Duration) {
+	t.idleMu.Lock()
+	t.idleTimeout = light
+	t.deepIdleTimeout = deep
+	t.idleMu.Unlock()
+	if !t.activeSession.Load() && !t.closed.Load() {
+		t.scheduleIdleTimers()
+	}
+}
+
+func (t *Transcriber) cancelIdleTimers() {
+	t.idleMu.Lock()
+	t.idleGen++
+	if t.idleTimer != nil {
+		t.idleTimer.Stop()
+		t.idleTimer = nil
+	}
+	if t.deepIdleTimer != nil {
+		t.deepIdleTimer.Stop()
+		t.deepIdleTimer = nil
+	}
+	t.idleMu.Unlock()
+}
+
+func (t *Transcriber) scheduleIdleTimers() {
+	t.idleMu.Lock()
+	defer t.idleMu.Unlock()
+	t.idleGen++
+	gen := t.idleGen
+	if t.idleTimer != nil {
+		t.idleTimer.Stop()
+		t.idleTimer = nil
+	}
+	if t.deepIdleTimer != nil {
+		t.deepIdleTimer.Stop()
+		t.deepIdleTimer = nil
+	}
+	if t.closed.Load() || t.activeSession.Load() {
+		return
+	}
+	if t.idleTimeout > 0 {
+		t.idleTimer = time.AfterFunc(t.idleTimeout, func() {
+			t.unloadIdleIfGen(gen, false)
+		})
+	}
+	if t.deepIdleTimeout > 0 {
+		t.deepIdleTimer = time.AfterFunc(t.deepIdleTimeout, func() {
+			t.unloadIdleIfGen(gen, true)
+		})
+	}
+}
+
+func (t *Transcriber) schedulePressureUnload() {
+	t.idleMu.Lock()
+	gen := t.idleGen
+	closed := t.closed.Load()
+	t.idleMu.Unlock()
+	if closed {
+		return
+	}
+	time.AfterFunc(50*time.Millisecond, func() {
+		t.unloadIdleIfGen(gen, true)
+	})
+}
+
+func (t *Transcriber) unloadIdleIfGen(gen uint64, deep bool) {
+	t.idleMu.Lock()
+	stale := t.closed.Load() || t.activeSession.Load() || gen != t.idleGen
+	t.idleMu.Unlock()
+	if stale {
+		return
+	}
+	t.UnloadIdle(deep)
+}
+
+// UnloadIdle releases heavy offline recognizers (and optionally the online
+// streaming previewer when deep is true) while keeping Silero VAD resident.
+// Safe to call concurrently; no-ops if a dictation session is active.
+func (t *Transcriber) UnloadIdle(deep bool) {
+	t.idleMu.Lock()
+	if t.closed.Load() || t.activeSession.Load() {
+		t.idleMu.Unlock()
+		return
+	}
+	t.idleWg.Add(1)
+	t.idleMu.Unlock()
+	defer t.idleWg.Done()
+
+	t.offlineMu.Lock()
+	if t.closed.Load() || t.activeSession.Load() {
+		t.offlineMu.Unlock()
+		return
+	}
+	t.slidMu.Lock()
+	unloadedHeavy := t.parakeet.rec != nil || t.whisper.rec != nil || t.qwen3.rec != nil || t.qwen3Hi.rec != nil || t.slid != nil
+	t.parakeet.unloadOn(t.native)
+	t.whisper.unloadOn(t.native)
+	t.qwen3.unloadOn(t.native)
+	t.qwen3Hi.unloadOn(t.native)
+	if t.slid != nil {
+		slid := t.slid
+		t.native.do(func() {
+			slid.close()
+		})
+		t.slid = nil
+	}
+	t.slidAttempted = false
+	if unloadedHeavy && t.native != nil {
+		prev := t.native
+		t.native = newNativeThread()
+		t.slidMu.Unlock()
+		t.offlineMu.Unlock()
+		prev.close()
+	} else {
+		t.slidMu.Unlock()
+		t.offlineMu.Unlock()
+	}
+	if deep {
+		t.onlineMu.Lock()
+		if !t.activeSession.Load() && !t.closed.Load() && t.online != nil && t.stream == nil && t.chunks == nil {
+			sherpa.DeleteOnlineRecognizer(t.online)
+			t.online = nil
+		}
+		t.onlineMu.Unlock()
+	}
+	if unloadedHeavy || deep {
+		releaseRuntimeMemoryToOS()
+	}
+}
+
+func (t *Transcriber) startAsyncWarm() {
+	t.idleMu.Lock()
+	if t.closed.Load() {
+		t.idleMu.Unlock()
+		return
+	}
+	gen := t.idleGen
+	t.warmWg.Add(1)
+	t.idleMu.Unlock()
+	go func() {
+		defer t.warmWg.Done()
+		t.offlineMu.Lock()
+		defer t.offlineMu.Unlock()
+		t.idleMu.Lock()
+		abort := t.closed.Load() || !t.activeSession.Load() || gen != t.idleGen
+		t.idleMu.Unlock()
+		if abort {
+			return
+		}
+		t.warmPackModels()
+	}()
+}
+
 // Close releases all recognizers.
 func (t *Transcriber) Close() {
-	t.closed = true
+	t.idleMu.Lock()
+	t.closed.Store(true)
+	t.idleGen++
+	if t.idleTimer != nil {
+		t.idleTimer.Stop()
+		t.idleTimer = nil
+	}
+	if t.deepIdleTimer != nil {
+		t.deepIdleTimer.Stop()
+		t.deepIdleTimer = nil
+	}
+	t.idleMu.Unlock()
 	t.Cancel()
+	t.warmWg.Wait()
+	t.idleWg.Wait()
+	t.onlineMu.Lock()
 	if t.online != nil {
 		sherpa.DeleteOnlineRecognizer(t.online)
 		t.online = nil
 	}
+	t.onlineMu.Unlock()
 	t.offlineMu.Lock()
-	if t.offline != nil {
-		off := t.offline
-		t.native.do(func() {
-			sherpa.DeleteOfflineRecognizer(off)
-		})
-		t.offline = nil
-	}
+	t.whisper.setDirOn(t.native, "")
 	t.parakeet.setDirOn(t.native, "")
 	t.qwen3.setDirOn(t.native, "")
 	t.qwen3Hi.setDirOn(t.native, "")

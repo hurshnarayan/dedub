@@ -195,4 +195,22 @@ func TestAutoLanguageCodeSwitchPreservesAllSpeech(t *testing.T) {
 			t.Fatalf("expected opening Hinglish and trailing English preserved, got %q", gotText)
 		}
 	})
+
+	t.Run("FAIL-008_intentional_spoken_repetitions", func(t *testing.T) {
+		hinglishDir := filepath.Clean(filepath.Join("..", "..", "..", "tests", "hinglish"))
+		clip, rate := loadTestWAVPCM16(t, filepath.Join(hinglishDir, "code-switch-01.wav"))
+		const reps = 8
+		repeated := make([]float32, 0, len(clip)*reps)
+		for i := 0; i < reps; i++ {
+			repeated = append(repeated, clip...)
+		}
+		if err := tr.SetLanguage("hinglish"); err != nil {
+			t.Fatal(err)
+		}
+		gotText, _ := runAutoClip(tr, repeated, rate)
+		count := strings.Count(strings.ToLower(gotText), "dinner mein kya hai")
+		if count != reps {
+			t.Fatalf("expected %d spoken repetitions preserved in Hinglish, got %d (%q)", reps, count, gotText)
+		}
+	})
 }

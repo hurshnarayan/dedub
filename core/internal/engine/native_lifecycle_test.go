@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -122,8 +123,8 @@ func TestEuropeanAutoLaunchDefersLargeQwen(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(tr.Close)
-	if tr.qwen3Hi.attempted || tr.qwen3.attempted || tr.slid == nil {
-		t.Fatal("European Auto should warm SLID and leave Qwen models unloaded")
+	if tr.qwen3Hi.attempted || tr.qwen3.attempted || tr.whisper.attempted || tr.slid == nil {
+		t.Fatal("European Auto should warm SLID and leave Qwen and Whisper models unloaded")
 	}
 	samples, rate := loadTestWAVPCM16(t, filepath.Join("..", "..", "..", "tests", "auto", "01_en_us_dinner.wav"))
 	samples = Resample(samples, rate, SampleRate)
@@ -135,9 +136,17 @@ func TestEuropeanAutoLaunchDefersLargeQwen(t *testing.T) {
 	if err := tr.SetAllowedLanguages([]string{"en", "hi"}); err != nil {
 		t.Fatal(err)
 	}
+	if tr.qwen3.rec == nil || tr.qwen3Hi.rec != nil {
+		t.Fatal("switching Auto to [en, hi] should warm Qwen3-0.6B and defer Qwen3-1.7B until Hindi speech")
+	}
+	hiProbe, hiProbeRate := loadTestWAVPCM16(t, filepath.Join("..", "..", "..", "tests", "hi", "dictation-01.wav"))
+	gotProbe, probeLang := runAutoClip(tr, hiProbe, hiProbeRate)
+	if !containsDevanagari(gotProbe) || probeLang != "hi" {
+		t.Fatalf("expected Hindi in Auto [en, hi], got %q (%s)", gotProbe, probeLang)
+	}
 	loaded := tr.qwen3Hi.rec
 	if loaded == nil {
-		t.Fatal("switching Auto to include Hindi did not warm large Qwen")
+		t.Fatal("speaking Hindi in Auto [en, hi] did not load large Qwen on demand")
 	}
 	if err := tr.SetAllowedLanguages([]string{"en", "hi"}); err != nil {
 		t.Fatal(err)
@@ -154,8 +163,8 @@ func TestEuropeanAutoLaunchDefersLargeQwen(t *testing.T) {
 	if err := tr.SetLanguage("hi"); err != nil {
 		t.Fatal(err)
 	}
-	if tr.qwen3Hi.rec == nil || tr.qwen3.rec == nil {
-		t.Fatal("switching back to Hindi did not reload Qwen models")
+	if tr.qwen3Hi.rec == nil && tr.qwen3.rec == nil {
+		t.Fatal("switching back to Hindi did not reload the active Qwen model")
 	}
 	hiSamples, hiRate := loadTestWAVPCM16(t, filepath.Join("..", "..", "..", "tests", "hi", "dictation-01.wav"))
 	gotHi, _ := runAutoClip(tr, hiSamples, hiRate)
@@ -249,8 +258,11 @@ func TestReconfigureModelsWithPendingPreview(t *testing.T) {
 	if err := tr.SetLanguage("hi"); err != nil {
 		t.Fatal(err)
 	}
-	if tr.qwen3.dir != "" && tr.qwen3.rec == nil || tr.qwen3Hi.dir != "" && tr.qwen3Hi.rec == nil {
-		t.Fatal("selecting Hindi did not warm the installed Qwen models")
+	if tr.qwen3Hi.dir != "" && tr.qwen3Hi.rec == nil {
+		t.Fatal("selecting Hindi did not warm Qwen3-1.7B")
+	}
+	if tr.qwen3Hi.dir == "" && tr.qwen3.dir != "" && tr.qwen3.rec == nil {
+		t.Fatal("selecting Hindi did not warm fallback Qwen3-0.6B")
 	}
 	samples, rate := loadTestWAVPCM16(t, filepath.Join("..", "..", "..", "tests", "hi", "dictation-01.wav"))
 	tr.Begin()
@@ -280,4 +292,59 @@ func TestReconfigureModelsWithPendingPreview(t *testing.T) {
 			t.Fatal("selecting European-only Auto did not warm language identification")
 		}
 	}
+}
+
+func TestIdleUnloadReleasesHeavyModelsAndBeginRewarms(t *testing.T) {
+	models := filepath.Join("..", "..", "..", "models")
+	if ResolveParakeetDir(models, "auto", DetectHardware()) == "" {
+		t.Skip("Parakeet model unavailable")
+	}
+	tr, err := New(models)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(tr.Close)
+	if tr.parakeet.rec == nil || tr.whisper.rec != nil || tr.online == nil {
+		t.Fatalf("expected English launch to warm Parakeet+online and defer Whisper (parakeet=%v whisper=%v online=%v)",
+			tr.parakeet.rec != nil, tr.whisper.rec != nil, tr.online != nil)
+	}
+
+	// Light idle unload frees heavy offline models while keeping streaming online preview hot.
+	tr.UnloadIdle(false)
+	if tr.parakeet.rec != nil || tr.whisper.rec != nil || tr.online == nil {
+		t.Fatalf("light idle unload did not release offline models while keeping online preview (parakeet=%v online=%v)",
+			tr.parakeet.rec != nil, tr.online != nil)
+	}
+
+	// Deep idle unload also releases online recognizer; Begin() rewarms synchronously/async without losing audio.
+	tr.UnloadIdle(true)
+	if tr.online != nil {
+		t.Fatal("deep idle unload did not release online recognizer")
+	}
+
+	samples, rate := loadTestWAVPCM16(t, filepath.Join("..", "..", "..", "tests", "en", "0.wav"))
+	got, _ := runAutoClip(tr, samples, rate)
+	if !strings.Contains(strings.ToLower(got), "yellow lamps") {
+		t.Fatalf("post-idle dictation dropped or corrupted speech: %q", got)
+	}
+	if tr.parakeet.rec == nil || tr.online == nil {
+		t.Fatal("Begin/Stop did not rewarm primary English models after deep idle unload")
+	}
+
+	// Real timer expiry triggers idle unload safely when inactive.
+	tr.SetIdleUnloadDelays(25*time.Millisecond, 60*time.Millisecond)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		tr.offlineMu.Lock()
+		parakeetNil := tr.parakeet.rec == nil
+		tr.offlineMu.Unlock()
+		tr.onlineMu.Lock()
+		onlineNil := tr.online == nil
+		tr.onlineMu.Unlock()
+		if parakeetNil && onlineNil {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatal("inactivity timers did not unload idle models within deadline")
 }

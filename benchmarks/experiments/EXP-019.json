@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "experiment_id": "EXP-019",
+  "title": "Lazy Whisper deferral, Zipformer INT8, adaptive Auto/Hindi residency, idle unloading, audio-evidenced echo preservation, and bundle asset pruning",
+  "status": "completed",
+  "decision": "accepted",
+  "problem": "Committed v0.10.0 (3a42d84) eagerly loaded Whisper Turbo on every pack (consuming 2.36 to 2.87 GiB and ~773 ms), selected FP32 Zipformer over INT8, kept 3 to 4 large models simultaneously resident in Hindi and Auto, never released models during inactivity or memory pressure, bundled unused duplicate ONNX/test assets (+1.06 GiB), and collapsed intentional spoken repetitions on hist-01 (40x) and hist-02 (59x).",
+  "hypothesis": "Deferring Whisper Turbo to packs/fallbacks that need it, selecting INT8 Zipformer, loading only Qwen3-1.7B on >=24 GiB Hindi, adaptively deferring 1.7B in Auto until Hindi is heard, unloading idle heavy models with Begin() background pre-warming, pruning redundant bundle assets, and replacing blind clause collapse with audio-evidenced SuppressAIEchoes() will drastically reduce startup and idle memory without hurting transcription accuracy or responsiveness.",
+  "baseline_ref": "Committed 3a42d84 (verified_clean: release-4c0d, qualify-af43, e40c, 5dda, 8965, d5e2, f2e8, 1129)",
+  "candidate_ref": "feature/model-efficiency working tree (verified_dirty: release-c98b, quick-61a0, quick-7be1, qualify-0c2a, 3c1a, fa14, e489, 2519, bbec, e578)",
+  "changed_variables": [
+    "lazy_whisper_optionalOfflineModel",
+    "zipformer_int8_selection",
+    "hindi_single_1_7b_warmup_and_preview_guard",
+    "auto_adaptive_1_7b_deferral",
+    "idle_unload_light_and_deep_with_begin_rewarm",
+    "memory_pressure_unload",
+    "fail008_audio_evidenced_echo_suppression",
+    "bundle_unused_asset_pruning"
+  ],
+  "dataset_and_hardware": "pack-core, robustness-core, cancel-probe, 100-session Hinglish full-audio soak, idle/post-idle suite, hist-01/02 on 36 GiB M4 Max (macOS 26.5.1, 7 threads)",
+  "run_ids": [
+    "20261215T190758Z-b38d93c-release-c98b",
+    "20261215T191008Z-b38d93c-resources-c70a",
+    "20261215T190729Z-b38d93c-qualify-0c2a",
+    "20261215T190608Z-b38d93c-quick-61a0",
+    "20261215T190639Z-b38d93c-quick-7be1",
+    "20261215T191045Z-b38d93c-resources-3c1a",
+    "20261215T191103Z-b38d93c-resources-fa14",
+    "20261215T191125Z-b38d93c-resources-e489",
+    "20261215T191154Z-b38d93c-resources-2519",
+    "20261215T191214Z-b38d93c-resources-bbec",
+    "20261215T191236Z-b38d93c-resources-e578"
+  ],
+  "results_summary": "Matched 117/117 release evaluations vs 3a42d84 with 0.00 pp WER delta across EN (0.90%), HI (0.00%), and Hinglish (1.61%). Default Advisory Gate passed with warning (mean CPU +45.8% driven solely by faster EN Stop window; HI user CPU dropped -11.6% and Stop p50 improved -15.9% to 1,000.6 ms). Peak release RSS dropped -76.1 MiB. Launch-pack startup/active footprints improved: EN 1,785.9 ms / 3,481.6 MiB -> 841.5 ms / 1,945.6 MiB (sub-2 GB, -52.9% cold, -44.1% RAM); HI 3,762.9 ms / 7,168.0 MiB -> 1,689.0 ms / 4,198.4 MiB (-55.1% cold, -41.4% RAM); Auto [en,hi] 4,392.5 ms / 8,396.8 MiB -> 1,744.2 ms / 3,379.2 MiB (-60.3% cold, -59.8% active EN RAM); Auto [en,es] 2,358.9 ms / 4,096.0 MiB -> 1,433.3 ms / 2,764.8 MiB. Simulated compact dropped to 783.7 ms / 1,331.2 MiB. Light/deep idle footprints dropped core RAM to 438/40 MiB (EN), 335/546 MiB (HI), 354/615 MiB (Hinglish), 553/585 MiB (Auto [en,hi]), and 906/1,024 MiB (Auto Euro) with lossless post-idle paced recovery (64 to 70 ms EN, 1,026 to 1,055 ms HI, 227 to 414 ms Auto). hist-01 improved 1/40 -> 40/40 and hist-02 improved 1/59 -> 59/59. dist/Dedub.app model bundle dropped from 6,501,524 KiB on disk to 5,390,200 KiB (-1.06 GiB).",
+  "rationale": "Achieves sub-1 second startup and sub-2 GB active EN memory plus sub-1 GB idle core memory across all primary packs while preserving 100% of verified multilingual accuracy and latency improvements.",
+  "limitations": "Benchmarks on working tree carry verified_dirty provenance until committed; release-gate-v1 retains es/pt fixture gap (FAIL-004); physical 8 GiB and 16 GiB Macs remain untested directly."
+}

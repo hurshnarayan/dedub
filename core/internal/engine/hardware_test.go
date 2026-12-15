@@ -206,3 +206,14 @@ func TestResolveQwen3HiDirAndExternalDataCheck(t *testing.T) {
 		t.Fatalf("stripQwenASRPrefix failed: %q", got)
 	}
 }
+
+func TestIdleUnloadDelaysByRAMTier(t *testing.T) {
+	const gib = uint64(1 << 30)
+	l8, d8 := (HardwareProfile{TotalRAMBytes: 8 * gib}).IdleUnloadDelays()
+	l16, d16 := (HardwareProfile{TotalRAMBytes: 16 * gib}).IdleUnloadDelays()
+	l36, d36 := (HardwareProfile{TotalRAMBytes: 36 * gib}).IdleUnloadDelays()
+	if !(l8 < l16 && l16 < l36 && d8 < d16 && d16 < d36) {
+		t.Fatalf("expected shorter idle unload delays on lower-RAM Macs, got 8G=(%s,%s) 16G=(%s,%s) 36G=(%s,%s)",
+			l8, d8, l16, d16, l36, d36)
+	}
+}
