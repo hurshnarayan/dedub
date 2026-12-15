@@ -52,6 +52,14 @@ func main() {
 		err = cmdOverview(repoRoot, localRoot, args)
 	case "import-stabilization":
 		err = cmdImportStab(repoRoot, localRoot, args)
+	case "import-historical":
+		err = cmdImportHistorical(repoRoot, localRoot, args)
+	case "public-report":
+		err = cmdPublicReport(repoRoot, localRoot, args)
+	case "internal-report":
+		err = cmdInternalReport(repoRoot, localRoot, args)
+	case "release":
+		err = cmdRelease(repoRoot, localRoot, args)
 	case "register-dataset":
 		err = cmdRegisterDataset(repoRoot, localRoot, args)
 	case "cancel-probe":
@@ -85,8 +93,12 @@ Subcommands:
   query                 Targeted engineering query (--worst, --failures, --bottlenecks, --experiments, --coverage)
   overview              Regenerate compact benchmarks/OVERVIEW.md
   report <run-id>       Regenerate summary.json/summary.csv (and optional release summary)
+  internal-report       Generate sanitized internal release Markdown report
+  public-report         Generate allowlisted public JSON/Markdown report
+  release               Execute controlled release evaluation pipeline and reports
   register-dataset      Register an external JSONL manifest without copying media into Git
   cancel-probe          Verify start -> audio -> cancel -> start -> silence emits zero leak
+  import-historical     Import v0.9.0 / v0.9.1 aggregate summaries (labeled aggregate-only)
   import-stabilization  Import v0.10.0 stabilization artifacts into local/imported & releases`)
 }
 
@@ -789,6 +801,102 @@ func cmdOverview(repoRoot, localRoot string, args []string) error {
 		raw, err := os.ReadFile(outPath)
 		if err == nil {
 			fmt.Print(string(raw))
+		}
+	}
+	return nil
+}
+
+func cmdImportHistorical(repoRoot, localRoot string, args []string) error {
+	fs := flag.NewFlagSet("import-historical", flag.ExitOnError)
+	_ = fs.Parse(args)
+	ids, err := bench.ImportHistoricalReleases(repoRoot, localRoot)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Imported %d aggregate historical releases:\n", len(ids))
+	for _, id := range ids {
+		fmt.Printf("  - %s\n", id)
+	}
+	return nil
+}
+
+func cmdPublicReport(repoRoot, localRoot string, args []string) error {
+	fs := flag.NewFlagSet("public-report", flag.ExitOnError)
+	asJSON := fs.Bool("json", false, "output paths JSON")
+	_ = fs.Parse(args)
+	paths, err := bench.GeneratePublicReport(repoRoot, localRoot)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		b, _ := json.MarshalIndent(paths, "", "  ")
+		fmt.Println(string(b))
+		return nil
+	}
+	fmt.Printf("Generated public reports (privacy-checked):\n  - %s\n  - %s\n", paths.JSONPath, paths.MarkdownPath)
+	return nil
+}
+
+func cmdInternalReport(repoRoot, localRoot string, args []string) error {
+	fs := flag.NewFlagSet("internal-report", flag.ExitOnError)
+	baseID := fs.String("baseline", "", "baseline run ID for comparison & gates")
+	candID := fs.String("candidate", "", "candidate run ID (defaults to latest release summary)")
+	_ = fs.Parse(args)
+	outPath, err := bench.GenerateInternalReleaseReport(repoRoot, localRoot, *baseID, *candID)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Generated internal release report: %s\n", outPath)
+	return nil
+}
+
+func cmdRelease(repoRoot, localRoot string, args []string) error {
+	fs := flag.NewFlagSet("release", flag.ExitOnError)
+	binPath := fs.String("bin", "dedub-core", "path to dedub-core executable")
+	modelsDir := fs.String("models", "models", "models directory")
+	packsDir := fs.String("packs", "packs", "packs directory")
+	baseID := fs.String("baseline", "", "baseline run ID")
+	level := fs.String("level", "release", "benchmark level (quick, regression, full, release)")
+	reps := fs.Int("reps", 3, "repetitions per recording")
+	warmup := fs.Int("warmup", 1, "warm-up clips per configuration")
+	trace := fs.Bool("trace", false, "capture per-chunk traces.jsonl")
+	dryRun := fs.Bool("dry-run", false, "plan release workflow without running inference")
+	publish := fs.Bool("publish-summary", false, "export candidate summary to benchmarks/releases/")
+	asJSON := fs.Bool("json", false, "output JSON")
+	_ = fs.Parse(args)
+
+	res, err := bench.RunReleaseWorkflow(bench.ReleaseOptions{
+		RepoRoot:       repoRoot,
+		LocalRoot:      localRoot,
+		BinaryPath:     *binPath,
+		ModelsDir:      *modelsDir,
+		PacksDir:       *packsDir,
+		BaselineRunID:  *baseID,
+		Level:          *level,
+		Repetitions:    *reps,
+		WarmupClips:    *warmup,
+		TraceEnabled:   *trace,
+		DryRun:         *dryRun,
+		PublishSummary: *publish,
+	})
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		b, _ := json.MarshalIndent(res, "", "  ")
+		fmt.Println(string(b))
+		return nil
+	}
+	fmt.Printf("Release Workflow (dry_run=%v): valid=%v planned=%d baseline=%s candidate=%s\n",
+		res.DryRun, res.ValidationValid, res.PlannedTasks, res.BaselineRunID, res.CandidateRunID)
+	if res.CandidateRunID != "" {
+		fmt.Printf("  Default Gate: %s (exit %d) | Release Gate: %s (exit %d)\n",
+			res.DefaultGateStatus, res.DefaultExitCode, res.ReleaseGateStatus, res.ReleaseExitCode)
+		if res.InternalReport != "" {
+			fmt.Printf("  Internal Report: %s\n", res.InternalReport)
+		}
+		if res.PublicReports != nil {
+			fmt.Printf("  Public Reports: %s, %s\n", res.PublicReports.JSONPath, res.PublicReports.MarkdownPath)
 		}
 	}
 	return nil

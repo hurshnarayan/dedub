@@ -191,6 +191,7 @@ func findLatestResourceReport(localRoot string) *ResourceStabilityReport {
 		return nil
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() > entries[j].Name() })
+	var fallback *ResourceStabilityReport
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
@@ -201,10 +202,16 @@ func findLatestResourceReport(localRoot string) *ResourceStabilityReport {
 		}
 		var rep ResourceStabilityReport
 		if json.Unmarshal(raw, &rep) == nil {
-			return &rep
+			if rep.Hardware.Kind != "simulated_policy" && rep.QualityMode != "compact" {
+				return &rep
+			}
+			if fallback == nil {
+				cp := rep
+				fallback = &cp
+			}
 		}
 	}
-	return nil
+	return fallback
 }
 
 func findLatestTracedRun(localRoot string) string {

@@ -364,6 +364,7 @@ type ResultRecord struct {
 	TruncationWarning   bool                 `json:"truncation_warning,omitempty"`
 	Latency             LatencyMetrics       `json:"latency_ms"`
 	Resources           ResourceMetrics      `json:"resources,omitempty"`
+	ExtraMetrics        map[string]float64   `json:"extra_metrics,omitempty"`
 	Warnings            []string             `json:"warnings,omitempty"`
 }
 

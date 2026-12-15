@@ -78,28 +78,48 @@ type DetailedScores struct {
 	Coverage   ReferenceCoverage  `json:"coverage"`
 }
 
+// ScoreOptions customizes script-aware tokenization and normalization for
+// arbitrary future languages and writing systems.
+type ScoreOptions struct {
+	Language             string
+	TokenizationStrategy string // "", "auto_script", "whitespace", "char_cluster"
+}
+
 // Compare scores the same transcript pair under each methodology without
 // transliterating either string or erasing distinctions within words.
 func Compare(reference, hypothesis string) Scores {
+	return CompareWithOptions(reference, hypothesis, ScoreOptions{})
+}
+
+// CompareWithOptions scores a transcript pair using configurable tokenization
+// (defaulting to auto_script, which preserves whitespace tokens on spaced
+// scripts and segments non-space-delimited CJK/Thai/Southeast-Asian clusters).
+func CompareWithOptions(reference, hypothesis string, opts ScoreOptions) Scores {
 	ref := canonicalText(reference)
 	hyp := canonicalText(hypothesis)
 	return Scores{
-		Strict:     countEdits(ref, hyp),
-		Normalized: countEdits(normalizedText(ref), normalizedText(hyp)),
-		Legacy:     countEdits(legacyText(reference), legacyText(hypothesis)),
+		Strict:     countEditsOpts(ref, hyp, opts),
+		Normalized: countEditsOpts(normalizedText(ref), normalizedText(hyp), opts),
+		Legacy:     countEditsOpts(legacyText(reference), legacyText(hypothesis), opts),
 	}
 }
 
 // CompareDetailed computes strict, normalized, and legacy edit counts together
 // with exact S/I/D decomposition and Normalized reference coverage spans.
 func CompareDetailed(reference, hypothesis string) DetailedScores {
+	return CompareDetailedWithOptions(reference, hypothesis, ScoreOptions{})
+}
+
+// CompareDetailedWithOptions computes strict, normalized, and legacy edit
+// counts using pluggable tokenization/language options.
+func CompareDetailedWithOptions(reference, hypothesis string, opts ScoreOptions) DetailedScores {
 	ref := canonicalText(reference)
 	hyp := canonicalText(hypothesis)
 	normRef := normalizedText(ref)
 	normHyp := normalizedText(hyp)
-	normCounts, cov := countDetailedEdits(normRef, normHyp)
-	strictCounts, _ := countDetailedEdits(ref, hyp)
-	legacyCounts, _ := countDetailedEdits(legacyText(reference), legacyText(hypothesis))
+	normCounts, cov := countDetailedEditsOpts(normRef, normHyp, opts)
+	strictCounts, _ := countDetailedEditsOpts(ref, hyp, opts)
+	legacyCounts, _ := countDetailedEditsOpts(legacyText(reference), legacyText(hypothesis), opts)
 	return DetailedScores{
 		Strict:     strictCounts,
 		Normalized: normCounts,
@@ -114,20 +134,20 @@ func NormalizeForEval(s string) string {
 	return normalizedText(canonicalText(s))
 }
 
-func countEdits(reference, hypothesis string) EditCounts {
-	words := strings.Fields(reference)
+func countEditsOpts(reference, hypothesis string, opts ScoreOptions) EditCounts {
+	words := tokenizeForWER(reference, opts)
 	chars := []rune(reference)
 	return EditCounts{
-		WordEdits: levenshtein(words, strings.Fields(hypothesis)),
+		WordEdits: levenshtein(words, tokenizeForWER(hypothesis, opts)),
 		RefWords:  len(words),
 		CharEdits: levenshtein(chars, []rune(hypothesis)),
 		RefChars:  len(chars),
 	}
 }
 
-func countDetailedEdits(reference, hypothesis string) (DetailedEditCounts, ReferenceCoverage) {
-	refWords := strings.Fields(reference)
-	hypWords := strings.Fields(hypothesis)
+func countDetailedEditsOpts(reference, hypothesis string, opts ScoreOptions) (DetailedEditCounts, ReferenceCoverage) {
+	refWords := tokenizeForWER(reference, opts)
+	hypWords := tokenizeForWER(hypothesis, opts)
 	refChars := []rune(reference)
 	hypChars := []rune(hypothesis)
 
@@ -228,6 +248,92 @@ func alignTokens[T comparable](ref, hyp []T) (subs, ins, dels, exact int, subIdx
 		}
 	}
 	return subs, ins, dels, exact, subIdx, delSpans
+}
+
+// TokenizeForWER splits canonical/normalized text according to strategy
+// ("auto_script" default, "whitespace", or "char_cluster"). In auto_script
+// mode, spaced scripts behave identically to strings.Fields while unspaced
+// scripts (CJK Han, Hiragana, Katakana, Thai, Lao, Khmer, Myanmar) segment into
+// base+mark clusters so mixed and non-space languages score accurately.
+func TokenizeForWER(s string, strategy string) []string {
+	return tokenizeForWER(s, ScoreOptions{TokenizationStrategy: strategy})
+}
+
+func tokenizeForWER(s string, opts ScoreOptions) []string {
+	strategy := strings.ToLower(strings.TrimSpace(opts.TokenizationStrategy))
+	if strategy == "whitespace" {
+		return strings.Fields(s)
+	}
+	if strategy == "char_cluster" {
+		return splitClusters(s, false)
+	}
+	// Default: "auto_script" (also checks unspaced language codes cleanly).
+	fields := strings.Fields(s)
+	hasUnspaced := false
+	for _, f := range fields {
+		for _, r := range f {
+			if isUnspacedScriptRune(r) {
+				hasUnspaced = true
+				break
+			}
+		}
+		if hasUnspaced {
+			break
+		}
+	}
+	if !hasUnspaced {
+		return fields
+	}
+	var out []string
+	for _, f := range fields {
+		out = append(out, splitClusters(f, true)...)
+	}
+	return out
+}
+
+func isUnspacedScriptRune(r rune) bool {
+	return unicode.In(r,
+		unicode.Han,
+		unicode.Hiragana,
+		unicode.Katakana,
+		unicode.Thai,
+		unicode.Lao,
+		unicode.Khmer,
+		unicode.Myanmar,
+	)
+}
+
+func splitClusters(s string, keepSpacedRuns bool) []string {
+	var tokens []string
+	var buf strings.Builder
+	flushBuf := func() {
+		if buf.Len() > 0 {
+			tokens = append(tokens, buf.String())
+			buf.Reset()
+		}
+	}
+	runes := []rune(s)
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		if unicode.IsSpace(r) {
+			flushBuf()
+			continue
+		}
+		if !keepSpacedRuns || isUnspacedScriptRune(r) {
+			flushBuf()
+			var cl strings.Builder
+			cl.WriteRune(r)
+			for i+1 < len(runes) && (unicode.IsMark(runes[i+1]) || runes[i+1] == '\u200c' || runes[i+1] == '\u200d') {
+				i++
+				cl.WriteRune(runes[i])
+			}
+			tokens = append(tokens, cl.String())
+		} else {
+			buf.WriteRune(r)
+		}
+	}
+	flushBuf()
+	return tokens
 }
 
 func canonicalText(s string) string {

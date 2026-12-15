@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "failure_id": "FAIL-006",
+  "title": "Unresolved 10-session Hinglish RSS growth (+1,450 MiB across iter 1 to iter 10)",
+  "status": "open",
+  "severity": "high",
+  "category": "memory_growth",
+  "origin_layer": "inference",
+  "first_affected_version": "v0.10.0",
+  "run_id": "20261214T234523Z-2cc51b3-resources-9e76",
+  "recording_id": "tests/hinglish/code-switch-01.wav",
+  "config_id": "hinglish/auto",
+  "observed_behavior": "During the 10-session Hinglish resource stability run, RSS climbed from 9,698.5 MiB after warmup to 10,009.4 MiB at iteration 1 and 11,148.6 MiB at iteration 10 (+1,450.14 MiB), while Go heap stayed flat at 2.76 MB. By contrast, en, hi, and auto remained near 9,406 MiB to 9,476 MiB over 10 sessions.",
+  "expected_behavior": "RSS should plateau after Whisper Turbo and Hinglish path warmup without unbounded per-session native growth.",
+  "supporting_evidence": [
+    "run:20261214T234523Z-2cc51b3-resources-9e76"
+  ],
+  "suspected_cause": "Unresolved native allocator retention, KV/decoder state accumulation, or mmap working-set expansion on repeated Whisper Large v3 Turbo auto-detect invocations. Explicitly kept open as an unresolved engineering finding rather than a confirmed memory leak until >=25-100 session Hinglish vmmap stability tests establish whether RSS plateaus."
+}

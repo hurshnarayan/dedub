@@ -1,0 +1,4 @@
+run_id,version,git_commit,config_id,language,pacing,evaluations,unique_audio,ok_count,failed_count,ref_words,norm_wer_pct,norm_cer_pct,strict_wer_pct,legacy_wer_pct,lid_correct,lid_tested,stop_median_ms,stop_mean_ms,wall_median_ms,mean_wall_rtf,mean_stop_ratio,sampled_peak_rss_mib
+hist-v0.9.1-aggregate-report,v0.9.1,72e5993,hist-v0.9.1-en-15clip,en,unpaced,15,15,15,0,0,,,,,0,0,0.00,250.00,0.00,0.0000,0.0000,
+hist-v0.9.1-aggregate-report,v0.9.1,72e5993,hist-v0.9.1-hi-7clip,hi,unpaced,7,7,7,0,0,,,,,0,0,0.00,1261.00,0.00,0.0000,0.0000,
+hist-v0.9.1-aggregate-report,v0.9.1,72e5993,hist-v0.9.1-auto-9clip,auto,unpaced,9,9,9,0,0,,,,,9,9,0.00,785.00,0.00,0.0000,0.0000,

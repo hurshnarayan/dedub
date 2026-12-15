@@ -202,3 +202,21 @@ func TestCompareDetailedMatchesCompare(t *testing.T) {
 		t.Fatalf("unexpected insertion coverage: %+v", insCov)
 	}
 }
+
+func TestScriptAwareNonSpaceTokenization(t *testing.T) {
+	// Japanese mixed with Latin: 1 mismatch in unspaced Tokyo/Osaka phrase is 1/6 edits, not 1/1.
+	jp := CompareDetailed("東京でhelloを話", "大阪でhelloを話")
+	if jp.Normalized.RefWords != 6 || jp.Normalized.WordEdits != 2 {
+		t.Fatalf("expected 2/6 edits for Japanese mixed utterance, got %+v", jp.Normalized)
+	}
+	// Thai combining tone/vowel marks remain attached to their base character.
+	thTok := TokenizeForWER("สวัสดีครับ", "auto_script")
+	if len(thTok) != 7 {
+		t.Fatalf("expected 7 Thai base+mark clusters, got %d (%v)", len(thTok), thTok)
+	}
+	// Explicit whitespace strategy preserves space-only token behavior.
+	ws := CompareDetailedWithOptions("東京で話す", "大阪で話す", ScoreOptions{TokenizationStrategy: "whitespace"})
+	if ws.Normalized.RefWords != 1 || ws.Normalized.WordEdits != 1 {
+		t.Fatalf("expected 1/1 under explicit whitespace strategy, got %+v", ws.Normalized)
+	}
+}

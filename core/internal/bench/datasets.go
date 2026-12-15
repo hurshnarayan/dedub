@@ -48,6 +48,7 @@ type DatasetItem struct {
 	Language               string   `json:"language"`
 	ExpectedOutputLanguage string   `json:"expected_output_language"`
 	ExpectedOutputScript   string   `json:"expected_output_script"`
+	TokenizationStrategy   string   `json:"tokenization_strategy,omitempty"`
 	Accent                 string   `json:"accent"`
 	Dialect                string   `json:"dialect"`
 	SpeakerID              string   `json:"speaker_id"`

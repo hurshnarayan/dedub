@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "experiment_id": "EXP-007",
+  "title": "Compact model policy footprint and latency baseline (simulated on 36 GiB M4 Max)",
+  "status": "completed",
+  "decision": "deferred",
+  "problem": "Need baseline accuracy, latency, and physical memory footprint estimates for lower-RAM Macs using compact model policy tiers before optimizing models or acquiring 8 GiB / 16 GiB test machines.",
+  "hypothesis": "Selecting compact model policy reduces physical footprint below 2.5 GiB while keeping core English transcription usable, though simulated policy results on 36 GiB M4 Max cannot substitute for physical 8 GiB Mac qualification.",
+  "baseline_ref": "physical-mac16_9-high-36gb (auto quality)",
+  "candidate_ref": "simulated-compact-policy (compact quality on Mac16,9)",
+  "changed_variables": [
+    "model_quality: auto -> compact"
+  ],
+  "dataset_and_hardware": "pack-core EN + 10-session EN stability on Mac16,9 M4 Max 36 GiB (simulated_policy)",
+  "run_ids": [
+    "20261214T234558Z-2cc51b3-qualify-b07b"
+  ],
+  "results_summary": "Compact policy cut cold start from 4910.9 ms to 1384.6 ms and vmmap physical footprint from 8908.8 MiB to 1945.6 MiB (-78.2%), at 2.70% EN NormWER vs 0.90% and 375.5 ms Stop p50 vs 70.0 ms (0.03% idle CPU on both).",
+  "regressions": [
+    "Higher EN WER (+1.80 pp on pack-core EN) and higher EN Stop p50 (+305.5 ms) vs Parakeet high-tier policy"
+  ],
+  "resource_tradeoff": "Saves ~6.96 GiB physical memory footprint in exchange for higher latency and lower EN accuracy.",
+  "rationale": "Preserved as promising resource-optimization evidence while explicitly keeping decision deferred until physical 8 GiB and 16 GiB Apple Silicon Macs are qualified and multilingual compact accuracy is benchmarked.",
+  "follow_up": "Run just bench-qualify on physical 8 GiB and 16 GiB MacBook Air / Mac mini hardware when available.",
+  "limitations": "Executed as simulated_policy on a 36 GiB M4 Max; does not represent physical 8 GiB memory pressure, thermal throttling, swap behavior, or CPU core count."
+}

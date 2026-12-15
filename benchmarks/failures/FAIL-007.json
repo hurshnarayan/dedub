@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "failure_id": "FAIL-007",
+  "title": "Intra-recording English-to-Hindi code-switch fixture hits 40.00% WER under Auto mode",
+  "status": "open",
+  "severity": "high",
+  "category": "language_routing_failure",
+  "origin_layer": "routing",
+  "first_affected_version": "v0.10.0",
+  "run_id": "20261214T234421Z-2cc51b3-targeted-49fe",
+  "recording_id": "rob-en-hi-switch",
+  "config_id": "cfg-auto-en_hi_hinglish-auto-unpaced",
+  "observed_behavior": "On rob-en-hi-switch (6.6s English followed by 4.3s Hindi) evaluated under Auto [en,hi,hinglish], output suffered 12/30 word edits (40.00% NormWER) at 513.3 ms stop-to-final with language_routing_failure.",
+  "expected_behavior": "Detect intra-session language shift cleanly and transcribe both English and Devanagari segments without dropping or misrouting half the recording.",
+  "supporting_evidence": [
+    "benchmarks/datasets/manifests/robustness-core.jsonl",
+    "run:20261214T234421Z-2cc51b3-targeted-49fe"
+  ],
+  "suspected_cause": "Session-level single-language Auto lock and 3.0s prefix LID probing commit to the opening English segment and do not re-route trailing Hindi chunks to Qwen3-1.7B.",
+  "regression_fixture": "tests/robustness/en_hi_code_switch_pair.wav"
+}

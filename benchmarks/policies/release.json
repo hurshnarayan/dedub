@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "policy_id": "release-gate-v1",
+  "mode": "strict_release_gate",
+  "notes": "Strict release gate policy. Requires clean git provenance, zero critical invariants, zero silence hallucinations, passing cancel-probe, comparable matched baseline deltas, and full language coverage including Spanish and Portuguese fixtures (honestly returns NOT_RUN / INSUFFICIENT_DATA / INCOMPARABLE until satisfied).",
+  "min_samples_for_accuracy_gate": 3,
+  "min_samples_for_latency_gate": 3,
+  "require_clean_provenance": true,
+  "require_cancel_probe": true,
+  "require_silence_check": true,
+  "critical_invariants": {
+    "max_crashes": 0,
+    "max_timeouts": 0,
+    "max_script_errors": 0,
+    "max_meaning_alterations": 0,
+    "max_truncation_warnings": 0
+  },
+  "accuracy_gates": {
+    "warn_wer_delta_pp": 0.75,
+    "fail_wer_delta_pp": 2.0,
+    "warn_lid_drop_pp": 1.5,
+    "fail_lid_drop_pp": 4.0
+  },
+  "latency_gates": {
+    "warn_stop_median_rel_delta": 0.12,
+    "fail_stop_median_rel_delta": 0.25,
+    "warn_cold_start_rel_delta": 0.15,
+    "fail_cold_start_rel_delta": 0.35
+  },
+  "resource_gates": {
+    "warn_child_max_rss_delta_mib": 192.0,
+    "fail_child_max_rss_delta_mib": 384.0,
+    "warn_cpu_util_delta_pct": 20.0,
+    "fail_cpu_util_delta_pct": 40.0
+  },
+  "required_languages": ["en", "hi", "hinglish", "es", "pt"]
+}

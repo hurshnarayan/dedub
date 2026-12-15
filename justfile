@@ -124,6 +124,18 @@ bench *args: core
 bench-quick: core
 	cd core && go run -ldflags "{{LDFLAGS}}" ./cmd/dedub-bench run --level quick
 
+# Full suite benchmark across all registered visible datasets
+bench-full *args: core
+	cd core && go run -ldflags "{{LDFLAGS}}" ./cmd/dedub-bench run --level full "$@"
+
+# Run controlled release benchmark workflow, regression gates, and reports
+bench-release *args: core
+	cd core && go run -ldflags "{{LDFLAGS}}" ./cmd/dedub-bench release "$@"
+
+# Generate allowlisted public-facing JSON and Markdown benchmark reports
+bench-public-report:
+	cd core && go run -ldflags "{{LDFLAGS}}" ./cmd/dedub-bench public-report
+
 # Benchmark a single language mode (en, hi, hinglish, auto)
 bench-lang lang: core
 	cd core && go run -ldflags "{{LDFLAGS}}" ./cmd/dedub-bench run --level targeted --lang {{lang}}

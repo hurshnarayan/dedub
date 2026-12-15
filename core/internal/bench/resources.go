@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -236,20 +237,20 @@ func RunResourceStability(opts ResourceOptions) (*ResourceStabilityReport, error
 		opts.IdleSeconds = 3
 	}
 	if opts.Mode == "" {
-		opts.Mode = "en"
+		modes := discoverResourceModes(opts.RepoRoot, opts.LocalRoot)
+		if len(modes) > 0 {
+			opts.Mode = modes[0].mode
+		}
 	}
 	if opts.QualityMode == "" {
 		opts.QualityMode = "auto"
 	}
 	if opts.AudioRelPath == "" {
-		switch opts.Mode {
-		case "hi":
-			opts.AudioRelPath = "tests/hi/dictation-01.wav"
-		case "hinglish":
-			opts.AudioRelPath = "tests/hinglish/code-switch-01.wav"
-		default:
-			opts.AudioRelPath = "tests/en/0.wav"
+		resolved, rErr := resolveResourceAudio(opts.RepoRoot, opts.LocalRoot, opts.Mode)
+		if rErr != nil {
+			return nil, rErr
 		}
+		opts.AudioRelPath = resolved
 	}
 
 	audioAbs := ResolveDatasetPath(opts.RepoRoot, opts.AudioRelPath)
@@ -466,8 +467,94 @@ func RunResourceStability(opts ResourceOptions) (*ResourceStabilityReport, error
 	return rep, nil
 }
 
-// RunMultiModeResourceSuite runs RunResourceStability sequentially across en,
-// hi, hinglish, and auto modes when Mode is "all", or delegates to single-mode.
+type resourceModeSpec struct {
+	mode    string
+	audio   string
+	allowed []string
+}
+
+func discoverResourceModes(repoRoot, localRoot string) []resourceModeSpec {
+	entries, err := LoadRegistries(repoRoot, localRoot)
+	if err != nil {
+		return nil
+	}
+	byLang := make(map[string]string)
+	var langs []string
+	var autoAudio string
+	autoSet := make(map[string]struct{})
+
+	for _, e := range entries {
+		if e.Visibility != "public" {
+			continue
+		}
+		mf := ResolveDatasetPath(repoRoot, e.ManifestPath)
+		_ = StreamManifest(mf, func(it DatasetItem) error {
+			l := strings.ToLower(strings.TrimSpace(it.Language))
+			if l == "" || it.AudioRelPath == "" {
+				return nil
+			}
+			// Skip zero-word silence fixtures as stability speech probes.
+			if it.ReferenceType == "empty_silence" {
+				return nil
+			}
+			if _, ok := byLang[l]; !ok {
+				byLang[l] = it.AudioRelPath
+				langs = append(langs, l)
+			}
+			if strings.HasPrefix(it.RecordingID, "auto-") {
+				if autoAudio == "" {
+					autoAudio = it.AudioRelPath
+				}
+				autoSet[l] = struct{}{}
+			}
+			return nil
+		})
+	}
+	sort.Strings(langs)
+	out := make([]resourceModeSpec, 0, len(langs)+1)
+	for _, l := range langs {
+		out = append(out, resourceModeSpec{mode: l, audio: byLang[l]})
+	}
+	if autoAudio != "" {
+		var allowed []string
+		for l := range autoSet {
+			allowed = append(allowed, l)
+		}
+		sort.Strings(allowed)
+		out = append(out, resourceModeSpec{mode: "auto", audio: autoAudio, allowed: allowed})
+	}
+	return out
+}
+
+func resolveResourceAudio(repoRoot, localRoot, mode string) (string, error) {
+	modes := discoverResourceModes(repoRoot, localRoot)
+	for _, m := range modes {
+		if languageMatches(m.mode, mode) || strings.EqualFold(m.mode, mode) {
+			return m.audio, nil
+		}
+	}
+	// Fallback: check datasets matching via any clip for non-auto language tags.
+	entries, err := LoadRegistries(repoRoot, localRoot)
+	if err == nil {
+		for _, e := range entries {
+			mf := ResolveDatasetPath(repoRoot, e.ManifestPath)
+			var found string
+			_ = StreamManifest(mf, func(it DatasetItem) error {
+				if found == "" && languageMatches(it.Language, mode) && it.AudioRelPath != "" {
+					found = it.AudioRelPath
+				}
+				return nil
+			})
+			if found != "" {
+				return found, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("no benchmark audio fixture registered for resource mode %q (pass --audio <path>)", mode)
+}
+
+// RunMultiModeResourceSuite runs RunResourceStability sequentially across all
+// registered public language modes plus auto when Mode is "all", or single-mode.
 func RunMultiModeResourceSuite(opts ResourceOptions) ([]*ResourceStabilityReport, error) {
 	if !strings.EqualFold(opts.Mode, "all") {
 		r, err := RunResourceStability(opts)
@@ -476,21 +563,20 @@ func RunMultiModeResourceSuite(opts ResourceOptions) ([]*ResourceStabilityReport
 		}
 		return []*ResourceStabilityReport{r}, nil
 	}
-	modes := []struct {
-		mode, audio string
-		allowed     []string
-	}{
-		{"en", "tests/en/0.wav", nil},
-		{"hi", "tests/hi/dictation-01.wav", nil},
-		{"hinglish", "tests/hinglish/code-switch-01.wav", nil},
-		{"auto", "tests/auto/01_en_us_dinner.wav", []string{"en", "hi"}},
+	modes := discoverResourceModes(opts.RepoRoot, opts.LocalRoot)
+	if len(modes) == 0 {
+		return nil, fmt.Errorf("no public dataset fixtures available for --mode all")
 	}
 	out := make([]*ResourceStabilityReport, 0, len(modes))
 	for _, m := range modes {
 		sub := opts
 		sub.Mode = m.mode
-		sub.AllowedLangs = m.allowed
-		sub.AudioRelPath = m.audio
+		if len(sub.AllowedLangs) == 0 && len(m.allowed) > 0 {
+			sub.AllowedLangs = m.allowed
+		}
+		if sub.AudioRelPath == "" {
+			sub.AudioRelPath = m.audio
+		}
 		r, err := RunResourceStability(sub)
 		if err != nil {
 			return out, fmt.Errorf("mode %s: %w", m.mode, err)
@@ -575,6 +661,7 @@ type QualifyOptions struct {
 	BinaryPath              string
 	ModelsDir               string
 	PacksDir                string
+	Language                string
 	IncludeSimulatedCompact bool
 	RunQuickBench           bool
 }
@@ -629,6 +716,16 @@ func QualifyHardware(opts QualifyOptions) (*QualificationReport, error) {
 		},
 	}
 
+	qLang := strings.TrimSpace(opts.Language)
+	if qLang == "" {
+		modes := discoverResourceModes(opts.RepoRoot, opts.LocalRoot)
+		if len(modes) > 0 {
+			qLang = modes[0].mode
+		} else {
+			qLang = "en"
+		}
+	}
+
 	for _, t := range tiers {
 		kind := "physical"
 		if t.sim {
@@ -640,7 +737,7 @@ func QualifyHardware(opts QualifyOptions) (*QualificationReport, error) {
 			BinaryPath:  opts.BinaryPath,
 			ModelsDir:   opts.ModelsDir,
 			PacksDir:    opts.PacksDir,
-			Mode:        "en",
+			Mode:        qLang,
 			QualityMode: t.quality,
 			Sessions:    10,
 			WarmupCount: 2,
@@ -678,7 +775,7 @@ func QualifyHardware(opts QualifyOptions) (*QualificationReport, error) {
 				ModelsDir:      opts.ModelsDir,
 				PacksDir:       opts.PacksDir,
 				Level:          "targeted",
-				LanguageFilter: "en",
+				LanguageFilter: qLang,
 				ModelQuality:   t.quality,
 				Pacing:         "unpaced",
 				ChunkMS:        50,
@@ -691,7 +788,7 @@ func QualifyHardware(opts QualifyOptions) (*QualificationReport, error) {
 			if err == nil {
 				if sum, sErr := AggregateRunFromFile(bRun, bRun.ArtifactPaths.Results); sErr == nil {
 					for _, g := range sum.Groups {
-						if g.Language == "en" {
+						if languageMatches(g.Language, qLang) {
 							if g.NormalizedWER != nil {
 								w := round2(*g.NormalizedWER * 100.0)
 								tr.EnNormWERPct = &w

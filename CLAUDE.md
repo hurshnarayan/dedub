@@ -1,0 +1,10 @@
+# Dedub — agent rules
+
+All canonical development, build tooling, commit, versioning, documentation, and benchmarking rules live in [Agents.md](Agents.md).
+
+Before editing transcription, routing, audio processing, cleanup, or performance-critical paths, follow:
+
+- [Agents.md](Agents.md) for general engineering rules and commit policy.
+- [progress.md](progress.md) for current project state and phase continuity.
+- [benchmarks/README.md](benchmarks/README.md) for benchmark commands, external datasets, CI gates, and report generation.
+- [benchmarks/METHODOLOGY.md](benchmarks/METHODOLOGY.md) for scoring, provenance, resource measurement, comparability, and privacy rules.

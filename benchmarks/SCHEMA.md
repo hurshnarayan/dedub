@@ -8,20 +8,26 @@ All JSON/JSONL records include `schema_version` for forward compatibility. Addit
 
 - `run.json`: Run metadata, build provenance, hardware snapshot, dataset references, resolved configurations, process restart log, and artifact pointers.
 - `checkpoint.json`: Atomic reconciliation index tracking completed `(recording_id, config_id, repetition)` keys for resume.
-- `results.jsonl`: Append-only, line-flushed per-recording results. Authoritative source for all derived reports and resumes.
-- `summary.json` / `summary.csv`: Derived corpus-level and grouped metrics regenerated deterministically from `run.json` and `results.jsonl`.
+- `results.jsonl`: Append-only, line-flushed per-recording results (with `duration_s`, `latency_ms`, `resources`, optional `extra_metrics`, and script/silence fields). Authoritative source for all derived reports and resumes.
+- `traces.jsonl` (optional, `--trace`): Per-chunk and per-stage execution timeline events emitted when `hello.trace` is enabled.
+- `resources.json` (in `resources` runs): Repeated-session checkpoints (`after_load`, `after_load_idle_2s`, `after_warmup`, `session`, `after_idle`), idle CPU %, Go `MemStats`, `vmmap -summary` footprint/allocations, swap/pressure, storage footprint, and explicit `metric_sources` (`measured` / `unavailable`).
+- `summary.json` / `summary.csv`: Derived corpus-level and grouped metrics (including `duration_buckets` and `cancel_probe_passed`) regenerated via `AggregateRunFromFile` without retaining all full records in memory.
 
 ## 2. Tracked Sanitized Release Summaries (`benchmarks/releases/<version>/<run-id>/`)
 
 Generated exclusively from typed allowlisted Go structs (`SanitizedRunSummary`, `SanitizedGroupSummary`):
 
-- `run.json`: Sanitized provenance, hardware class (no hostnames/serials), public dataset IDs/revisions, resolved non-private configuration summaries, and aggregate status.
-- `summary.json` / `summary.csv`: Grouped accuracy, LID, latency, and resource summaries with zero private text, zero private hashes, and zero local paths.
+- `summary.json` / `summary.csv`: Grouped accuracy, LID, latency, duration buckets, and resource summaries with zero private text, zero private hashes, and zero local paths. Historical `imported_historical` summaries (`v0.9.0`, `v0.9.1`, `v0.10.0-stabilization`) are explicitly labeled with provenance status.
 
-## 3. Tracked Registries (`benchmarks/`)
+## 3. Tracked Registries, Policies, Failures, Experiments & Reports (`benchmarks/`)
 
 - `models.json`: Authoritative model catalog (ID, family, revision, quantization, disk size, file SHA-256s, roles, eligibility, decision history, known limitations).
 - `hardware.csv`: Physical Mac hardware tiers and simulated policy definitions (`hardware_id,kind,machine_model,chip,logical_cpus,perf_cpus,eff_cpus,gpu_cores,unified_ram_gib,macos_version,notes`).
-- `datasets/registry.csv`: Dataset catalog (`dataset_id,revision,partition,visibility,manifest_path,manifest_sha256,recording_count,created_at,notes`).
-- `datasets/manifests/*.jsonl`: Per-recording dataset manifest entries (`recording_id`, checksums, audio properties, language/script expectations, origin, partition, metadata).
-- `releases/index.csv`: Master index of sanitized baseline, release, and imported historical records.
+- `datasets/registry.csv`: Public tracked dataset catalog (`dataset_id,revision,partition,visibility,manifest_path,manifest_sha256,recording_count,created_at,notes`). Private/external manifests live separately under `benchmarks/local/datasets/registry.csv`.
+- `datasets/manifests/*.jsonl`: Per-recording dataset manifest entries (`recording_id`, checksums, audio properties, BCP-47 `language`, `expected_output_script`, optional `tokenization_strategy`, `origin`, `partition`, metadata).
+- `policies/default.json` & `policies/release.json`: Configurable regression gate thresholds, required languages, `language_overrides`, `require_clean_provenance`, `require_cancel_probe`, and `require_silence_check`.
+- `failures/FAIL-*.json` & `failures/index.csv`: Significant tracked defects (`open`/`resolved`, suspected vs confirmed cause, regression fixtures).
+- `experiments/EXP-*.json` & `experiments/index.csv`: Accepted, rejected, and deferred optimization records.
+- `reports/public/` & `reports/internal/`: Sanitized Markdown and JSON reports verified through `VerifyReportPrivacy`.
+- `OVERVIEW.md`: Compact auto-generated snapshot for context-efficient agent orientation.
+- `benchmarks/local/qualifications/*.json` & opt-in `desktop_events.jsonl`: Private local qualification snapshots and interactive Swift timing events.

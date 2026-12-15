@@ -1,6 +1,6 @@
 # Dedub Engineering & Benchmark Overview (Auto-Generated)
 
-Generated: 2026-12-14T23:47:01Z | Methodology: `methodology-v1` | Scoring: `scoring-v2`
+Generated: 2026-12-15T05:37:50Z | Methodology: `methodology-v1` | Scoring: `scoring-v2`
 Latest Baseline Run: `20261214T232526Z-ef4b5da-quick-3145` (app `v0.10.0`, commit `ef4b5da`, provenance `verified_dirty`, hardware `mac16_9-high-36gb`)
 
 ## 1. Active Production Models & Storage Footprint
@@ -29,7 +29,7 @@ Latest Baseline Run: `20261214T232526Z-ef4b5da-quick-3145` (app `v0.10.0`, commi
 
 ## 3. Repeated-Session Memory Stability
 
-- Run `20261214T234620Z-2cc51b3-resources-17cb` (`en`, `compact` quality, `10` sessions): Warmup growth `+842.36 MiB`, Post-warmup growth `+0.00 MiB` (`0.00 KiB/session`), Idle delta `+0.00 MiB`, Leak suspected: `false`
+- Run `20261214T234558Z-2cc51b3-resources-87c2` (`en`, `auto` quality, `10` sessions): Warmup growth `+80.17 MiB`, Post-warmup growth `+0.00 MiB` (`0.00 KiB/session`), Idle delta `+0.00 MiB`, Leak suspected: `false`
 
 ## 4. Open Failures & Coverage Gaps
 
@@ -37,6 +37,8 @@ Latest Baseline Run: `20261214T232526Z-ef4b5da-quick-3145` (app `v0.10.0`, commi
 - **[MEDIUM] FAIL-002** (`memory_growth`, layer `inference`): Upstream sherpa-onnx v2.0.4 Go wrapper comments out SLID result C-free call
 - **[HIGH] FAIL-003** (`substitution`, layer `inference`): Long Hinglish controls exhibit 28.9% to 34.7% WER on 70s-90s composite recordings
 - **[LOW] FAIL-004** (`insertion_failure`, layer `coverage_gap`): Spanish/Portuguese pack audio fixtures absent and desktop live insertion unverified interactively
+- **[HIGH] FAIL-006** (`memory_growth`, layer `inference`): Unresolved 10-session Hinglish RSS growth (+1,450 MiB across iter 1 to iter 10)
+- **[HIGH] FAIL-007** (`language_routing_failure`, layer `routing`): Intra-recording English-to-Hindi code-switch fixture hits 40.00% WER under Auto mode
 - Registered dataset coverage: en/regression=9, en/stress=2, hi/regression=5, hi/stress=2, hinglish/regression=2, hinglish/stress=1 (`es` and `pt` WAVs missing; physical 8 GB & 16 GB Macs untested)
 
 ## 5. Top Measured Bottlenecks & Investigation Candidates
@@ -56,5 +58,6 @@ From traced run `20261214T234421Z-2cc51b3-targeted-49fe`:
 - `EXP-004` [**REJECTED**]: Global pack hotword prompt injection into Qwen3-ASR (Pulled global hotword injection in v0.9.0; post-ASR Vocabulary + SoundKey matching handles proper nouns without acoustic bias.)
 - `EXP-005` [**ACCEPTED**]: Long Hindi tail handling: SplitAtQuietMidpoints re-split vs queuedTailPieces preservation (Resolved critical stabilization latency and truncation regression (FAIL-005).)
 - `EXP-006` [**ACCEPTED**]: High-tier Apple Silicon inference threads: 5 vs 7 on M4 Max (10 perf cores) (Better utilizes Apple Silicon performance cores while staying below hyper/E-core thrashing.)
+- `EXP-007` [**DEFERRED**]: Compact model policy footprint and latency baseline (simulated on 36 GiB M4 Max) (Preserved as promising resource-optimization evidence while explicitly keeping decision deferred until physical 8 GiB and 16 GiB Apple Silicon Macs are qualified and multilingual compact accuracy is benchmarked.)
 
 Drill down: `just bench-query --failures` | `just bench-query --bottlenecks --run <id>` | `just bench-query --worst 10 --run <id>`

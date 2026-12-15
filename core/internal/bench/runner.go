@@ -14,11 +14,13 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
 
 	"dedub/core/internal/engine"
 	"dedub/core/internal/eval"
@@ -62,7 +64,8 @@ type RunOptions struct {
 	OriginFilter   string
 	CancelProbe    bool
 	Threads        int
-	NoStripFillers bool
+	NoStripFillers   bool
+	CancelProbeAudio string
 }
 
 type PlanItem struct {
@@ -164,7 +167,7 @@ func BuildPlan(opts RunOptions) (*PlanSummary, []DatasetRef, []ConfigSpec, error
 		return nil, nil, nil, fmt.Errorf("no dataset items remained after duration/origin/shard filters")
 	}
 
-	configs := resolveConfigSpecs(opts)
+	configs := resolveConfigSpecs(opts, filtered)
 	var tasks []PlanItem
 	for _, cfg := range configs {
 		for rep := 1; rep <= opts.Repetitions; rep++ {
@@ -208,7 +211,7 @@ func BuildPlan(opts RunOptions) (*PlanSummary, []DatasetRef, []ConfigSpec, error
 	}, refs, configs, nil
 }
 
-func resolveConfigSpecs(opts RunOptions) []ConfigSpec {
+func resolveConfigSpecs(opts RunOptions, items []DatasetItem) []ConfigSpec {
 	var specs []ConfigSpec
 	makeSpec := func(id, packLang string, allowed []string) ConfigSpec {
 		if opts.Threads > 0 {
@@ -230,16 +233,15 @@ func resolveConfigSpecs(opts RunOptions) []ConfigSpec {
 		}
 	}
 
+	discovered := discoverItemLanguages(items, opts.Level)
+	autoAllowed := discoverAutoLanguages(items, opts.AllowedLangs)
+
 	if opts.LanguageFilter != "" {
-		l := strings.ToLower(opts.LanguageFilter)
+		l := strings.ToLower(strings.TrimSpace(opts.LanguageFilter))
 		if l == "auto" {
-			allowed := opts.AllowedLangs
-			if len(allowed) == 0 {
-				allowed = []string{"en", "hi"}
-			}
 			specs = append(specs, makeSpec(
-				fmt.Sprintf("cfg-auto-%s-%s-%s", strings.Join(allowed, "_"), opts.ModelQuality, opts.Pacing),
-				"auto", allowed,
+				fmt.Sprintf("cfg-auto-%s-%s-%s", strings.Join(autoAllowed, "_"), opts.ModelQuality, opts.Pacing),
+				"auto", autoAllowed,
 			))
 			return specs
 		}
@@ -247,16 +249,90 @@ func resolveConfigSpecs(opts RunOptions) []ConfigSpec {
 		return specs
 	}
 
-	for _, l := range []string{"en", "hi", "hinglish"} {
+	for _, l := range discovered {
 		specs = append(specs, makeSpec(fmt.Sprintf("cfg-%s-%s-%s", l, opts.ModelQuality, opts.Pacing), l, nil))
 	}
-	if opts.IncludeAuto || opts.Level == "quick" || opts.Level == "regression" || opts.Level == "full" || opts.Level == "release" {
+	if opts.IncludeAuto || (len(autoAllowed) >= 2 && (opts.Level == "quick" || opts.Level == "regression" || opts.Level == "full" || opts.Level == "release")) {
 		specs = append(specs, makeSpec(
-			fmt.Sprintf("cfg-auto-en_hi-%s-%s", opts.ModelQuality, opts.Pacing),
-			"auto", []string{"en", "hi"},
+			fmt.Sprintf("cfg-auto-%s-%s-%s", strings.Join(autoAllowed, "_"), opts.ModelQuality, opts.Pacing),
+			"auto", autoAllowed,
 		))
 	}
 	return specs
+}
+
+func discoverItemLanguages(items []DatasetItem, level string) []string {
+	set := make(map[string]struct{})
+	for _, it := range items {
+		if level == "quick" && strings.HasPrefix(it.RecordingID, "auto-") {
+			continue
+		}
+		if lang := strings.ToLower(strings.TrimSpace(it.Language)); lang != "" && lang != "auto" {
+			set[lang] = struct{}{}
+		}
+	}
+	// If all items were auto-* prefixed, include their languages as fallback.
+	if len(set) == 0 {
+		for _, it := range items {
+			if lang := strings.ToLower(strings.TrimSpace(it.Language)); lang != "" && lang != "auto" {
+				set[lang] = struct{}{}
+			}
+		}
+	}
+	out := make([]string, 0, len(set))
+	for l := range set {
+		out = append(out, l)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func discoverAutoLanguages(items []DatasetItem, explicit []string) []string {
+	if len(explicit) > 0 {
+		out := make([]string, 0, len(explicit))
+		for _, l := range explicit {
+			if s := strings.ToLower(strings.TrimSpace(l)); s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	set := make(map[string]struct{})
+	for _, it := range items {
+		if strings.HasPrefix(it.RecordingID, "auto-") {
+			if lang := strings.ToLower(strings.TrimSpace(it.Language)); lang != "" && lang != "auto" {
+				set[lang] = struct{}{}
+			}
+		}
+	}
+	if len(set) == 0 {
+		for _, it := range items {
+			if lang := strings.ToLower(strings.TrimSpace(it.Language)); lang != "" && lang != "auto" {
+				set[lang] = struct{}{}
+			}
+		}
+	}
+	out := make([]string, 0, len(set))
+	for l := range set {
+		out = append(out, l)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// languageMatches compares normalized BCP-47 language identifiers (e.g. "en-IN"
+// matches exact "en-IN" or primary tag "en" when configured in allowed lists).
+func languageMatches(itemLang, targetLang string) bool {
+	il := strings.ToLower(strings.TrimSpace(itemLang))
+	tl := strings.ToLower(strings.TrimSpace(targetLang))
+	if il == "" || tl == "" {
+		return false
+	}
+	if il == tl {
+		return true
+	}
+	iBase, _, _ := strings.Cut(il, "-")
+	return !strings.Contains(tl, "-") && iBase == tl
 }
 
 func itemMatchesConfig(item DatasetItem, cfg ConfigSpec, opts RunOptions) bool {
@@ -265,33 +341,27 @@ func itemMatchesConfig(item DatasetItem, cfg ConfigSpec, opts RunOptions) bool {
 			return true
 		}
 		for _, a := range cfg.Requested.AllowedLanguages {
-			if strings.EqualFold(a, item.Language) {
+			if languageMatches(item.Language, a) {
 				return true
 			}
 		}
 		return false
 	}
 	if cfg.Requested.PackLanguage == "auto" {
-		// In standard auto [en,hi], run tests/auto/* fixtures (whose recording_id
-		// starts with "auto-") plus any non-auto items matching allowed languages
-		// when level != quick; in quick, use dedicated auto-* fixtures to avoid
-		// redundant re-runs unless requested.
 		if opts.Level == "quick" && !strings.HasPrefix(item.RecordingID, "auto-") {
 			return false
 		}
 		for _, a := range cfg.Requested.AllowedLanguages {
-			if strings.EqualFold(a, item.Language) {
+			if languageMatches(item.Language, a) {
 				return true
 			}
 		}
 		return false
 	}
-	// Forced language mode skips auto-prefixed copies in quick mode so pack clips
-	// run once per forced pack, while auto-* clips test Auto mode.
 	if opts.Level == "quick" && strings.HasPrefix(item.RecordingID, "auto-") {
 		return false
 	}
-	return strings.EqualFold(item.Language, cfg.Requested.PackLanguage)
+	return languageMatches(item.Language, cfg.Requested.PackLanguage)
 }
 
 // ExecuteRun starts a fresh benchmark run and returns the completed or
@@ -814,6 +884,11 @@ func attachResolvedConfig(run *RunRecord, configID string, rcfg *engine.Resolved
 	if rcfg.Qwen3HiModel != "" {
 		loaded["qwen3_hi"] = rcfg.Qwen3HiModel
 	}
+	for k, v := range rcfg.Models {
+		if v != "" {
+			loaded[k] = v
+		}
+	}
 	resolved := &ResolvedConfigRecord{
 		ModelPolicy:             rcfg.ModelPolicy,
 		Threads:                 rcfg.Threads,
@@ -924,10 +999,6 @@ func runSingleItem(ctx context.Context, c *coreClient, opts RunOptions, run *Run
 
 	rec.Status = "ok"
 	rec.DetectedLanguage = out.Lang
-	if item.ExpectedOutputLanguage != "" && strings.EqualFold(cfg.Requested.PackLanguage, "auto") {
-		ok := strings.EqualFold(out.Lang, item.ExpectedOutputLanguage)
-		rec.LIDCorrect = &ok
-	}
 
 	if item.Visibility == "public" {
 		rec.FinalText = out.FinalText
@@ -993,10 +1064,14 @@ func runSingleItem(ctx context.Context, c *coreClient, opts RunOptions, run *Run
 		rec.Warnings = out.Warnings
 	}
 
-	det := eval.CompareDetailed(refText, out.FinalText)
+	scoreOpts := eval.ScoreOptions{
+		Language:             item.Language,
+		TokenizationStrategy: item.TokenizationStrategy,
+	}
+	det := eval.CompareDetailedWithOptions(refText, out.FinalText, scoreOpts)
 	rec.Scores = &det
 	if out.RawText != "" {
-		rawDet := eval.CompareDetailed(refText, out.RawText)
+		rawDet := eval.CompareDetailedWithOptions(refText, out.RawText, scoreOpts)
 		rec.RawScores = &rawDet
 	}
 	if det.Normalized.RefWords == 0 {
@@ -1005,6 +1080,10 @@ func runSingleItem(ctx context.Context, c *coreClient, opts RunOptions, run *Run
 		rec.HallucinatedWords = det.Normalized.Insertions
 		rec.HallucinatedChars = det.Normalized.CharEdits
 	} else {
+		if item.ExpectedOutputLanguage != "" && strings.EqualFold(cfg.Requested.PackLanguage, "auto") {
+			ok := languageMatches(out.Lang, item.ExpectedOutputLanguage)
+			rec.LIDCorrect = &ok
+		}
 		wer := det.Normalized.WER()
 		cer := det.Normalized.CER()
 		rec.NormalizedWER = &wer
@@ -1014,26 +1093,71 @@ func runSingleItem(ctx context.Context, c *coreClient, opts RunOptions, run *Run
 	return rec, traces
 }
 
+var unicodeScriptTables = map[string]*unicode.RangeTable{
+	"latin":      unicode.Latin,
+	"devanagari": unicode.Devanagari,
+	"arabic":     unicode.Arabic,
+	"cyrillic":   unicode.Cyrillic,
+	"han":        unicode.Han,
+	"hiragana":   unicode.Hiragana,
+	"katakana":   unicode.Katakana,
+	"hangul":     unicode.Hangul,
+	"tamil":      unicode.Tamil,
+	"telugu":     unicode.Telugu,
+	"bengali":    unicode.Bengali,
+	"gujarati":   unicode.Gujarati,
+	"gurmukhi":   unicode.Gurmukhi,
+	"kannada":    unicode.Kannada,
+	"malayalam":  unicode.Malayalam,
+	"oriya":      unicode.Oriya,
+	"thai":       unicode.Thai,
+	"lao":        unicode.Lao,
+	"khmer":      unicode.Khmer,
+	"myanmar":    unicode.Myanmar,
+	"greek":      unicode.Greek,
+	"hebrew":     unicode.Hebrew,
+}
+
+func resolveExpectedScriptTables(expectedScript string) ([]*unicode.RangeTable, bool) {
+	normSpec := strings.ToLower(strings.TrimSpace(expectedScript))
+	if normSpec == "" || normSpec == "unknown" || normSpec == "mixed" {
+		return nil, false
+	}
+	if normSpec == "japanese" {
+		normSpec = "han+hiragana+katakana"
+	} else if normSpec == "korean" {
+		normSpec = "hangul+han"
+	}
+	parts := strings.FieldsFunc(normSpec, func(r rune) bool {
+		return r == '+' || r == ',' || r == '/' || r == '|'
+	})
+	var tables []*unicode.RangeTable
+	for _, p := range parts {
+		if tbl, ok := unicodeScriptTables[strings.TrimSpace(p)]; ok {
+			tables = append(tables, tbl)
+		}
+	}
+	if len(tables) == 0 {
+		return nil, false
+	}
+	return tables, true
+}
+
 func checkScriptViolation(text, expectedScript string) bool {
-	if strings.TrimSpace(text) == "" || expectedScript == "" {
+	if strings.TrimSpace(text) == "" {
 		return false
 	}
-	switch expectedScript {
-	case "Latin":
-		for _, r := range text {
-			if r >= 0x0900 && r <= 0x097F { // Devanagari leaked into Latin
-				return true
-			}
+	allowed, enforced := resolveExpectedScriptTables(expectedScript)
+	if !enforced {
+		return false
+	}
+	for _, r := range text {
+		if !unicode.IsLetter(r) {
+			continue
 		}
-	case "Devanagari":
-		hasDeva := false
-		for _, r := range text {
-			if r >= 0x0900 && r <= 0x097F {
-				hasDeva = true
-				break
-			}
+		if !unicode.In(r, allowed...) {
+			return true
 		}
-		return !hasDeva
 	}
 	return false
 }

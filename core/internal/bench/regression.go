@@ -19,14 +19,27 @@ const (
 	GateNotRun           GateStatus = "NOT_RUN"
 )
 
+type LanguagePolicyOverride struct {
+	MinSamplesAccuracy       *int     `json:"min_samples_accuracy,omitempty"`
+	MinSamplesLatency        *int     `json:"min_samples_latency,omitempty"`
+	WarnWERDeltaPP           *float64 `json:"warn_wer_delta_pp,omitempty"`
+	FailWERDeltaPP           *float64 `json:"fail_wer_delta_pp,omitempty"`
+	WarnStopMedianRelDelta   *float64 `json:"warn_stop_median_rel_delta,omitempty"`
+	FailStopMedianRelDelta   *float64 `json:"fail_stop_median_rel_delta,omitempty"`
+}
+
 type RegressionPolicy struct {
-	SchemaVersion              int      `json:"schema_version"`
-	PolicyID                   string   `json:"policy_id"`
-	Mode                       string   `json:"mode"`
-	Notes                      string   `json:"notes"`
-	MinSamplesForAccuracyGate  int      `json:"min_samples_for_accuracy_gate"`
-	MinSamplesForLatencyGate   int      `json:"min_samples_for_latency_gate"`
-	RequiredLanguages          []string `json:"required_languages"`
+	SchemaVersion              int                                `json:"schema_version"`
+	PolicyID                   string                             `json:"policy_id"`
+	Mode                       string                             `json:"mode"`
+	Notes                      string                             `json:"notes"`
+	MinSamplesForAccuracyGate  int                                `json:"min_samples_for_accuracy_gate"`
+	MinSamplesForLatencyGate   int                                `json:"min_samples_for_latency_gate"`
+	RequiredLanguages          []string                           `json:"required_languages"`
+	RequireCleanProvenance     bool                               `json:"require_clean_provenance,omitempty"`
+	RequireCancelProbe         bool                               `json:"require_cancel_probe,omitempty"`
+	RequireSilenceCheck        bool                               `json:"require_silence_check,omitempty"`
+	LanguageOverrides          map[string]LanguagePolicyOverride `json:"language_overrides,omitempty"`
 	CriticalInvariants         struct {
 		MaxCrashes            int `json:"max_crashes"`
 		MaxTimeouts           int `json:"max_timeouts"`
@@ -112,8 +125,8 @@ func EvaluateRegressionsWithOptions(pol *RegressionPolicy, baseRun *RunRecord, b
 		OverallStatus:  GatePass,
 	}
 
-	var crashes, timeouts, scriptErrs, meaningAlts, truncs int
-	var crashIDs, timeoutIDs, scriptIDs, meaningIDs, truncIDs []string
+	var crashes, timeouts, scriptErrs, meaningAlts, truncs, silTested, silFalse int
+	var crashIDs, timeoutIDs, scriptIDs, meaningIDs, truncIDs, silIDs []string
 	langCounts := make(map[string]int)
 	var candCPU []float64
 	var baseCPU []float64
@@ -123,8 +136,15 @@ func EvaluateRegressionsWithOptions(pol *RegressionPolicy, baseRun *RunRecord, b
 		if lang == "" {
 			lang = r.RequestedLanguage
 		}
-		if r.Status == "ok" {
+		if r.Status == "ok" && (r.Scores == nil || r.Scores.Normalized.RefWords > 0) {
 			langCounts[lang]++
+		}
+		if r.FalseTranscription != nil {
+			silTested++
+			if *r.FalseTranscription {
+				silFalse++
+				silIDs = append(silIDs, r.RecordingID)
+			}
 		}
 		if r.Resources.CPUUtilPct > 0 {
 			candCPU = append(candCPU, r.Resources.CPUUtilPct)
@@ -175,6 +195,67 @@ func EvaluateRegressionsWithOptions(pol *RegressionPolicy, baseRun *RunRecord, b
 	addCritical("script_errors", scriptErrs, pol.CriticalInvariants.MaxScriptErrors, scriptIDs)
 	addCritical("meaning_alterations", meaningAlts, pol.CriticalInvariants.MaxMeaningAlterations, meaningIDs)
 	addCritical("token_truncations", truncs, pol.CriticalInvariants.MaxTruncationWarnings, truncIDs)
+
+	if silFalse > 0 {
+		rep.Gates = append(rep.Gates, GateResult{
+			Gate:     "silence_hallucinations",
+			Status:   GateFail,
+			Observed: fmt.Sprintf("%d", silFalse),
+			Limit:    "== 0",
+			Details:  silIDs,
+		})
+	} else if pol.RequireSilenceCheck {
+		st := GatePass
+		obs := fmt.Sprintf("tested=%d false=0", silTested)
+		if silTested == 0 {
+			st = GateNotRun
+			obs = "0"
+		}
+		rep.Gates = append(rep.Gates, GateResult{
+			Gate:     "silence_coverage",
+			Status:   st,
+			Observed: obs,
+			Limit:    ">= 1 silence check, 0 hallucinations",
+		})
+	}
+	if pol.RequireCancelProbe {
+		st := GatePass
+		obs := "passed"
+		var details []string
+		if candRun.CancelProbe == nil {
+			st = GateNotRun
+			obs = "not_run"
+		} else if !candRun.CancelProbe.Passed {
+			st = GateFail
+			obs = candRun.CancelProbe.Error
+			details = []string{fmt.Sprintf("leaked_words=%d", candRun.CancelProbe.LeakedWords)}
+		}
+		rep.Gates = append(rep.Gates, GateResult{
+			Gate:     "cancel_probe",
+			Status:   st,
+			Observed: obs,
+			Limit:    "passed (leaked_words == 0)",
+			Details:  details,
+		})
+	}
+	if pol.RequireCleanProvenance && candRun.Provenance.ProvenanceStatus != "verified_clean" {
+		rep.Gates = append(rep.Gates, GateResult{
+			Gate:     "clean_provenance",
+			Status:   GateIncomparable,
+			Observed: candRun.Provenance.ProvenanceStatus,
+			Limit:    "verified_clean",
+			Details:  []string{"release gate requires a clean committed working tree build"},
+		})
+	}
+
+	if len(candRes) == 0 {
+		rep.Gates = append(rep.Gates, GateResult{
+			Gate:     "candidate_results",
+			Status:   GateNotRun,
+			Observed: "0",
+			Limit:    ">= 1",
+		})
+	}
 
 	for _, reqLang := range pol.RequiredLanguages {
 		cnt := langCounts[reqLang]
@@ -230,23 +311,57 @@ func EvaluateRegressionsWithOptions(pol *RegressionPolicy, baseRun *RunRecord, b
 		runDeltaGates = true
 	}
 	if runDeltaGates {
+		if len(cmp.Languages) == 0 {
+			rep.Gates = append(rep.Gates, GateResult{
+				Gate:     "scored_language_comparisons",
+				Status:   GateInsufficientData,
+				Observed: "0",
+				Limit:    ">= 1 language",
+			})
+		}
 		for _, lc := range cmp.Languages {
-			if lc.MatchedRecordings < pol.MinSamplesForAccuracyGate {
+			minAcc := pol.MinSamplesForAccuracyGate
+			minLat := pol.MinSamplesForLatencyGate
+			warnWER := pol.AccuracyGates.WarnWERDeltaPP
+			failWER := pol.AccuracyGates.FailWERDeltaPP
+			warnStop := pol.LatencyGates.WarnStopMedianRelDelta
+			failStop := pol.LatencyGates.FailStopMedianRelDelta
+			if ov, ok := pol.LanguageOverrides[lc.Language]; ok {
+				if ov.MinSamplesAccuracy != nil {
+					minAcc = *ov.MinSamplesAccuracy
+				}
+				if ov.MinSamplesLatency != nil {
+					minLat = *ov.MinSamplesLatency
+				}
+				if ov.WarnWERDeltaPP != nil {
+					warnWER = *ov.WarnWERDeltaPP
+				}
+				if ov.FailWERDeltaPP != nil {
+					failWER = *ov.FailWERDeltaPP
+				}
+				if ov.WarnStopMedianRelDelta != nil {
+					warnStop = *ov.WarnStopMedianRelDelta
+				}
+				if ov.FailStopMedianRelDelta != nil {
+					failStop = *ov.FailStopMedianRelDelta
+				}
+			}
+			if lc.MatchedRecordings < minAcc {
 				rep.Gates = append(rep.Gates, GateResult{
 					Gate:     "wer_delta_pp",
 					Scope:    lc.Language,
 					Status:   GateInsufficientData,
 					Observed: fmt.Sprintf("matched=%d", lc.MatchedRecordings),
-					Limit:    fmt.Sprintf("min=%d", pol.MinSamplesForAccuracyGate),
+					Limit:    fmt.Sprintf("min=%d", minAcc),
 				})
 				continue
 			}
 			if lc.WERDeltaPP != nil {
 				st := GatePass
 				dpp := *lc.WERDeltaPP
-				if dpp >= pol.AccuracyGates.FailWERDeltaPP {
+				if dpp >= failWER {
 					st = GateFail
-				} else if dpp >= pol.AccuracyGates.WarnWERDeltaPP {
+				} else if dpp >= warnWER {
 					st = GateWarning
 				}
 				rep.Gates = append(rep.Gates, GateResult{
@@ -254,15 +369,23 @@ func EvaluateRegressionsWithOptions(pol *RegressionPolicy, baseRun *RunRecord, b
 					Scope:    lc.Language,
 					Status:   st,
 					Observed: fmt.Sprintf("%+.2f pp", dpp),
-					Limit:    fmt.Sprintf("warn < +%.2f pp, fail < +%.2f pp", pol.AccuracyGates.WarnWERDeltaPP, pol.AccuracyGates.FailWERDeltaPP),
+					Limit:    fmt.Sprintf("warn < +%.2f pp, fail < +%.2f pp", warnWER, failWER),
 				})
 			}
-			if lc.MatchedRecordings >= pol.MinSamplesForLatencyGate && lc.StopMedianRelDelta != nil {
+			if lc.MatchedRecordings < minLat {
+				rep.Gates = append(rep.Gates, GateResult{
+					Gate:     "stop_median_rel_delta",
+					Scope:    lc.Language,
+					Status:   GateInsufficientData,
+					Observed: fmt.Sprintf("matched=%d", lc.MatchedRecordings),
+					Limit:    fmt.Sprintf("min=%d", minLat),
+				})
+			} else if lc.StopMedianRelDelta != nil {
 				st := GatePass
 				rel := *lc.StopMedianRelDelta
-				if rel >= pol.LatencyGates.FailStopMedianRelDelta {
+				if rel >= failStop {
 					st = GateFail
-				} else if rel >= pol.LatencyGates.WarnStopMedianRelDelta {
+				} else if rel >= warnStop {
 					st = GateWarning
 				}
 				rep.Gates = append(rep.Gates, GateResult{
@@ -270,7 +393,7 @@ func EvaluateRegressionsWithOptions(pol *RegressionPolicy, baseRun *RunRecord, b
 					Scope:    lc.Language,
 					Status:   st,
 					Observed: fmt.Sprintf("%+.1f%%", rel*100),
-					Limit:    fmt.Sprintf("warn < +%.0f%%, fail < +%.0f%%", pol.LatencyGates.WarnStopMedianRelDelta*100, pol.LatencyGates.FailStopMedianRelDelta*100),
+					Limit:    fmt.Sprintf("warn < +%.0f%%, fail < +%.0f%%", warnStop*100, failStop*100),
 				})
 			}
 		}

@@ -414,3 +414,179 @@ func importSingleStabFile(repoRoot, localRoot, srcPath string, spec stabImportSp
 	_, err = ExportSanitizedSummary(repoRoot, run, results)
 	return err
 }
+
+// ImportHistoricalReleases imports aggregate-only historical benchmark summaries
+// for v0.9.0 and v0.9.1 documented in CHANGELOG.md without fabricating missing
+// per-recording raw artifacts.
+func ImportHistoricalReleases(repoRoot, localRoot string) ([]string, error) {
+	fPtr := func(v float64) *float64 { return &v }
+	type histSpec struct {
+		runID     string
+		version   string
+		commit    string
+		threads   int
+		started   string
+		notes     string
+		groups    []SanitizedGroupSummary
+		evalTotal int
+	}
+	specs := []histSpec{
+		{
+			runID:     "hist-v0.9.0-aggregate-report",
+			version:   "v0.9.0",
+			commit:    "historical-v0.9.0",
+			threads:   5,
+			started:   "2026-12-14T18:00:00Z",
+			evalTotal: 25,
+			notes:     "Historical report imported from CHANGELOG.md v0.9.0 (aggregate only; raw per-recording JSONL artifacts unavailable). Pack eval: EN 1.30% WER (0.23% CER), HI 0.00%, Hinglish 0.00%. 25-clip e2e: Auto 100.00% at 733 ms avg; overall 92.75% match at 781 ms avg.",
+			groups: []SanitizedGroupSummary{
+				{
+					ConfigID: "hist-v0.9.0-en-pack", Language: "en", Pacing: "unpaced",
+					Evaluations: 3, UniqueAudioCount: 3, OKCount: 3,
+					NormalizedWER: fPtr(0.013), NormalizedCER: fPtr(0.0023),
+				},
+				{
+					ConfigID: "hist-v0.9.0-hi-pack", Language: "hi", Pacing: "unpaced",
+					Evaluations: 2, UniqueAudioCount: 2, OKCount: 2,
+					NormalizedWER: fPtr(0.0), NormalizedCER: fPtr(0.0),
+				},
+				{
+					ConfigID: "hist-v0.9.0-hinglish-pack", Language: "hinglish", Pacing: "unpaced",
+					Evaluations: 2, UniqueAudioCount: 2, OKCount: 2,
+					NormalizedWER: fPtr(0.0), NormalizedCER: fPtr(0.0),
+				},
+				{
+					ConfigID: "hist-v0.9.0-e2e-25clip", Language: "auto", Pacing: "unpaced",
+					Evaluations: 25, UniqueAudioCount: 25, OKCount: 25,
+					StopToFinalLatency: LatencyDistribution{Count: 25, MeanMS: 781.0, PercentileNotes: "historical report avg only (median/tail unavailable)"},
+				},
+			},
+		},
+		{
+			runID:     "hist-v0.9.1-aggregate-report",
+			version:   "v0.9.1",
+			commit:    "72e5993",
+			threads:   5,
+			started:   "2026-12-14T22:00:00Z",
+			evalTotal: 25,
+			notes:     "Historical report imported from CHANGELOG.md v0.9.1 (aggregate only; raw per-recording JSONL artifacts unavailable). Pack eval: EN 1.30% WER (0.23% CER), HI 0.00%, Hinglish 0.00%. 25-clip e2e: Auto 9/9 LID (785 ms avg), EN 250 ms avg (93.86% match), HI 1261 ms avg (94.18% match), overall 612 ms avg (93.12% match).",
+			groups: []SanitizedGroupSummary{
+				{
+					ConfigID: "hist-v0.9.1-en-15clip", Language: "en", Pacing: "unpaced",
+					Evaluations: 15, UniqueAudioCount: 15, OKCount: 15,
+					StopToFinalLatency: LatencyDistribution{Count: 15, MeanMS: 250.0, PercentileNotes: "historical report avg only (median/tail unavailable)"},
+				},
+				{
+					ConfigID: "hist-v0.9.1-hi-7clip", Language: "hi", Pacing: "unpaced",
+					Evaluations: 7, UniqueAudioCount: 7, OKCount: 7,
+					StopToFinalLatency: LatencyDistribution{Count: 7, MeanMS: 1261.0, PercentileNotes: "historical report avg only (median/tail unavailable)"},
+				},
+				{
+					ConfigID: "hist-v0.9.1-auto-9clip", Language: "auto", Pacing: "unpaced",
+					Evaluations: 9, UniqueAudioCount: 9, OKCount: 9, LIDTested: 9, LIDCorrect: 9,
+					StopToFinalLatency: LatencyDistribution{Count: 9, MeanMS: 785.0, PercentileNotes: "historical report avg only (median/tail unavailable)"},
+				},
+			},
+		},
+	}
+
+	var imported []string
+	for _, sp := range specs {
+		impDir := filepath.Join(localRoot, "imported", sp.runID)
+		if err := os.MkdirAll(impDir, 0755); err != nil {
+			return imported, err
+		}
+		run := &RunRecord{
+			SchemaVersion:      SchemaVersion,
+			RunID:              sp.runID,
+			RecordType:         "imported_historical",
+			BenchmarkType:      "historical",
+			Status:             StatusCompleted,
+			StartedAt:          sp.started,
+			CompletedAt:        sp.started,
+			RunnerVersion:      "historical-import",
+			ScoringVersion:     "legacy-v1",
+			MethodologyVersion: MethodologyVersion,
+			Provenance: ProvenanceInfo{
+				ProvenanceStatus: "historical_report_no_raw_artifacts",
+				BuildKind:        "historical_report",
+				AppVersion:       sp.version,
+				GitCommit:        sp.commit,
+				GitDirty:         "unknown",
+			},
+			Hardware: HardwareSnapshot{
+				HardwareID:    "mac16_9-high-36gb",
+				Kind:          "physical",
+				MachineModel:  "Mac16,9",
+				Chip:          "Apple M4 Max",
+				LogicalCPUs:   14,
+				UnifiedRAMGiB: 36,
+			},
+			Datasets: []DatasetRef{{
+				DatasetID:      "historical-aggregate",
+				Revision:       sp.version,
+				Partition:      "historical",
+				Visibility:     "public",
+				RecordingCount: sp.evalTotal,
+			}},
+			ExecutionPolicy: ExecutionPolicy{
+				Repetitions:          1,
+				Pacing:               "unpaced",
+				InstrumentationLevel: "none",
+				ThreadsOverride:      sp.threads,
+			},
+			ArtifactPaths: ArtifactPaths{
+				RunJSON: filepath.Join(impDir, "run.json"),
+				Summary: filepath.Join(impDir, "summary.json"),
+			},
+			Notes: sp.notes,
+		}
+		if err := WriteJSONAtomic(run.ArtifactPaths.RunJSON, run); err != nil {
+			return imported, err
+		}
+		summary := &SanitizedRunSummary{
+			SchemaVersion:        SchemaVersion,
+			RunID:                run.RunID,
+			RecordType:           run.RecordType,
+			BenchmarkType:        run.BenchmarkType,
+			Status:               run.Status,
+			StartedAt:            run.StartedAt,
+			CompletedAt:          run.CompletedAt,
+			RunnerVersion:        run.RunnerVersion,
+			ScoringVersion:       run.ScoringVersion,
+			MethodologyVersion:   run.MethodologyVersion,
+			AppVersion:           run.Provenance.AppVersion,
+			GitCommit:            run.Provenance.GitCommit,
+			GitDirty:             run.Provenance.GitDirty,
+			BuildKind:            run.Provenance.BuildKind,
+			ProvenanceStatus:     run.Provenance.ProvenanceStatus,
+			InstrumentationLevel: "none",
+			HardwareClass:        run.Hardware.HardwareID,
+			HardwareKind:         run.Hardware.Kind,
+			UnifiedRAMGiB:        run.Hardware.UnifiedRAMGiB,
+			LogicalCPUs:          run.Hardware.LogicalCPUs,
+			TotalEvaluations:     sp.evalTotal,
+			UniqueAudioCount:     sp.evalTotal,
+			OKCount:              sp.evalTotal,
+			Groups:               sp.groups,
+			Notes:                sp.notes,
+		}
+		_ = WriteJSONAtomic(filepath.Join(impDir, "summary.json"), summary)
+		_ = WriteSummaryCSV(filepath.Join(impDir, "summary.csv"), summary)
+		relOut := filepath.Join(repoRoot, "benchmarks", "releases", sp.version, sp.runID)
+		if err := os.MkdirAll(relOut, 0755); err != nil {
+			return imported, err
+		}
+		if err := WriteJSONAtomic(filepath.Join(relOut, "summary.json"), summary); err != nil {
+			return imported, err
+		}
+		if err := WriteSummaryCSV(filepath.Join(relOut, "summary.csv"), summary); err != nil {
+			return imported, err
+		}
+		if err := upsertReleasesIndex(repoRoot, summary, filepath.ToSlash(filepath.Join("benchmarks", "releases", sp.version, sp.runID, "summary.json"))); err != nil {
+			return imported, err
+		}
+		imported = append(imported, sp.runID)
+	}
+	return imported, nil
+}

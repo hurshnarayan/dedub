@@ -93,7 +93,8 @@ func ClassifyResultFailures(r *ResultRecord) []FailureFinding {
 			Critical:    true,
 		})
 	}
-	if r.LIDCorrect != nil && !*r.LIDCorrect {
+	isEmptySilence := (r.Scores != nil && r.Scores.Normalized.RefWords == 0) || r.FalseTranscription != nil
+	if r.LIDCorrect != nil && !*r.LIDCorrect && !isEmptySilence {
 		findings = append(findings, FailureFinding{
 			Category:    "language_routing_failure",
 			OriginLayer: "routing",

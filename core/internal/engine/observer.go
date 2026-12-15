@@ -20,9 +20,10 @@ type ResolvedConfig struct {
 	StreamingModel          string   `json:"streamingModel,omitempty"`
 	WhisperModel            string   `json:"whisperModel,omitempty"`
 	ParakeetModel           string   `json:"parakeetModel,omitempty"`
-	Qwen3Model              string   `json:"qwen3Model,omitempty"`
-	Qwen3HiModel            string   `json:"qwen3HiModel,omitempty"`
-	SileroVADLoaded         bool     `json:"sileroVadLoaded"`
+	Qwen3Model              string            `json:"qwen3Model,omitempty"`
+	Qwen3HiModel            string            `json:"qwen3HiModel,omitempty"`
+	Models                  map[string]string `json:"models,omitempty"`
+	SileroVADLoaded         bool              `json:"sileroVadLoaded"`
 	SileroThreshold         float64  `json:"sileroThreshold"`
 	MaxOfflineSeconds       int      `json:"maxOfflineSeconds"`
 	QwenMaxTotalLen         int      `json:"qwenMaxTotalLen"`

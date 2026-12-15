@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
+	"dedub/core/internal/engine"
 	"dedub/core/internal/eval"
 )
 
@@ -606,5 +608,392 @@ func TestDesktopProbeParsing(t *testing.T) {
 	}
 	if meas.StopToDispatch.MedianMS != 350.0 || meas.StopToConfirm.MedianMS != 380.0 {
 		t.Fatalf("unexpected desktop latencies: dispatch=%v confirm=%v", meas.StopToDispatch.MedianMS, meas.StopToConfirm.MedianMS)
+	}
+}
+
+func TestSilenceFailureClassificationAndReleaseGates(t *testing.T) {
+	lidFalse := false
+	ftFalse := false
+	ftTrue := true
+	silZero := eval.CompareDetailed("", "")
+	silHall := eval.CompareDetailed("", "Thank you.")
+
+	// Silence emitting empty string must NOT be classified as language_routing_failure.
+	cleanSil := ResultRecord{
+		Status:             "ok",
+		ExpectedLanguage:   "en",
+		DetectedLanguage:   "",
+		LIDCorrect:         &lidFalse,
+		FalseTranscription: &ftFalse,
+		Scores:             &silZero,
+	}
+	if findings := ClassifyResultFailures(&cleanSil); len(findings) != 0 {
+		t.Fatalf("expected 0 findings on clean empty silence, got %+v", findings)
+	}
+
+	// Silence emitting actual text must still be flagged as hallucination.
+	badSil := cleanSil
+	badSil.FalseTranscription = &ftTrue
+	badSil.Scores = &silHall
+	findings := ClassifyResultFailures(&badSil)
+	if len(findings) != 1 || findings[0].Category != "hallucination" {
+		t.Fatalf("expected hallucination finding on noisy silence output, got %+v", findings)
+	}
+
+	// Strict release policy must block missing es/pt coverage, missing cancel probe, and dirty provenance.
+	repoRoot := filepath.Clean(filepath.Join("..", "..", ".."))
+	relPol, err := LoadRegressionPolicy(filepath.Join(repoRoot, "benchmarks", "policies", "release.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := eval.CompareDetailed("one two three", "one two three")
+	baseRun := &RunRecord{
+		SchemaVersion: 1, RunID: "rel-b", ScoringVersion: ScoringVersion,
+		Provenance:      ProvenanceInfo{ProvenanceStatus: "verified_clean"},
+		Hardware:        HardwareSnapshot{HardwareID: "mac16_9-high-36gb", Kind: "physical"},
+		ExecutionPolicy: ExecutionPolicy{Pacing: "unpaced", InstrumentationLevel: "metrics"},
+	}
+	candRun := *baseRun
+	candRun.RunID = "rel-c"
+	candRun.Provenance.ProvenanceStatus = "verified_dirty"
+	candRun.CancelProbe = nil
+	var res []ResultRecord
+	for _, spec := range []struct{ id, lang string }{
+		{"e1", "en"}, {"e2", "en"}, {"e3", "en"},
+		{"h1", "hi"}, {"h2", "hi"}, {"h3", "hi"},
+		{"g1", "hinglish"}, {"g2", "hinglish"}, {"g3", "hinglish"},
+	} {
+		res = append(res, ResultRecord{
+			SchemaVersion: 1, RunID: "rel-b", RecordingID: spec.id, ConfigID: "cfg-" + spec.lang,
+			Repetition: 1, Status: "ok", Pacing: "unpaced", ExpectedLanguage: spec.lang,
+			Scores: &sc, Latency: LatencyMetrics{StopToFinalMS: 100},
+		})
+	}
+	rep := EvaluateRegressionsWithOptions(relPol, baseRun, res, &candRun, res, RegressionOptions{})
+	if rep.OverallStatus == GatePass || rep.ExitCode == 0 {
+		t.Fatalf("release gate must not PASS when es/pt missing, cancel probe missing, and provenance dirty: %+v", rep)
+	}
+	seenGate := make(map[string]GateStatus)
+	for _, g := range rep.Gates {
+		seenGate[g.Gate+":"+g.Scope] = g.Status
+	}
+	if seenGate["clean_provenance:"] != GateIncomparable || seenGate["cancel_probe:"] != GateNotRun || seenGate["silence_coverage:"] != GateNotRun || seenGate["language_coverage:es"] != GateNotRun {
+		t.Fatalf("unexpected release gate statuses: %+v", seenGate)
+	}
+}
+
+func TestLanguageModelAndPolicyExtensibility(t *testing.T) {
+	extRoot := t.TempDir()
+	localRoot := t.TempDir()
+	fakeRepo := t.TempDir()
+	regDir := filepath.Join(fakeRepo, "benchmarks", "datasets")
+	if err := os.MkdirAll(regDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(regDir, "registry.csv"), []byte("dataset_id,revision,partition,visibility,manifest_path,manifest_sha256,recording_count,created_at,notes\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	audioAbs := filepath.Join(extRoot, "clip.wav")
+	if err := os.WriteFile(audioAbs, []byte("RIFFfakewavdata"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// Hypothetical multi-script future languages: ja-JP (unspaced Japanese), ar-EG (Arabic), es-MX (regional Spanish).
+	items := []DatasetItem{
+		{
+			SchemaVersion: 1, RecordingID: "ja-1", DatasetID: "future-langs", DatasetRevision: "v1",
+			Partition: "dev", Visibility: "private", AudioRelPath: "clip.wav", AudioSHA256: "sha-ja-1",
+			DurationS: 3.0, Language: "ja-JP", ExpectedOutputLanguage: "ja-JP", ExpectedOutputScript: "Japanese",
+			TokenizationStrategy: "auto_script", ReferenceText: "東京で話す",
+		},
+		{
+			SchemaVersion: 1, RecordingID: "ar-1", DatasetID: "future-langs", DatasetRevision: "v1",
+			Partition: "dev", Visibility: "private", AudioRelPath: "clip.wav", AudioSHA256: "sha-ar-1",
+			DurationS: 4.0, Language: "ar-EG", ExpectedOutputLanguage: "ar-EG", ExpectedOutputScript: "Arabic",
+			ReferenceText: "مرحبا بالعالم",
+		},
+		{
+			SchemaVersion: 1, RecordingID: "auto-es-1", DatasetID: "future-langs", DatasetRevision: "v1",
+			Partition: "dev", Visibility: "private", AudioRelPath: "clip.wav", AudioSHA256: "sha-es-1",
+			DurationS: 2.5, Language: "es-MX", ExpectedOutputLanguage: "es-MX", ExpectedOutputScript: "Latin",
+			ReferenceText: "hola mundo",
+		},
+	}
+	var mf strings.Builder
+	for _, it := range items {
+		b, _ := json.Marshal(it)
+		mf.Write(b)
+		mf.WriteByte('\n')
+	}
+	if err := os.WriteFile(filepath.Join(extRoot, "future.jsonl"), []byte(mf.String()), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RegisterExternalDataset(RegisterDatasetOptions{
+		RepoRoot: fakeRepo, LocalRoot: localRoot, DatasetRoot: extRoot,
+		DatasetID: "future-langs", Revision: "v1", Partition: "dev", Visibility: "private", ManifestPath: "future.jsonl",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// BuildPlan discovers ja-jp, ar-eg, and es-mx without any hardcoded language list.
+	plan, _, configs, err := BuildPlan(RunOptions{
+		RepoRoot: fakeRepo, LocalRoot: localRoot, DatasetRoot: extRoot, DatasetID: "future-langs", Level: "full",
+	})
+	if err != nil {
+		t.Fatalf("BuildPlan failed on future languages: %v", err)
+	}
+	cfgSeen := make(map[string]bool)
+	for _, c := range configs {
+		cfgSeen[c.Requested.PackLanguage] = true
+	}
+	for _, want := range []string{"ja-jp", "ar-eg", "es-mx"} {
+		if !cfgSeen[want] {
+			t.Fatalf("expected dynamically discovered config for %q, got %+v", want, cfgSeen)
+		}
+	}
+	if len(plan.Tasks) < 3 {
+		t.Fatalf("expected at least 3 planned tasks, got %d", len(plan.Tasks))
+	}
+
+	// Table-driven script validator checks Unicode scripts without language branches.
+	if checkScriptViolation("東京で話す", "Japanese") {
+		t.Fatal("valid Japanese text flagged as script violation")
+	}
+	if !checkScriptViolation("hello world", "Arabic") {
+		t.Fatal("Latin text not flagged when Arabic script required")
+	}
+	if checkScriptViolation("mixed नमस्ते hello", "Mixed") {
+		t.Fatal("Mixed script should allow multi-script text")
+	}
+	if !languageMatches("es-MX", "es") {
+		t.Fatal("expected BCP-47 primary tag fallback es-MX -> es")
+	}
+
+	// Extensible model metadata flows through attachResolvedConfig without schema changes.
+	dummyRun := &RunRecord{Configurations: configs}
+	attachResolvedConfig(dummyRun, configs[0].ConfigID, &engine.ResolvedConfig{
+		ModelPolicy: "future-tier",
+		Threads:     6,
+		Models:      map[string]string{"custom_asr_v3": "models/custom-ja-v3"},
+	})
+	if dummyRun.Configurations[0].Resolved == nil || dummyRun.Configurations[0].Resolved.LoadedModels["custom_asr_v3"] != "models/custom-ja-v3" {
+		t.Fatalf("extensible LoadedModels missing custom model: %+v", dummyRun.Configurations[0].Resolved)
+	}
+
+	// Policy language_overrides customize thresholds purely via JSON configuration.
+	minAcc := 1
+	failPP := 10.0
+	warnPP := 5.0
+	pol := &RegressionPolicy{
+		SchemaVersion: 1, PolicyID: "ext-test",
+		MinSamplesForAccuracyGate: 3, MinSamplesForLatencyGate: 1,
+		RequiredLanguages: []string{"ja-JP"},
+		LanguageOverrides: map[string]LanguagePolicyOverride{
+			"ja-JP": {MinSamplesAccuracy: &minAcc, WarnWERDeltaPP: &warnPP, FailWERDeltaPP: &failPP},
+		},
+	}
+	scBase := eval.CompareDetailed("東京で話す", "東京で話す")
+	scCand := eval.CompareDetailed("東京で話す", "東京へ話す") // 1/5 = 20pp delta > failPP=10pp
+	baseRun := &RunRecord{
+		SchemaVersion: 1, RunID: "ext-b", ScoringVersion: ScoringVersion,
+		Hardware:        HardwareSnapshot{HardwareID: "future-mac-64gb", Kind: "physical"},
+		ExecutionPolicy: ExecutionPolicy{Pacing: "unpaced", InstrumentationLevel: "metrics"},
+	}
+	candRun := *baseRun
+	candRun.RunID = "ext-c"
+	rBase := []ResultRecord{{
+		SchemaVersion: 1, RunID: "ext-b", RecordingID: "ja-1", ConfigID: "cfg-ja-jp",
+		Repetition: 1, Status: "ok", Pacing: "unpaced", ExpectedLanguage: "ja-JP",
+		AudioSHA256: "sha-ja-1", Scores: &scBase, ExtraMetrics: map[string]float64{"custom_prosody": 0.91},
+		Latency: LatencyMetrics{StopToFinalMS: 90},
+	}}
+	rCand := []ResultRecord{{
+		SchemaVersion: 1, RunID: "ext-c", RecordingID: "ja-1", ConfigID: "cfg-ja-jp",
+		Repetition: 1, Status: "ok", Pacing: "unpaced", ExpectedLanguage: "ja-JP",
+		AudioSHA256: "sha-ja-1", Scores: &scCand, ExtraMetrics: map[string]float64{"custom_prosody": 0.88},
+		Latency: LatencyMetrics{StopToFinalMS: 95},
+	}}
+	sum := AggregateRun(&candRun, rCand)
+	if len(sum.Groups) != 1 || sum.Groups[0].Language != "ja-JP" {
+		t.Fatalf("unexpected dynamic aggregation group: %+v", sum.Groups)
+	}
+	gateRep := EvaluateRegressionsWithOptions(pol, baseRun, rBase, &candRun, rCand, RegressionOptions{})
+	if gateRep.OverallStatus != GateFail {
+		t.Fatalf("expected custom language_overrides FailWERDeltaPP=10pp to catch +20pp delta, got %s (%+v)", gateRep.OverallStatus, gateRep.Gates)
+	}
+}
+
+func TestScalabilityMemoryProfile(t *testing.T) {
+	dir := t.TempDir()
+	const n = 10000
+
+	mfPath := filepath.Join(dir, "manifest10k.jsonl")
+	var mf strings.Builder
+	for i := 0; i < n; i++ {
+		item := DatasetItem{
+			SchemaVersion: 1, RecordingID: fmt.Sprintf("r-%05d", i), DatasetID: "scale10k",
+			DatasetRevision: "v1", Partition: "dev", Visibility: "private",
+			AudioRelPath: "audio/clip.wav", AudioSHA256: fmt.Sprintf("sha-%05d", i),
+			DurationS: 5.0, Language: "en", ExpectedOutputLanguage: "en",
+		}
+		b, _ := json.Marshal(item)
+		mf.Write(b)
+		mf.WriteByte('\n')
+	}
+	if err := os.WriteFile(mfPath, []byte(mf.String()), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	resPath := filepath.Join(dir, "results10k.jsonl")
+	sampleTxt := strings.Repeat("word ", 35)
+	sc := eval.CompareDetailed(sampleTxt, sampleTxt)
+	var rf strings.Builder
+	for i := 0; i < n; i++ {
+		rec := ResultRecord{
+			SchemaVersion: 1, RunID: "scale10k", RecordingID: fmt.Sprintf("r-%05d", i),
+			DatasetID: "scale10k", ConfigID: "cfg-en", Repetition: 1, Status: "ok", Pacing: "unpaced",
+			DurationS: 5.0, RequestedLanguage: "en", ExpectedLanguage: "en",
+			AudioSHA256: fmt.Sprintf("sha-%05d", i), RawASRText: sampleTxt, FinalText: sampleTxt, ReferenceText: sampleTxt,
+			Scores: &sc, Latency: LatencyMetrics{StopToFinalMS: float64(100 + (i % 50)), WallMS: 200},
+		}
+		b, _ := json.Marshal(rec)
+		rf.Write(b)
+		rf.WriteByte('\n')
+	}
+	if err := os.WriteFile(resPath, []byte(rf.String()), 0644); err != nil {
+		t.Fatal(err)
+	}
+	rf.Reset()
+	mf.Reset()
+
+	heapLive := func() uint64 {
+		runtime.GC()
+		var ms runtime.MemStats
+		runtime.ReadMemStats(&ms)
+		return ms.HeapAlloc
+	}
+
+	baseHeap := heapLive()
+	countMF := 0
+	if err := StreamManifest(mfPath, func(DatasetItem) error {
+		countMF++
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	afterManifestHeap := heapLive()
+	if countMF != n {
+		t.Fatalf("expected %d manifest items streamed, got %d", n, countMF)
+	}
+
+	run := &RunRecord{SchemaVersion: 1, RunID: "scale10k", ScoringVersion: ScoringVersion}
+	sum, err := AggregateRunFromFile(run, resPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterStreamAggHeap := heapLive()
+	if sum.TotalEvaluations != n || sum.UniqueAudioCount != n {
+		t.Fatalf("expected 10000 evals & unique, got %d/%d", sum.TotalEvaluations, sum.UniqueAudioCount)
+	}
+
+	// Contrast with retaining all 10,000 full ResultRecords in RAM.
+	allRecs, _, _, err := RecoverResultsJSONL(resPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterFullSliceHeap := heapLive()
+	runtime.KeepAlive(allRecs)
+
+	manifestDelta := int64(afterManifestHeap) - int64(baseHeap)
+	streamAggDelta := int64(afterStreamAggHeap) - int64(baseHeap)
+	fullSliceDelta := int64(afterFullSliceHeap) - int64(baseHeap)
+	t.Logf("10k empirical heap deltas: StreamManifest=%d B | StreamAggregate=%d B | FullSlice=%d B (results10k size=%d B)",
+		manifestDelta, streamAggDelta, fullSliceDelta, func() int64 { st, _ := os.Stat(resPath); return st.Size() }())
+}
+
+func TestPublicAndInternalReportsAndPrivacy(t *testing.T) {
+	// Verify privacy checker rejects forbidden content.
+	badInputs := []string{
+		"path /Users/someone/secret.wav",
+		"leaked .testvoices/hindi-test1.wav",
+		"see hindi-test1-expected-output.txt",
+		"file under benchmarks/local/runs/x",
+		`{"raw_asr_text":"secret user words"}`,
+		`{"final_text":"secret user words"}`,
+		"contact harsh.narayan@hotmail.com",
+	}
+	for _, s := range badInputs {
+		if err := VerifyReportPrivacy(s); err == nil {
+			t.Fatalf("expected VerifyReportPrivacy to reject %q", s)
+		}
+	}
+
+	fakeRepo := t.TempDir()
+	localRoot := filepath.Join(fakeRepo, "benchmarks", "local")
+	_ = os.MkdirAll(filepath.Join(fakeRepo, "benchmarks", "datasets"), 0755)
+	_ = os.MkdirAll(filepath.Join(fakeRepo, "benchmarks", "policies"), 0755)
+	_ = os.MkdirAll(filepath.Join(fakeRepo, "benchmarks", "failures"), 0755)
+	_ = os.MkdirAll(filepath.Join(fakeRepo, "benchmarks", "releases"), 0755)
+	_ = os.WriteFile(filepath.Join(fakeRepo, "benchmarks", "datasets", "registry.csv"),
+		[]byte("dataset_id,revision,partition,visibility,manifest_path,manifest_sha256,recording_count,created_at,notes\n"), 0644)
+	_ = os.WriteFile(filepath.Join(fakeRepo, "benchmarks", "models.json"),
+		[]byte(`{"models":[{"model_id":"parakeet","name":"Parakeet","disk_size_bytes":1048576,"min_ram_gib_policy":8,"roles":["primary_en"],"production_eligible":true}]}`), 0644)
+
+	realRepo := filepath.Clean(filepath.Join("..", "..", ".."))
+	if polRaw, err := os.ReadFile(DefaultPolicyPath(realRepo)); err == nil {
+		_ = os.WriteFile(filepath.Join(fakeRepo, "benchmarks", "policies", "default.json"), polRaw, 0644)
+	}
+	if relRaw, err := os.ReadFile(filepath.Join(realRepo, "benchmarks", "policies", "release.json")); err == nil {
+		_ = os.WriteFile(filepath.Join(fakeRepo, "benchmarks", "policies", "release.json"), relRaw, 0644)
+	}
+
+	ids, err := ImportHistoricalReleases(fakeRepo, localRoot)
+	if err != nil || len(ids) != 2 {
+		t.Fatalf("ImportHistoricalReleases: ids=%v err=%v", ids, err)
+	}
+
+	// Create a synthetic execution run with non-historical record_type and export summary.
+	runDir := filepath.Join(localRoot, "runs", "20261215T000000Z-abc1234-quick-0001")
+	_ = os.MkdirAll(runDir, 0755)
+	sc := eval.CompareDetailed("one two three", "one two three")
+	res := []ResultRecord{{
+		SchemaVersion: 1, RunID: "20261215T000000Z-abc1234-quick-0001", RecordingID: "r1",
+		ConfigID: "cfg-en-auto-unpaced", Repetition: 1, Status: "ok", Pacing: "unpaced",
+		DurationS: 2.0, ExpectedLanguage: "en", RawASRText: "PRIVATE_SHOULD_NEVER_APPEAR_IN_REPORTS",
+		FinalText: "PRIVATE_SHOULD_NEVER_APPEAR_IN_REPORTS", ReferenceText: "PRIVATE_SHOULD_NEVER_APPEAR_IN_REPORTS",
+		Scores: &sc, Latency: LatencyMetrics{StopToFinalMS: 100, WallMS: 150},
+	}}
+	resBytes, _ := json.Marshal(res[0])
+	resFile := filepath.Join(runDir, "results.jsonl")
+	_ = os.WriteFile(resFile, append(resBytes, '\n'), 0644)
+	runRec := &RunRecord{
+		SchemaVersion: 1, RunID: "20261215T000000Z-abc1234-quick-0001", RecordType: "execution",
+		BenchmarkType: "quick", Status: StatusCompleted,
+		Provenance: ProvenanceInfo{AppVersion: "v0.10.0", GitCommit: "abc1234", ProvenanceStatus: "verified_clean"},
+		Hardware:   HardwareSnapshot{HardwareID: "mac16_9-high-36gb", Kind: "physical", UnifiedRAMGiB: 36, LogicalCPUs: 14},
+		ArtifactPaths: ArtifactPaths{RunJSON: filepath.Join(runDir, "run.json"), Results: resFile},
+	}
+	_ = WriteJSONAtomic(runRec.ArtifactPaths.RunJSON, runRec)
+	if _, err := ExportSanitizedSummary(fakeRepo, runRec, res); err != nil {
+		t.Fatal(err)
+	}
+
+	pubPaths, err := GeneratePublicReport(fakeRepo, localRoot)
+	if err != nil {
+		t.Fatalf("GeneratePublicReport: %v", err)
+	}
+	pubRaw, _ := os.ReadFile(pubPaths.JSONPath)
+	pubMD, _ := os.ReadFile(pubPaths.MarkdownPath)
+	if strings.Contains(string(pubRaw), "PRIVATE_SHOULD_NEVER_APPEAR") || strings.Contains(string(pubMD), "PRIVATE_SHOULD_NEVER_APPEAR") {
+		t.Fatal("public report leaked private transcript")
+	}
+
+	intPath, err := GenerateInternalReleaseReport(fakeRepo, localRoot, "", runRec.RunID)
+	if err != nil {
+		t.Fatalf("GenerateInternalReleaseReport: %v", err)
+	}
+	intRaw, _ := os.ReadFile(intPath)
+	if strings.Contains(string(intRaw), "PRIVATE_SHOULD_NEVER_APPEAR") {
+		t.Fatal("internal report leaked private transcript")
 	}
 }
