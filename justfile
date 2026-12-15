@@ -211,9 +211,7 @@ bundle: core models
 	cp mac/Sources/Dedub/Resources/menubarTemplate*.png "$CONTENTS/Resources/"
 	cp -R models "$CONTENTS/Resources/models"
 	rm -rf "$CONTENTS/Resources/models"/*/test_wavs
-	rm -f "$CONTENTS/Resources/models/streaming/encoder-epoch-99-avg-1.onnx" \
-	      "$CONTENTS/Resources/models/streaming/decoder-epoch-99-avg-1.onnx" \
-	      "$CONTENTS/Resources/models/streaming/joiner-epoch-99-avg-1.onnx" \
+	rm -f "$CONTENTS/Resources/models/streaming/"*.int8.onnx \
 	      "$CONTENTS/Resources/models/streaming/export-onnx-en-20M.sh"
 	if [ -d "$CONTENTS/Resources/models/whisper-turbo" ]; then \
 		rm -f "$CONTENTS/Resources/models/whisper/small-encoder.onnx" \

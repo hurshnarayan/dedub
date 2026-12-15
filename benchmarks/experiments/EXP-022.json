@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "experiment_id": "EXP-022",
+  "title": "Streaming Zipformer EN 20M FP32 vs INT8 controlled comparison and bundle asset update",
+  "status": "completed",
+  "decision": "accepted",
+  "problem": "Committed 473a50a switched streaming Zipformer EN 20M from FP32 to INT8 to save ~90 MiB, causing pooled English Stop p50 to rise from 112.3 ms to 145.7 ms (+29.8%, failing release-gate-v1 < +25%) and cfg-en Feed() CPU user time to climb +10.79 s (+147.92 pp unweighted mean CPU utilization delta, pushing release cpu_util_delta_pct to +37.3 pp WARNING).",
+  "hypothesis": "Restoring FP32 Zipformer EN 20M in newOnline() and keeping FP32 streaming ONNX weights in dist/Dedub.app while pruning unused INT8 streaming weights will eliminate dynamic-quantization Feed() CPU bursts and restore pooled English Stop latency without breaking ~2.0 GiB active English memory or sub-1s cold startup.",
+  "baseline_ref": "Committed 473a50a with INT8 Zipformer (release-e72c, quick-e5d8, quick-eec8, resources-f257)",
+  "candidate_ref": "Restored FP32 Zipformer with pruned streaming INT8 bundle (quick-f600, quick-e98e, resources-f2cf, release-5f56, resources-c0aa/6b9f, qualify-81cc)",
+  "changed_variables": [
+    "zipformer_streaming_precision_fp32_vs_int8",
+    "bundle_prune_streaming_int8_keep_fp32"
+  ],
+  "dataset_and_hardware": "pack-core, robustness-core, paced pack-core, and EN launch-pack on 36 GiB M4 Max (macOS 26.5.1)",
+  "run_ids": [
+    "20261215T192828Z-473a50a-release-e72c",
+    "20261215T192637Z-473a50a-quick-e5d8",
+    "20261215T192709Z-473a50a-quick-eec8",
+    "20261215T193122Z-473a50a-resources-f257",
+    "20261215T200133Z-473a50a-quick-f600",
+    "20261215T200204Z-473a50a-quick-e98e",
+    "20261215T200254Z-473a50a-resources-f2cf",
+    "20261215T202352Z-473a50a-release-5f56",
+    "20261215T202324Z-473a50a-qualify-81cc",
+    "20261215T202701Z-473a50a-resources-6b9f"
+  ],
+  "results_summary": "Controlled INT8 -> FP32 comparison on quick/paced showed en-8k unpaced Stop dropped 138.4 -> 105.6 ms and user CPU dropped 2,298.9 -> 1,583.3 ms (-31.1%), en-0 user CPU dropped 3,099.1 -> 2,503.0 ms (-19.2%), rob-silence-2s user CPU dropped 174.2 -> 106.2 ms (-39%), and paced en-8k first_partial_ms dropped 901.3 -> 855.3 ms (-46.0 ms) with 4,439.9 ms vs 5,111.3 ms user CPU. Across 3-rep release-5f56 vs 3a42d84 (release-4c0d): pooled EN Stop p50 returned to 113.4 ms (+1.0%, PASS), cfg-en Stop p50 reached 74.1 ms (69.7 ms in qualify-81cc), EN NormWER stayed 0.90% (+0.00 pp), cpu_util_delta_pct improved to -4.2% (PASS), EN launch-pack user CPU at 10 sessions dropped 12,114 -> 10,576 ms (-12.7%), EN cold startup stayed sub-1s (882.3 to 922.2 ms), active EN footprint held at 1,945.6 to 2,048.0 MiB (1.90 to 2.00 GiB), and pruned bundle models measured 5,437,344 KiB (5.19 GiB / 5.57 GB, saving 1.01 GiB vs workspace models).",
+  "rationale": "FP32 Zipformer eliminates INT8 dynamic-quantization Feed() CPU spikes, restores sub-120 ms pooled EN finalization, accelerates first partial by 46 ms, and passes every latency and CPU release gate without exceeding sub-1s EN cold startup or ~2.0 GiB active EN core footprint.",
+  "limitations": "Adds +86 to +102 MiB active RSS/footprint headroom (2,048 MiB active in 6b9f, 1,945.6 MiB in qualify-81cc and f2cf) and ~45 MiB in dist/Dedub.app compared with keeping only INT8 streaming weights."
+}

@@ -80,8 +80,9 @@ func TestHinglishLaunchWarmsEnglishFallbackAndDefersStreaming(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(tr.Close)
-	if tr.parakeet.rec == nil || tr.online != nil {
-		t.Fatal("Hinglish should warm Parakeet and defer the unused Zipformer recognizer")
+	if tr.parakeet.rec == nil || tr.online != nil || tr.whisper.rec != nil || (tr.qwen3Hi.rec != nil && tr.qwen3.rec != nil) {
+		t.Fatalf("Hinglish should warm Parakeet + one Qwen model and defer streaming/Whisper (parakeet=%v online=%v whisper=%v qwen06=%v qwen17=%v)",
+			tr.parakeet.rec != nil, tr.online != nil, tr.whisper.rec != nil, tr.qwen3.rec != nil, tr.qwen3Hi.rec != nil)
 	}
 	tr.Begin()
 	if tr.stream != nil {

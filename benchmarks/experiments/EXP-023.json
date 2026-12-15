@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "experiment_id": "EXP-023",
+  "title": "Hinglish single-Qwen 1.7B residency on >=24 GiB, deferred Whisper Turbo, and non-blocking Begin() async wakeup",
+  "status": "completed",
+  "decision": "accepted",
+  "problem": "After inactivity, short Hinglish dictation (~1.53s) took ~3.04 to 3.08 s because Begin() background warming held offlineMu for ~2.48 s loading Parakeet + Whisper Turbo + Qwen3-0.6B past Stop(), and Stop() then synchronously loaded Qwen3-1.7B (+1.64 s), pinning 4 heavy models simultaneously at 8,601.6 to 9,523.2 MiB.",
+  "hypothesis": "Using Qwen3-1.7B as the sole Qwen model in fixed Hinglish on >=24 GiB hosts (eliminating duplicate 0.6B loading across qwenSaysPureEnglish, decodeHinglishClause, recoverWhisperDroppedSpeech, and live previews), loading Qwen3-1.7B first before yielding per model in warmPackModelsWithOptions with a stopPending check, and deferring Whisper Turbo until mixed >2.2s clauses need it (without unloading Turbo mid-session once loaded) will eliminate 4-model residency and slash both Hinglish active RAM and post-idle wakeup delay.",
+  "baseline_ref": "Committed 473a50a (release-e72c, resources-2f81, soak 07fa, ~3.04-3.08s post-idle wakeup)",
+  "candidate_ref": "Stabilized Hinglish residency (release-5f56, quick-29dd, quick-6d60, resources-d156, soak ef06, probe_idle_residency.py)",
+  "changed_variables": [
+    "hinglish_sole_qwen3_1_7b_high_tier",
+    "hinglish_lazy_whisper_turbo_retained_until_idle",
+    "warmPackModelsWithOptions_per_model_lock_yield_and_stopPending_abort"
+  ],
+  "dataset_and_hardware": "pack-core, robustness-core, 10-session Hinglish launch-pack, 100-session full-audio Hinglish soak, idle/post-idle wakeup suite, and hist-01/02 on 36 GiB M4 Max (macOS 26.5.1)",
+  "run_ids": [
+    "20261215T202352Z-473a50a-release-5f56",
+    "20261215T202206Z-473a50a-quick-29dd",
+    "20261215T202234Z-473a50a-quick-6d60",
+    "20261215T202741Z-473a50a-resources-d156",
+    "20261215T201823Z-473a50a-resources-ef06"
+  ],
+  "results_summary": "Hinglish post-idle paced Stop latency dropped from 3,063 / 3,021 ms to 990 ms (light idle, 333 MiB core) and 400 ms (deep idle, 301 MiB core) with match=True. Hinglish Stop p50 dropped 36.8% in release-5f56 (610.0 / 617.7 -> 390.3 ms) and 38.5% in paced quick-6d60 (639.4 -> 393.4 ms) with 0.00 pp NormWER change (1.61% release, 0.00% paced) and 40/40 (hist-01) plus 59/59 (hist-02). Active Hinglish launch-pack footprint (d156) fell 35.7% from 8,601.6 MiB to 5,529.6 MiB (5.40 GiB / 5.80 GB) with cold startup 2,296.4 ms and +0.00 MiB growth; peak release childMaxRSS dropped -1,269.6 MiB (-1.24 GiB) vs 4c0d; 100-session varied full-audio Hinglish soak (ef06) dropped 1,228.8 MiB from 9,523.2 MiB to a flat 8,294.4 MiB (postWarmup=+1.81 MiB, userCPU -11.8%, leak_suspected=false).",
+  "rationale": "Eliminates 4-model simultaneous residency cleanly without sacrificing any accuracy or triggering unload/reload thrashing (fixing an earlier Begin() Whisper unload bug caught by intermediate soak 5e6d), and removes Start/Stop lock contention during post-idle wakeup.",
+  "limitations": "Long unpaced repeated Devanagari fixtures (hist-01/02) when all audio is buffered at once run Qwen3-1.7B during recoverWhisperDroppedSpeech (~29s / ~42s unpaced batch); paced real-time dictation processes chunks sequentially in background workers. Physical 8 GiB / 16 GiB Macs run 0.6B without 1.7B."
+}

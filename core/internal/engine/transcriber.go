@@ -78,6 +78,7 @@ type Transcriber struct {
 	metrics         atomic.Pointer[metricsCollector]
 	lastRawText     string
 	activeSession   atomic.Bool
+	stopPending     atomic.Bool
 	idleMu          sync.Mutex
 	idleTimeout     time.Duration
 	deepIdleTimeout time.Duration
@@ -202,7 +203,9 @@ func NewWithQualityAndThreads(modelsDir, language, qualityMode string, threadsOv
 		t.ctc = tryNewCTC(filepath.Join(modelsDir, "ctc"), hw.Threads)
 	})
 	t.vad = tryNewSpeechDetector(modelsDir)
+	t.offlineMu.Lock()
 	t.warmPackModels()
+	t.offlineMu.Unlock()
 	t.stripFillers.Store(true)
 	t.scheduleIdleTimers()
 	return t, nil
@@ -259,15 +262,15 @@ func newOnline(dir string, threads int) (*sherpa.OnlineRecognizer, error) {
 	if err != nil {
 		return nil, err
 	}
-	encoder, err := pickFilePreferInt8(dir, "encoder-*.onnx")
+	encoder, err := pickFile(dir, "encoder-*.onnx")
 	if err != nil {
 		return nil, err
 	}
-	decoder, err := pickFilePreferInt8(dir, "decoder-*.onnx")
+	decoder, err := pickFile(dir, "decoder-*.onnx")
 	if err != nil {
 		return nil, err
 	}
-	joiner, err := pickFilePreferInt8(dir, "joiner-*.onnx")
+	joiner, err := pickFile(dir, "joiner-*.onnx")
 	if err != nil {
 		return nil, err
 	}
@@ -452,91 +455,156 @@ func (t *Transcriber) unloadSLID() {
 // Warm primary and preview models before acknowledging a pack change. Fallback
 // models remain available and load on their first decode, while models outside
 // the active route are released safely.
+func (t *Transcriber) qwen3Loaded() bool {
+	return t.qwen3.rec != nil
+}
+
+func (t *Transcriber) qwen3HiLoaded() bool {
+	return t.qwen3Hi.rec != nil
+}
+
 func (t *Transcriber) warmPackModels() {
+	t.warmPackModelsWithOptions(nil, false)
+}
+
+func (t *Transcriber) warmPackModelsWithOptions(abortFn func() bool, manageLock bool) {
+	withLock := func(fn func()) {
+		if manageLock {
+			t.offlineMu.Lock()
+			defer t.offlineMu.Unlock()
+		}
+		fn()
+	}
+	aborted := func() bool {
+		return abortFn != nil && abortFn()
+	}
 	pack := NormalizeLanguageCode(t.packLanguage)
 	if strings.EqualFold(strings.TrimSpace(t.packLanguage), "auto") {
 		allowed := t.autoLang.Allowed()
 		if len(allowed) == 1 {
 			pack = allowed[0]
 		} else {
-			if len(allowed) == 0 || slices.ContainsFunc(allowed, IsParakeetEuropean) || slicesContains(allowed, "hinglish") {
-				t.parakeet.loadOn(t.native, t.hw.Threads, tryNewParakeet, nil)
-			} else {
-				t.parakeet.unloadOn(t.native)
-			}
-			if t.parakeet.rec != nil && AllParakeetEuropean(allowed) {
-				t.whisper.unloadOn(t.native)
-				t.qwen3Hi.unloadOn(t.native)
-				t.qwen3.unloadOn(t.native)
+			isEuroOnly := false
+			withLock(func() {
+				if len(allowed) == 0 || slices.ContainsFunc(allowed, IsParakeetEuropean) || slicesContains(allowed, "hinglish") {
+					t.parakeet.loadOn(t.native, t.hw.Threads, tryNewParakeet, nil)
+				} else {
+					t.parakeet.unloadOn(t.native)
+				}
+				if t.parakeet.rec != nil && AllParakeetEuropean(allowed) {
+					t.whisper.unloadOn(t.native)
+					t.qwen3Hi.unloadOn(t.native)
+					t.qwen3.unloadOn(t.native)
+					isEuroOnly = true
+				}
+			})
+			if isEuroOnly {
 				t.slidMu.Lock()
 				t.loadSLID()
 				t.slidMu.Unlock()
 				return
 			}
-			t.qwen3.loadOn(t.native, t.hw.Threads, tryNewQwen3, nil)
-			// Adaptive Auto residency: defer Qwen3-1.7B at cold startup unless Hindi
-			// was already selected or the allowed set excludes Hindi/Hinglish. Keep an
-			// already-warm 1.7B resident across alternating English/Hindi turns; idle
-			// timers handle inactivity unloading.
-			wantsHi := len(allowed) == 0 || slicesContains(allowed, "hi") || slicesContains(allowed, "hinglish")
-			if t.autoLang.LastPicked() == "hi" && wantsHi {
-				t.qwen3Hi.loadOn(t.native, t.hw.Threads, tryNewQwen3, nil)
-			} else if !wantsHi {
-				t.qwen3Hi.unloadOn(t.native)
+			if aborted() {
+				return
 			}
-			if t.qwen3.rec == nil && t.qwen3Hi.rec == nil {
-				t.whisper.loadOn(t.native, t.hw.Threads, tryNewWhisper, nil)
-			} else {
-				t.whisper.unloadOn(t.native)
+			withLock(func() {
+				t.qwen3.loadOn(t.native, t.hw.Threads, tryNewQwen3, nil)
+			})
+			if aborted() {
+				return
 			}
+			withLock(func() {
+				// Adaptive Auto residency: defer Qwen3-1.7B at cold startup unless Hindi
+				// was already selected or the allowed set excludes Hindi/Hinglish. Keep an
+				// already-warm 1.7B resident across alternating English/Hindi turns; idle
+				// timers handle inactivity unloading.
+				wantsHi := len(allowed) == 0 || slicesContains(allowed, "hi") || slicesContains(allowed, "hinglish")
+				if t.autoLang.LastPicked() == "hi" && wantsHi {
+					t.qwen3Hi.loadOn(t.native, t.hw.Threads, tryNewQwen3, nil)
+				} else if !wantsHi {
+					t.qwen3Hi.unloadOn(t.native)
+				}
+				if t.qwen3.rec == nil && t.qwen3Hi.rec == nil {
+					t.whisper.loadOn(t.native, t.hw.Threads, tryNewWhisper, nil)
+				} else {
+					t.whisper.unloadOn(t.native)
+				}
+			})
 			return
 		}
 	}
-	if IsParakeetEuropean(pack) || pack == "hinglish" {
-		t.parakeet.loadOn(t.native, t.hw.Threads, tryNewParakeet, nil)
-	} else {
-		t.parakeet.unloadOn(t.native)
+	if !IsParakeetEuropean(pack) && pack != "hinglish" {
+		withLock(func() {
+			t.parakeet.unloadOn(t.native)
+		})
 	}
 	switch pack {
 	case "hi":
 		t.unloadSLID()
-		t.whisper.unloadOn(t.native)
-		if t.qwen3Hi.dir != "" {
-			t.qwen3Hi.loadOn(t.native, t.hw.Threads, tryNewQwen3, nil)
-			t.qwen3.unloadOn(t.native)
-		} else if t.qwen3.dir != "" {
-			t.qwen3.loadOn(t.native, t.hw.Threads, tryNewQwen3, nil)
-		} else {
-			t.whisper.loadOn(t.native, t.hw.Threads, tryNewWhisper, nil)
-		}
+		withLock(func() {
+			t.whisper.unloadOn(t.native)
+			if t.qwen3Hi.dir != "" {
+				t.qwen3Hi.loadOn(t.native, t.hw.Threads, tryNewQwen3, nil)
+				t.qwen3.unloadOn(t.native)
+			} else if t.qwen3.dir != "" {
+				t.qwen3.loadOn(t.native, t.hw.Threads, tryNewQwen3, nil)
+			} else {
+				t.whisper.loadOn(t.native, t.hw.Threads, tryNewWhisper, nil)
+			}
+		})
 	case "hinglish":
-		t.whisper.loadOn(t.native, t.hw.Threads, tryNewWhisper, nil)
-		t.qwen3.loadOn(t.native, t.hw.Threads, tryNewQwen3, nil)
-		if !strings.Contains(filepath.Base(t.whisper.dir), "turbo") {
-			t.qwen3Hi.loadOn(t.native, t.hw.Threads, tryNewQwen3, nil)
+		t.unloadSLID()
+		withLock(func() {
+			// Defer Whisper Turbo until a multi-clause/long (>2.2s) Hinglish clause
+			// needs mixed Romanized decoding, while keeping an already-loaded Turbo
+			// resident until idle unload or a pack switch. On >=24 GiB Macs use
+			// Qwen3-1.7B as the sole Qwen model (eliminating 0.6B + 1.7B simultaneous
+			// residency), and load it first so short post-idle wakeups never block Stop().
+			if t.qwen3Hi.dir != "" {
+				t.qwen3.unloadOn(t.native)
+				t.qwen3Hi.loadOn(t.native, t.hw.Threads, tryNewQwen3, nil)
+			} else if t.qwen3.dir != "" {
+				t.qwen3.loadOn(t.native, t.hw.Threads, tryNewQwen3, nil)
+			} else {
+				t.whisper.loadOn(t.native, t.hw.Threads, tryNewWhisper, nil)
+			}
+		})
+		if aborted() {
+			return
 		}
+		withLock(func() {
+			t.parakeet.loadOn(t.native, t.hw.Threads, tryNewParakeet, nil)
+		})
 	case "en":
 		t.unloadSLID()
-		if t.parakeet.rec == nil {
-			t.qwen3.loadOn(t.native, t.hw.Threads, tryNewQwen3, nil)
-			if t.qwen3.rec == nil {
-				t.whisper.loadOn(t.native, t.hw.Threads, tryNewWhisper, nil)
+		withLock(func() {
+			t.parakeet.loadOn(t.native, t.hw.Threads, tryNewParakeet, nil)
+			if t.parakeet.rec == nil {
+				t.qwen3.loadOn(t.native, t.hw.Threads, tryNewQwen3, nil)
+				if t.qwen3.rec == nil {
+					t.whisper.loadOn(t.native, t.hw.Threads, tryNewWhisper, nil)
+				} else {
+					t.whisper.unloadOn(t.native)
+				}
 			} else {
 				t.whisper.unloadOn(t.native)
+				t.qwen3Hi.unloadOn(t.native)
+				t.qwen3.unloadOn(t.native)
 			}
-		} else {
-			t.whisper.unloadOn(t.native)
-			t.qwen3Hi.unloadOn(t.native)
-			t.qwen3.unloadOn(t.native)
-		}
+		})
 	default:
-		if IsParakeetEuropean(pack) && t.parakeet.rec != nil {
-			t.whisper.unloadOn(t.native)
-			t.qwen3Hi.unloadOn(t.native)
-			t.qwen3.unloadOn(t.native)
-		} else {
-			t.whisper.loadOn(t.native, t.hw.Threads, tryNewWhisper, nil)
-		}
+		withLock(func() {
+			if IsParakeetEuropean(pack) {
+				t.parakeet.loadOn(t.native, t.hw.Threads, tryNewParakeet, nil)
+			}
+			if IsParakeetEuropean(pack) && t.parakeet.rec != nil {
+				t.whisper.unloadOn(t.native)
+				t.qwen3Hi.unloadOn(t.native)
+				t.qwen3.unloadOn(t.native)
+			} else {
+				t.whisper.loadOn(t.native, t.hw.Threads, tryNewWhisper, nil)
+			}
+		})
 	}
 }
 
@@ -692,6 +760,7 @@ func (t *Transcriber) Begin() {
 		return
 	}
 	t.cancelIdleTimers()
+	t.stopPending.Store(false)
 	t.activeSession.Store(true)
 	t.recordingPack = t.packLanguage
 	t.sessionLang = NormalizeLanguageCode(t.recordingPack)
@@ -2545,16 +2614,19 @@ func (t *Transcriber) decodeLivePreview(samples []float32, language string, prev
 			return pTxt, norm, false
 		}
 	}
-	if (norm == "hi" || norm == "hinglish") && models.qwen {
-		// On fixed Hindi with Qwen3-1.7B primary, avoid loading an extra 2.15 GiB
-		// Qwen3-0.6B instance solely for provisional live previews.
-		if norm == "hi" && models.qwenHi {
+	if (norm == "hi" || norm == "hinglish") && (models.qwen || models.qwenHi) {
+		// On >=24 GiB Hindi/Hinglish with Qwen3-1.7B active, avoid loading an
+		// extra 2.15 GiB Qwen3-0.6B instance solely for provisional live previews.
+		if models.qwenHi {
 			t.offlineMu.Lock()
 			qwenLoaded := t.qwen3.rec != nil
 			t.offlineMu.Unlock()
 			if !qwenLoaded {
 				return "", norm, false
 			}
+		}
+		if !models.qwen {
+			return "", norm, false
 		}
 		allowed := []string{norm}
 		if norm == "hinglish" {
@@ -2638,36 +2710,39 @@ func (t *Transcriber) decodeHinglish(samples []float32, preview *liveSession) (s
 	return t.decodeHinglishClause(samples, preview, false)
 }
 
-func (t *Transcriber) qwenSaysPureEnglish(samples []float32, preview *liveSession) (isEnglish bool, hasDeva bool, fullText string) {
+func (t *Transcriber) qwenSaysPureEnglish(samples []float32, preview *liveSession) (isEnglish bool, hasDeva bool, fullText string, usedLarge bool) {
 	probe := samples
 	probedPrefix := false
 	if len(samples) > 3*SampleRate+SampleRate/2 {
 		probe = samples[:3*SampleRate]
 		probedPrefix = true
 	}
-	qTxt := stripDisallowedScriptTokens(t.decodeQwen3(probe, preview), []string{"en", "hi"})
+	t.offlineMu.Lock()
+	preferLarge := t.qwen3.rec == nil && t.qwen3Hi.dir != "" && strings.EqualFold(NormalizeLanguageCode(t.recordingPack), "hinglish")
+	t.offlineMu.Unlock()
+	qTxt := stripDisallowedScriptTokens(t.decodeQwen3With(probe, preferLarge, preview), []string{"en", "hi"})
 	if qTxt == "" {
-		return false, false, ""
+		return false, false, "", preferLarge
 	}
 	if !probedPrefix {
 		fullText = qTxt
 	}
 	if containsDevanagari(qTxt) {
-		return false, true, fullText
+		return false, true, fullText, preferLarge
 	}
 	if preview == nil && len(samples) >= 7*SampleRate {
-		tailTxt := stripDisallowedScriptTokens(t.decodeQwen3(samples[len(samples)-2*SampleRate:], preview), []string{"en", "hi"})
+		tailTxt := stripDisallowedScriptTokens(t.decodeQwen3With(samples[len(samples)-2*SampleRate:], preferLarge, preview), []string{"en", "hi"})
 		if containsDevanagari(tailTxt) || containsCommonHinglishLatin(tailTxt) {
-			return false, containsDevanagari(tailTxt), ""
+			return false, containsDevanagari(tailTxt), "", preferLarge
 		}
 	}
 	if (hasOnlyLatinLetters(qTxt) || containsLatinLetter(qTxt)) && !containsCommonHinglishLatin(qTxt) {
 		if len(samples) < 2*SampleRate && !hasLikelyEnglishWord(qTxt) {
-			return false, false, fullText
+			return false, false, fullText, preferLarge
 		}
-		return true, false, fullText
+		return true, false, fullText, preferLarge
 	}
-	return false, false, fullText
+	return false, false, fullText, preferLarge
 }
 
 var shortClauseEnglishMarkers = map[string]struct{}{
@@ -2705,10 +2780,11 @@ func (t *Transcriber) decodeHinglishClause(samples []float32, preview *liveSessi
 	probedQwen := false
 	qwenDeva := false
 	qwenProbeText := ""
-	if preview == nil && models.qwen && models.parakeet && (multiClause || len(samples) >= SampleRate) {
+	qwenUsedLarge := false
+	if preview == nil && (models.qwen || models.qwenHi) && models.parakeet && (multiClause || len(samples) >= SampleRate) {
 		probedQwen = true
 		var isEng bool
-		isEng, qwenDeva, qwenProbeText = t.qwenSaysPureEnglish(samples, preview)
+		isEng, qwenDeva, qwenProbeText, qwenUsedLarge = t.qwenSaysPureEnglish(samples, preview)
 		if isEng {
 			if pTxt, ok, ran := t.tryParakeetChecked(samples, "en", preview); ran {
 				if ok {
@@ -2721,9 +2797,10 @@ func (t *Transcriber) decodeHinglishClause(samples []float32, preview *liveSessi
 
 	// Short (<2.2s) Devanagari clauses confuse Whisper Turbo into English translations
 	// or foreign-language drift (e.g. "ko"). When Qwen3-1.7B is eligible (>=24 GiB),
-	// use it to preserve exact Devanagari morphology; on 8-23 GiB systems reuse 0.6B.
+	// use it to preserve exact Devanagari morphology; reuse qwenProbeText when 1.7B
+	// already decoded the probe or on 8-23 GiB systems without 1.7B.
 	if probedQwen && qwenDeva && len(samples) < SampleRate*22/10 && (models.qwenHi || models.qwen) {
-		if !models.qwenHi && qwenProbeText != "" && !hasUnexpectedScript(qwenProbeText, "hinglish") {
+		if (qwenUsedLarge || !models.qwenHi) && qwenProbeText != "" && !hasUnexpectedScript(qwenProbeText, "hinglish") {
 			return qwenProbeText, "hinglish"
 		}
 		var qRaw string
@@ -2751,10 +2828,10 @@ func (t *Transcriber) decodeHinglishClause(samples []float32, preview *liveSessi
 			// Guard against Whisper Turbo translating a Hindi/Hinglish clause into broken English.
 			if normHeard == "en" && !containsDevanagari(text) && !containsCommonHinglishLatin(text) && (models.qwenHi || models.qwen) {
 				if !probedQwen {
-					_, qwenDeva, qwenProbeText = t.qwenSaysPureEnglish(samples, preview)
+					_, qwenDeva, qwenProbeText, qwenUsedLarge = t.qwenSaysPureEnglish(samples, preview)
 				}
 				if qwenDeva {
-					if !models.qwenHi && qwenProbeText != "" && !hasUnexpectedScript(qwenProbeText, "hinglish") {
+					if (qwenUsedLarge || !models.qwenHi) && qwenProbeText != "" && !hasUnexpectedScript(qwenProbeText, "hinglish") {
 						return qwenProbeText, "hinglish"
 					}
 					var qRaw string
@@ -2825,7 +2902,12 @@ func (t *Transcriber) recoverWhisperDroppedSpeech(samples []float32, whisperText
 	}
 	if models.qwen || models.qwenHi {
 		var qRaw string
-		if models.qwen {
+		t.offlineMu.Lock()
+		useLarge := models.qwenHi && t.qwen3.rec == nil
+		t.offlineMu.Unlock()
+		if useLarge {
+			qRaw = t.decodeQwen3Hindi(samples, nil)
+		} else if models.qwen {
 			qRaw = t.decodeQwen3(samples, nil)
 		} else {
 			qRaw = t.decodeQwen3Hindi(samples, nil)
@@ -2927,6 +3009,7 @@ func (t *Transcriber) Stop() string {
 	if t.chunks == nil {
 		return ""
 	}
+	t.stopPending.Store(true)
 	m := t.metrics.Load()
 	var chunkDrainMS, previewJoinMS, assembleMS, postProcessMS float64
 	if m != nil && m.trace {
@@ -3761,15 +3844,16 @@ func (t *Transcriber) startAsyncWarm() {
 	t.idleMu.Unlock()
 	go func() {
 		defer t.warmWg.Done()
-		t.offlineMu.Lock()
-		defer t.offlineMu.Unlock()
-		t.idleMu.Lock()
-		abort := t.closed.Load() || !t.activeSession.Load() || gen != t.idleGen
-		t.idleMu.Unlock()
-		if abort {
+		abort := func() bool {
+			t.idleMu.Lock()
+			res := t.closed.Load() || !t.activeSession.Load() || t.stopPending.Load() || gen != t.idleGen
+			t.idleMu.Unlock()
+			return res
+		}
+		if abort() {
 			return
 		}
-		t.warmPackModels()
+		t.warmPackModelsWithOptions(abort, true)
 	}()
 }
 
