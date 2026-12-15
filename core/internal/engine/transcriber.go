@@ -44,8 +44,6 @@ type Transcriber struct {
 	modelsDir     string
 	whisperDir    string
 	parakeetDir   string
-	qwen3Dir      string
-	qwen3HiDir    string
 	hw            HardwareProfile
 	qualityMode   string
 	language      string
@@ -54,13 +52,15 @@ type Transcriber struct {
 	autoLang      *AutoLanguageTracker
 	online        *sherpa.OnlineRecognizer
 	offlineMu     sync.Mutex
+	offlineAudio  []float32 // reusable padded input, owned by offlineMu
 	offline       *sherpa.OfflineRecognizer
 	parakeet      *sherpa.OfflineRecognizer
-	qwen3         *sherpa.OfflineRecognizer
-	qwen3Hi       *sherpa.OfflineRecognizer
+	qwen3         qwenModel
+	qwen3Hi       qwenModel
 	ctc           *sherpa.OfflineRecognizer
 	slidMu        sync.Mutex
 	slid          *sherpa.SpokenLanguageIdentification
+	slidAttempted bool
 	vad           *SpeechDetector
 	stream        *sherpa.OnlineStream
 	committed     string    // text finalized by endpoint rules within the utterance
@@ -130,7 +130,7 @@ type chunkSession struct {
 	wg          sync.WaitGroup
 }
 
-// New loads both recognizers from modelsDir using English defaults.
+// New loads the English defaults from modelsDir.
 func New(modelsDir string) (*Transcriber, error) {
 	return NewWithLanguage(modelsDir, "en")
 }
@@ -169,21 +169,12 @@ func NewWithQualityAndThreads(modelsDir, language, qualityMode string, threadsOv
 	}
 	parakeetDir := ResolveParakeetDir(modelsDir, qualityMode, hw)
 	parakeet := tryNewParakeet(parakeetDir, hw.Threads)
-	qwen3Dir := ResolveQwen3Dir(modelsDir, qualityMode, hw)
-	qwen3 := tryNewQwen3(qwen3Dir, hw.Threads)
-	qwen3HiDir := ResolveQwen3HiDir(modelsDir, qualityMode, hw)
-	qwen3Hi := tryNewQwen3(qwen3HiDir, hw.Threads)
-	// SpokenLanguageIdentification in sherpa-onnx expects 80-mel Whisper models
-	// (whisper-small); whisper-turbo uses 128 mel bins.
-	slid := tryNewSLID(filepath.Join(modelsDir, "whisper"), whisperDir, hw.Threads)
 	ctc := tryNewCTC(filepath.Join(modelsDir, "ctc"), hw.Threads)
 	vad := tryNewSpeechDetector(modelsDir)
 	t := &Transcriber{
 		modelsDir:    modelsDir,
 		whisperDir:   whisperDir,
 		parakeetDir:  parakeetDir,
-		qwen3Dir:     qwen3Dir,
-		qwen3HiDir:   qwen3HiDir,
 		hw:           hw,
 		qualityMode:  qualityMode,
 		language:     whisperLang(language),
@@ -192,12 +183,12 @@ func NewWithQualityAndThreads(modelsDir, language, qualityMode string, threadsOv
 		online:       online,
 		offline:      offline,
 		parakeet:     parakeet,
-		qwen3:        qwen3,
-		qwen3Hi:      qwen3Hi,
-		slid:         slid,
+		qwen3:        qwenModel{dir: ResolveQwen3Dir(modelsDir, qualityMode, hw)},
+		qwen3Hi:      qwenModel{dir: ResolveQwen3HiDir(modelsDir, qualityMode, hw)},
 		ctc:          ctc,
 		vad:          vad,
 	}
+	t.warmQwenForPack()
 	t.stripFillers.Store(true)
 	return t, nil
 }
@@ -339,6 +330,59 @@ func tryNewParakeet(dir string, threads int) *sherpa.OfflineRecognizer {
 		DecodingMethod: "greedy_search",
 	}
 	return sherpa.NewOfflineRecognizer(&cfg)
+}
+
+// qwenModel remembers an optional recognizer's load result for the current
+// model directory. Access is serialized by Transcriber.offlineMu.
+type qwenModel struct {
+	dir       string
+	attempted bool
+	rec       *sherpa.OfflineRecognizer
+}
+
+func (m *qwenModel) available() bool {
+	return m.dir != "" && (!m.attempted || m.rec != nil)
+}
+
+func (m *qwenModel) load(threads int) *sherpa.OfflineRecognizer {
+	if m.dir != "" && !m.attempted {
+		m.attempted = true
+		m.rec = tryNewQwen3(m.dir, threads)
+	}
+	return m.rec
+}
+
+func (m *qwenModel) setDir(dir string) {
+	if m.dir == dir {
+		return
+	}
+	if m.rec != nil {
+		sherpa.DeleteOfflineRecognizer(m.rec)
+	}
+	*m = qwenModel{dir: dir}
+}
+
+// Warm primary and preview models before acknowledging a pack change. Fallback
+// models remain available and load on their first decode.
+func (t *Transcriber) warmQwenForPack() {
+	pack := NormalizeLanguageCode(t.packLanguage)
+	if strings.EqualFold(strings.TrimSpace(t.packLanguage), "auto") {
+		pack = "auto"
+	}
+	switch pack {
+	case "hi", "auto":
+		t.qwen3.load(t.hw.Threads)
+		t.qwen3Hi.load(t.hw.Threads)
+	case "hinglish":
+		t.qwen3.load(t.hw.Threads)
+		if !strings.Contains(filepath.Base(t.whisperDir), "turbo") {
+			t.qwen3Hi.load(t.hw.Threads)
+		}
+	case "en":
+		if t.parakeet == nil {
+			t.qwen3.load(t.hw.Threads)
+		}
+	}
 }
 
 func tryNewQwen3(dir string, threads int) *sherpa.OfflineRecognizer {
@@ -935,6 +979,9 @@ func (t *Transcriber) SetStripFillers(enabled bool) {
 // SetAllowedLanguages sets the subset of languages Auto mode is permitted to infer.
 func (t *Transcriber) SetAllowedLanguages(codes []string) {
 	t.autoLang.SetAllowed(codes)
+	t.offlineMu.Lock()
+	t.warmSLIDForPack()
+	t.offlineMu.Unlock()
 }
 
 // Hardware returns the detected host hardware profile.
@@ -942,18 +989,18 @@ func (t *Transcriber) Hardware() HardwareProfile {
 	return t.hw
 }
 
-// ActiveModelName returns a human-readable label for the loaded commit recognizer.
+// ActiveModelName returns a human-readable label for the available commit models.
 func (t *Transcriber) ActiveModelName() string {
 	t.offlineMu.Lock()
 	defer t.offlineMu.Unlock()
 	hasTurbo := strings.Contains(filepath.Base(t.whisperDir), "turbo")
 	qwenLabel := "Qwen3-ASR 0.6B"
-	if t.qwen3Hi != nil && t.qwen3 != nil {
+	if t.qwen3Hi.available() && t.qwen3.available() {
 		qwenLabel = "Qwen3-ASR 0.6B/1.7B"
-	} else if t.qwen3Hi != nil {
+	} else if t.qwen3Hi.available() {
 		qwenLabel = "Qwen3-ASR 1.7B"
 	}
-	hasQwen := t.qwen3 != nil || t.qwen3Hi != nil
+	hasQwen := t.qwen3.available() || t.qwen3Hi.available()
 	switch {
 	case hasQwen && t.parakeet != nil && hasTurbo:
 		return qwenLabel + " + Parakeet v3 + Whisper Turbo"
@@ -1033,8 +1080,8 @@ func (t *Transcriber) ResolvedConfig() ResolvedConfig {
 		StreamingModel:          modelLabelFromDir(filepath.Join(t.modelsDir, "streaming")),
 		WhisperModel:            modelLabelFromDir(t.whisperDir),
 		ParakeetModel:           modelLabelFromDir(t.parakeetDir),
-		Qwen3Model:              modelLabelFromDir(t.qwen3Dir),
-		Qwen3HiModel:            modelLabelFromDir(t.qwen3HiDir),
+		Qwen3Model:              modelLabelFromDir(t.qwen3.dir),
+		Qwen3HiModel:            modelLabelFromDir(t.qwen3Hi.dir),
 		SileroVADLoaded:         t.vad != nil && t.vad.vad != nil,
 		SileroThreshold:         sileroThreshold,
 		MaxOfflineSeconds:       maxOfflineSeconds,
@@ -1063,7 +1110,6 @@ func (t *Transcriber) SetModelQuality(mode string) error {
 
 	t.offlineMu.Lock()
 	defer t.offlineMu.Unlock()
-	t.qualityMode = norm
 
 	if nextWhisper != t.whisperDir {
 		next, err := newOffline(nextWhisper, t.hw.Threads)
@@ -1074,14 +1120,13 @@ func (t *Transcriber) SetModelQuality(mode string) error {
 			sherpa.DeleteOfflineRecognizer(t.offline)
 		}
 		t.offline = next
-		t.whisperDir = nextWhisper
-
-		nextSLID := tryNewSLID(filepath.Join(t.modelsDir, "whisper"), nextWhisper, t.hw.Threads)
 		t.slidMu.Lock()
 		if t.slid != nil {
 			sherpa.DeleteSpokenLanguageIdentification(t.slid)
+			t.slid = nil
 		}
-		t.slid = nextSLID
+		t.whisperDir = nextWhisper
+		t.slidAttempted = false
 		t.slidMu.Unlock()
 	}
 
@@ -1096,26 +1141,11 @@ func (t *Transcriber) SetModelQuality(mode string) error {
 		t.parakeetDir = nextParakeet
 	}
 
-	if nextQwen3 != t.qwen3Dir {
-		if t.qwen3 != nil {
-			sherpa.DeleteOfflineRecognizer(t.qwen3)
-			t.qwen3 = nil
-		}
-		if nextQwen3 != "" {
-			t.qwen3 = tryNewQwen3(nextQwen3, t.hw.Threads)
-		}
-		t.qwen3Dir = nextQwen3
-	}
-	if nextQwen3Hi != t.qwen3HiDir {
-		if t.qwen3Hi != nil {
-			sherpa.DeleteOfflineRecognizer(t.qwen3Hi)
-			t.qwen3Hi = nil
-		}
-		if nextQwen3Hi != "" {
-			t.qwen3Hi = tryNewQwen3(nextQwen3Hi, t.hw.Threads)
-		}
-		t.qwen3HiDir = nextQwen3Hi
-	}
+	t.qwen3.setDir(nextQwen3)
+	t.qwen3Hi.setDir(nextQwen3Hi)
+	t.qualityMode = norm
+	t.warmQwenForPack()
+	t.warmSLIDForPack()
 	return nil
 }
 
@@ -1169,11 +1199,38 @@ func (t *Transcriber) rebuildMergedVocab() {
 	t.mergedVocab.Store(NewVocabulary(merged))
 }
 
-// SetLanguage updates the active language pack (instant, no model reload).
+// SetLanguage updates the active language pack and warms its regular decoders.
 func (t *Transcriber) SetLanguage(language string) error {
+	t.offlineMu.Lock()
+	defer t.offlineMu.Unlock()
 	t.packLanguage = language
 	t.language = whisperLang(language)
+	t.warmQwenForPack()
+	t.warmSLIDForPack()
 	return nil
+}
+
+// SLID is required for the European-only Auto commit path. Other routes load
+// it on demand if their regular decoders fail to resolve the language.
+func (t *Transcriber) warmSLIDForPack() {
+	if !strings.EqualFold(strings.TrimSpace(t.packLanguage), "auto") || t.parakeet == nil {
+		return
+	}
+	allowed := t.autoLang.Allowed()
+	if len(allowed) < 2 || !AllParakeetEuropean(allowed) {
+		return
+	}
+	t.slidMu.Lock()
+	t.loadSLID()
+	t.slidMu.Unlock()
+}
+
+func (t *Transcriber) loadSLID() {
+	if !t.slidAttempted {
+		t.slidAttempted = true
+		// SLID prefers the 80-mel Whisper Small models. Turbo uses 128 mel bins.
+		t.slid = tryNewSLID(filepath.Join(t.modelsDir, "whisper"), t.whisperDir, t.hw.Threads)
+	}
 }
 
 func (t *Transcriber) detectSpokenLanguage(samples []float32, preview *liveSession) string {
@@ -1191,6 +1248,10 @@ func (t *Transcriber) detectSpokenLanguage(samples []float32, preview *liveSessi
 	if m != nil {
 		lockWaitMS = msSince(lockStart)
 	}
+	if preview.stopped() {
+		return ""
+	}
+	t.loadSLID()
 	if t.slid == nil || preview.stopped() {
 		return ""
 	}
@@ -1522,15 +1583,24 @@ func (t *Transcriber) lockOfflineFor(preview *liveSession) bool {
 	return true
 }
 
+// paddedOfflineAudio borrows scratch space until the caller releases offlineMu.
+func (t *Transcriber) paddedOfflineAudio(samples []float32, leading int) []float32 {
+	end := leading + len(samples)
+	size := end + trailingSilenceSamples
+	if cap(t.offlineAudio) < size {
+		t.offlineAudio = make([]float32, size)
+	}
+	padded := t.offlineAudio[:size]
+	clear(padded[:leading])
+	copy(padded[leading:end], samples)
+	clear(padded[end:])
+	return padded
+}
+
 func (t *Transcriber) decodeWhisperWithCap(samples []float32, langOpt, maxTokPerSec string, preview *liveSession) (string, string) {
 	if !boundedOfflineInput(samples) || preview.stopped() {
 		return "", ""
 	}
-	// Prepend 10ms (160 samples) so Whisper mel frames align without clipping
-	// initial consonants or hurting bilingual code-switching token alignment.
-	const leadingSilenceSamples = SampleRate / 100
-	padded := make([]float32, leadingSilenceSamples+len(samples)+trailingSilenceSamples)
-	copy(padded[leadingSilenceSamples:], samples)
 	m := t.metrics.Load()
 	var lockStart time.Time
 	if m != nil {
@@ -1555,7 +1625,8 @@ func (t *Transcriber) decodeWhisperWithCap(samples []float32, langOpt, maxTokPer
 	// Devanagari, CJK, and rapid speech exceed Whisper's default 6 tokens/sec cap.
 	s.SetOption("max_tokens_per_second", maxTokPerSec)
 	s.SetOption("max_context_tokens", "224")
-	s.AcceptWaveform(SampleRate, padded)
+	// Ten milliseconds of leading silence preserve onset alignment.
+	s.AcceptWaveform(SampleRate, t.paddedOfflineAudio(samples, SampleRate/100))
 	var decodeStart time.Time
 	if m != nil {
 		decodeStart = time.Now()
@@ -1780,8 +1851,8 @@ func (t *Transcriber) availableCommitModels(preview *liveSession) commitModelAva
 	defer t.offlineMu.Unlock()
 	return commitModelAvailability{
 		parakeet: t.parakeet != nil,
-		qwen:     t.qwen3 != nil,
-		qwenHi:   t.qwen3Hi != nil,
+		qwen:     t.qwen3.available(),
+		qwenHi:   t.qwen3Hi.available(),
 		turbo:    t.offline != nil && strings.Contains(strings.ToLower(t.whisperDir), "turbo"),
 	}
 }
@@ -1815,11 +1886,6 @@ func (t *Transcriber) decodeQwen3With(samples []float32, preferLarge bool, previ
 	if !boundedOfflineInput(samples) || preview.stopped() {
 		return ""
 	}
-	// Prepend one 10ms STFT frame (160 samples) + 400ms trailing silence so abrupt-onset
-	// utterances align on clean mel frames without clipping initial syllables.
-	const leadingSilenceSamples = SampleRate / 100
-	padded := make([]float32, leadingSilenceSamples+len(samples)+trailingSilenceSamples)
-	copy(padded[leadingSilenceSamples:], samples)
 	m := t.metrics.Load()
 	var lockStart time.Time
 	if m != nil {
@@ -1833,23 +1899,23 @@ func (t *Transcriber) decodeQwen3With(samples []float32, preferLarge bool, previ
 	if m != nil {
 		lockWaitMS = msSince(lockStart)
 	}
-	rec := t.qwen3
-	modelDir := t.qwen3Dir
-	if preferLarge || rec == nil {
-		if t.qwen3Hi != nil {
-			rec = t.qwen3Hi
-			modelDir = t.qwen3HiDir
-		} else {
-			rec = t.qwen3
-			modelDir = t.qwen3Dir
-		}
+	primary, fallback := &t.qwen3, &t.qwen3Hi
+	if preferLarge {
+		primary, fallback = fallback, primary
 	}
+	rec := primary.load(t.hw.Threads)
+	modelDir := primary.dir
 	if rec == nil {
+		rec = fallback.load(t.hw.Threads)
+		modelDir = fallback.dir
+	}
+	if rec == nil || preview.stopped() {
 		return ""
 	}
 	s := sherpa.NewOfflineStream(rec)
 	defer sherpa.DeleteOfflineStream(s)
-	s.AcceptWaveform(SampleRate, padded)
+	// Prepend one 10 ms STFT frame so abrupt onsets align on clean mel frames.
+	s.AcceptWaveform(SampleRate, t.paddedOfflineAudio(samples, SampleRate/100))
 	var decodeStart time.Time
 	if m != nil {
 		decodeStart = time.Now()
@@ -1950,8 +2016,6 @@ func (t *Transcriber) tryParakeet(samples []float32, lang string, preview *liveS
 	if !boundedOfflineInput(samples) || preview.stopped() {
 		return "", false
 	}
-	padded := make([]float32, len(samples)+trailingSilenceSamples)
-	copy(padded, samples)
 	m := t.metrics.Load()
 	var lockStart time.Time
 	if m != nil {
@@ -1970,7 +2034,7 @@ func (t *Transcriber) tryParakeet(samples []float32, lang string, preview *liveS
 		return "", false
 	}
 	s := sherpa.NewOfflineStream(parakeet)
-	s.AcceptWaveform(SampleRate, padded)
+	s.AcceptWaveform(SampleRate, t.paddedOfflineAudio(samples, 0))
 	var decodeStart time.Time
 	if m != nil {
 		decodeStart = time.Now()
@@ -2380,16 +2444,12 @@ func (t *Transcriber) decodeWholeAuto(buf []float32) (string, string, bool) {
 	}
 	trimmed, heard := t.vad.TrimWhisperEdges(buf)
 	if !heard {
-		if t.vad.HoldsNoSpeech(buf) {
-			return "", "", false
-		}
-		trimmed = buf
+		return "", "", false
 	}
 	if len(trimmed) < minCommitSamples {
 		trimmed = buf
 	}
 	raw, resolved, fellBack := t.decodeAutoConstrained(trimmed, nil)
-	raw = DropSilencePhrase(!heard, raw)
 	raw = StripStageTags(raw)
 	return raw, resolved, fellBack
 }
@@ -2416,16 +2476,12 @@ func (t *Transcriber) decodeWholeIn(buf []float32, lang string) (string, string)
 	}
 	trimmed, heard := t.vad.TrimWhisperEdges(buf)
 	if !heard {
-		if t.vad.HoldsNoSpeech(buf) {
-			return "", ""
-		}
-		trimmed = buf
+		return "", ""
 	}
 	if len(trimmed) < minCommitSamples {
 		trimmed = buf
 	}
 	raw, heardLang := t.decodeCommitIn(trimmed, lang, nil)
-	raw = DropSilencePhrase(!heard, raw)
 	raw = StripStageTags(raw)
 	return raw, heardLang
 }
@@ -2691,14 +2747,9 @@ func (t *Transcriber) Close() {
 		sherpa.DeleteOfflineRecognizer(t.parakeet)
 		t.parakeet = nil
 	}
-	if t.qwen3 != nil {
-		sherpa.DeleteOfflineRecognizer(t.qwen3)
-		t.qwen3 = nil
-	}
-	if t.qwen3Hi != nil {
-		sherpa.DeleteOfflineRecognizer(t.qwen3Hi)
-		t.qwen3Hi = nil
-	}
+	t.qwen3.setDir("")
+	t.qwen3Hi.setDir("")
+	t.offlineAudio = nil
 	if t.ctc != nil {
 		sherpa.DeleteOfflineRecognizer(t.ctc)
 		t.ctc = nil
@@ -2709,6 +2760,7 @@ func (t *Transcriber) Close() {
 		sherpa.DeleteSpokenLanguageIdentification(t.slid)
 		t.slid = nil
 	}
+	t.slidAttempted = true
 	t.slidMu.Unlock()
 	if t.vad != nil {
 		t.vad.Close()

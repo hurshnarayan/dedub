@@ -6,3 +6,7 @@ EXP-004,rejected,completed,v0.9.0-rc (no global Qwen3 hotwords),v0.9.0-trial (gl
 EXP-005,accepted,completed,preview-run / trace-baseline (re-split tail),trace-queued-fix & uninstrumented dedub-core (v0.10.0),Long Hindi tail handling: SplitAtQuietMidpoints re-split vs queuedTailPieces preservation
 EXP-006,accepted,completed,v0.9.1 (5 threads),v0.10.0 (7 threads),High-tier Apple Silicon inference threads: 5 vs 7 on M4 Max (10 perf cores)
 EXP-007,deferred,completed,physical-mac16_9-high-36gb (auto quality),"simulated-compact-policy (compact quality on Mac16,9)",Compact model policy footprint and latency baseline (simulated on 36 GiB M4 Max)
+EXP-008,accepted,completed,Clean b861c5a release and hardware qualification,Language-aware Qwen and SLID initialization,Defer recognizers until the selected language or fallback needs them
+EXP-009,accepted,completed,Residency-only candidate,Final audio and residency candidate,Reuse offline audio padding and the whole-clip voice activity decision
+EXP-010,rejected,completed,Seven-thread M4 Max policy,Benchmark-only four-thread override,Four versus seven inference threads on the M4 Max
+EXP-011,rejected,completed,Existing Whisper Small files,INT8-only Whisper Small files,Whisper Small INT8-only storage on the compact policy

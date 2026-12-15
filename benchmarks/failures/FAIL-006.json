@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "failure_id": "FAIL-006",
-  "title": "Unresolved 10-session Hinglish RSS growth (+1,450 MiB across iter 1 to iter 10)",
+  "title": "Hinglish native memory grows in steps across repeated sessions",
   "status": "open",
   "severity": "high",
   "category": "memory_growth",
@@ -10,10 +10,15 @@
   "run_id": "20261214T234523Z-2cc51b3-resources-9e76",
   "recording_id": "tests/hinglish/code-switch-01.wav",
   "config_id": "hinglish/auto",
-  "observed_behavior": "During the 10-session Hinglish resource stability run, RSS climbed from 9,698.5 MiB after warmup to 10,009.4 MiB at iteration 1 and 11,148.6 MiB at iteration 10 (+1,450.14 MiB), while Go heap stayed flat at 2.76 MB. By contrast, en, hi, and auto remained near 9,406 MiB to 9,476 MiB over 10 sessions.",
+  "observed_behavior": "The original 10-session Hinglish run gained 1,450.1 MiB RSS after warmup with flat Go heap. A 100-session repeat on the original b861c5a engine appeared to plateau from session 25 through 100. Matched 250-session runs on the original and optimized engines both grew roughly 284 MiB RSS from session 100 to 250. In both runs vmmap MALLOC_LARGE grew by about 307 MiB and native malloc allocation count rose by ten in that interval. At session 250, RSS was 11,671.7 MiB on the original and 8,152.0 MiB on the optimized engine. Go heap was near 3 MiB and RSS held during the following 15 seconds idle on both. The optimized run retained more memory during earlier checkpoints relative to its lower starting RSS.",
   "expected_behavior": "RSS should plateau after Whisper Turbo and Hinglish path warmup without unbounded per-session native growth.",
   "supporting_evidence": [
-    "run:20261214T234523Z-2cc51b3-resources-9e76"
+    "run:20261214T234523Z-2cc51b3-resources-9e76",
+    "run:20261215T072811Z-b861c5a-resources-c093",
+    "run:20261215T074105Z-b861c5a-resources-cc33",
+    "run:20261215T105905Z-b861c5a-resources-502e",
+    "run:20261215T105436Z-b861c5a-resources-3aef"
   ],
-  "suspected_cause": "Unresolved native allocator retention, KV/decoder state accumulation, or mmap working-set expansion on repeated Whisper Large v3 Turbo auto-detect invocations. Explicitly kept open as an unresolved engineering finding rather than a confirmed memory leak until >=25-100 session Hinglish vmmap stability tests establish whether RSS plateaus."
+  "confirmed_cause": "The late retained growth is present on the original engine and is concentrated in large native malloc allocations.",
+  "suspected_cause": "Native decoder or allocator retention is consistent with the large discrete steps. The owning allocator or decoder and whether the growth is bounded remain unresolved. Run varied-length fixtures and capture native allocation stacks before closing this finding."
 }

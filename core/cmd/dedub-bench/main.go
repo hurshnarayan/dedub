@@ -611,8 +611,8 @@ func cmdResources(repoRoot, localRoot string, args []string) error {
 		return nil
 	}
 	for _, rep := range reports {
-		fmt.Printf("Resource Stability Run %s [%s/%s threads=%d] sessions=%d/%d coldStart=%.1fms idleCPU=%.2f%% leakSuspected=%v\n",
-			rep.RunID, rep.Mode, rep.QualityMode, rep.ThreadsOverride, rep.SessionsCompleted, rep.SessionsRequested, rep.ColdStartMS, rep.IdleCPUPct, rep.LeakSuspected)
+		fmt.Printf("Resource Stability Run %s [%s/%s threads=%d] sessions=%d/%d coldStart=%.1fms configure=%.1fms idleCPU=%.2f%% leakSuspected=%v\n",
+			rep.RunID, rep.Mode, rep.QualityMode, rep.ThreadsOverride, rep.SessionsCompleted, rep.SessionsRequested, rep.ColdStartMS, rep.ConfigureMS, rep.IdleCPUPct, rep.LeakSuspected)
 		fmt.Printf("Growth: warmup=%+.2f MiB | postWarmup=%+.2f MiB (%.2f KiB/sess) | idleDelta=%+.2f MiB\n",
 			rep.WarmupGrowthMiB, rep.PostWarmupGrowthMiB, rep.PostWarmupSlopeKiBPerSess, rep.IdleRetentionDeltaMiB)
 		fmt.Printf("Storage: binary=%.2f MiB | models=%.2f GiB | %s\n",

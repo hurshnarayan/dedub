@@ -4,10 +4,25 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 
 	sherpa "github.com/k2-fsa/sherpa-onnx-go/v2/sherpa_onnx"
 )
+
+func TestPaddedOfflineAudioClearsPreviousSamples(t *testing.T) {
+	tr := &Transcriber{}
+	first := tr.paddedOfflineAudio(synthTone(trailingSilenceSamples, 0.5), 0)
+	second := tr.paddedOfflineAudio([]float32{0.25, -0.5}, 2)
+	if &first[0] != &second[0] {
+		t.Fatal("shorter input allocated a new audio buffer")
+	}
+	want := make([]float32, 4+trailingSilenceSamples)
+	copy(want[2:], []float32{0.25, -0.5})
+	if !slices.Equal(second, want) {
+		t.Fatal("offline padding retained samples from the previous decode")
+	}
+}
 
 func TestQwenTokenLimitRejectsIncompleteCommit(t *testing.T) {
 	result := &sherpa.OfflineRecognizerResult{
@@ -80,11 +95,23 @@ func TestReconfigureModelsWithPendingPreview(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(models, "qwen3-asr")); os.IsNotExist(err) {
 		t.Skip("Qwen model is unavailable")
 	}
-	tr, err := NewWithLanguage(models, "hi")
+	tr, err := New(models)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(tr.Close)
+	if tr.parakeet != nil && (tr.qwen3.attempted || tr.qwen3Hi.attempted) {
+		t.Fatal("English with Parakeet loaded a Qwen fallback")
+	}
+	if tr.slidAttempted {
+		t.Fatal("English loaded a language identification fallback")
+	}
+	if err := tr.SetLanguage("hi"); err != nil {
+		t.Fatal(err)
+	}
+	if tr.qwen3.dir != "" && tr.qwen3.rec == nil || tr.qwen3Hi.dir != "" && tr.qwen3Hi.rec == nil {
+		t.Fatal("selecting Hindi did not warm the installed Qwen models")
+	}
 	samples, rate := loadTestWAVPCM16(t, filepath.Join("..", "..", "..", "tests", "hi", "dictation-01.wav"))
 	tr.Begin()
 	tr.Feed(samples, rate)
@@ -101,5 +128,14 @@ func TestReconfigureModelsWithPendingPreview(t *testing.T) {
 	text, lang := runAutoClip(tr, samples, rate)
 	if !containsDevanagari(text) || lang != "hi" {
 		t.Fatalf("expected a Hindi recording after a model change, got %q (%s)", text, lang)
+	}
+	if tr.parakeet != nil {
+		tr.SetAllowedLanguages([]string{"en", "es"})
+		if err := tr.SetLanguage("auto"); err != nil {
+			t.Fatal(err)
+		}
+		if tr.slid == nil {
+			t.Fatal("selecting European-only Auto did not warm language identification")
+		}
 	}
 }

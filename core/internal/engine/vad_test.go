@@ -20,7 +20,7 @@ func TestDigitalSilenceAndEdgeTrim(t *testing.T) {
 	}
 
 	det := &SpeechDetector{}
-	if !det.HoldsNoSpeech(silent) {
+	if _, heard := det.TrimWhisperEdges(silent); heard {
 		t.Fatal("expected detector to flag digital silence as no speech")
 	}
 

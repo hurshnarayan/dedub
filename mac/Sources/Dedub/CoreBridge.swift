@@ -431,9 +431,7 @@ final class CoreBridge: NSObject, ObservableObject {
         }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: path)
-        if let args = Self.coreArguments() {
-            p.arguments = args
-        }
+        p.arguments = (Self.coreArguments() ?? []) + ["-pack", selectedLanguage]
         let stdin = Pipe()
         let stdout = Pipe()
         p.standardInput = stdin
@@ -466,6 +464,7 @@ final class CoreBridge: NSObject, ObservableObject {
             coreReady = false
             lastError = nil
             status = "loading models…"
+            send(CoreCommand(type: "allowed_languages", languages: allowedLanguages))
             send(CoreCommand(type: "hello", mode: modelQualityMode.rawValue))
         } catch {
             lastError = "Failed to start core: \(error.localizedDescription)"

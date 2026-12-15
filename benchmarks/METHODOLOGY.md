@@ -43,6 +43,7 @@ Canonical scoring lives in `core/internal/eval/scoring.go` and computes three in
 ## 4. Latency Definitions
 
 - `cold_start_ms`: Process spawn + `hello` to `ready` receipt.
+- `configure_ms`: In resource runs, the time after the initial `ready` to apply the requested language pack and settings. This includes any models warmed for that pack. Add it to `cold_start_ms` to estimate readiness for the requested pack.
 - `first_partial_ms`: `start` sent to first non-empty `partial` received (null if none emitted).
 - `wall_ms`: `start` sent to `final` received.
 - `stop_to_final_ms`: `stop` sent to `final` received (core finalization latency over stdio; excludes Swift UI, Apple Intelligence cleanup, and OS text insertion).

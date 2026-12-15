@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "experiment_id": "EXP-009",
+  "title": "Reuse offline audio padding and the whole-clip voice activity decision",
+  "status": "completed",
+  "decision": "accepted",
+  "problem": "Whisper, Qwen, and Parakeet allocated new padding for each decode. Whole-clip finalization ran the same voice activity check again on rejected input.",
+  "hypothesis": "Shared scratch space and a single voice activity decision reduce allocations and processing while preserving samples and finalized text.",
+  "baseline_ref": "Residency-only candidate",
+  "candidate_ref": "Final candidate with offline padding reuse and one whole-clip voice activity check",
+  "changed_variables": ["offline_padding_reuse", "whole_clip_vad_pass_count"],
+  "dataset_and_hardware": "Public pack-core and robustness-core, 36 GiB M4 Max",
+  "run_ids": ["20261215T073256Z-b861c5a-release-72ad", "20261215T073543Z-b861c5a-release-b3a7"],
+  "results_summary": "Room-noise finalization assembly took 7.97 to 8.47 ms before and 3.95 to 4.23 ms after across six executions, with no false transcripts. Total measured inference CPU across the release suite was 808.3 s before and 804.9 s after, with 117 completed evaluations in each run.",
+  "rationale": "The offline decoder lock protects the scratch buffer through native use, and the padding test verifies that a shorter call clears audio left by a longer call.",
+  "limitations": "The room-noise measurements repeat one recording. The aggregate CPU comparison is a single run per candidate."
+}

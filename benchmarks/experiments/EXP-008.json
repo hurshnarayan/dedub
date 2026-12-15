@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "experiment_id": "EXP-008",
+  "title": "Defer recognizers until the selected language or fallback needs them",
+  "status": "completed",
+  "decision": "accepted",
+  "problem": "The core constructed both Qwen recognizers and the separate Whisper Small language identifier before acknowledging an English startup.",
+  "hypothesis": "Warming only the regular decoders for the selected language reduces startup time and memory while preserving transcription and routing.",
+  "baseline_ref": "Clean b861c5a release, resource run, and physical hardware qualification",
+  "candidate_ref": "Language-aware Qwen and SLID initialization",
+  "changed_variables": ["qwen_residency", "slid_residency"],
+  "dataset_and_hardware": "Public pack-core and robustness-core, 36 GiB M4 Max",
+  "run_ids": ["20261215T064503Z-b861c5a-release-1c83", "20261215T064740Z-b861c5a-qualify-5ad2", "20261215T073028Z-b861c5a-resources-a472", "20261215T073256Z-b861c5a-release-72ad", "20261215T073543Z-b861c5a-release-b3a7", "20261215T073749Z-b861c5a-resources-615e", "20261215T073855Z-b861c5a-qualify-b9f4", "20261215T074439Z-b861c5a-quick-a61f", "20261215T074531Z-b861c5a-quick-4055"],
+  "results_summary": "The Qwen-only trial reached 2,391 ms and 3,891.2 MiB physical footprint at English startup. The residency-only release reached 1,648.94 ms and matched baseline normalized WER and CER for all groups. The final build matched all 117 final transcripts and language tags. In physical qualification it reached 1,767.46 ms startup, 3,276.8 MiB footprint, and 0.02% idle CPU. The separate paced pair matched all 14 evaluations with unchanged WER and first-partial counts.",
+  "resource_tradeoff": "First use of an optional decoder includes its load cost. Hindi and Indic Auto still prepare both Qwen models. Loaded fallback models stay resident for reuse.",
+  "rationale": "The deployed models and fallback order are preserved. The desktop requests its saved pack before the core signals readiness.",
+  "limitations": "One physical M4 Max and the registered public fixtures. The candidate is uncommitted. The strict gate still flags existing routing failures and missing language coverage."
+}

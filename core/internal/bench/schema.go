@@ -209,6 +209,7 @@ type ResourceStabilityReport struct {
 	SessionsRequested         int                  `json:"sessions_requested"`
 	SessionsCompleted         int                  `json:"sessions_completed"`
 	ColdStartMS               float64              `json:"cold_start_ms"`
+	ConfigureMS               float64              `json:"configure_ms,omitempty"`
 	IdleCPUPct                float64              `json:"idle_cpu_pct"`
 	Storage                   StorageFootprint     `json:"storage"`
 	Checkpoints               []ResourceCheckpoint `json:"checkpoints"`

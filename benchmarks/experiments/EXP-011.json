@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "experiment_id": "EXP-011",
+  "title": "Whisper Small INT8-only storage on the compact policy",
+  "status": "completed",
+  "decision": "rejected",
+  "problem": "The Whisper Small package contains both regular and INT8 encoder and decoder files.",
+  "hypothesis": "Using the existing INT8 versions for compact commits could save about 924 MiB without harming transcription quality.",
+  "baseline_ref": "Final candidate with the existing Whisper Small files",
+  "candidate_ref": "Same binary with only the INT8 Whisper Small encoder and decoder available",
+  "changed_variables": ["whisper_small_precision"],
+  "dataset_and_hardware": "Public pack-core, simulated compact policy on a 36 GiB M4 Max",
+  "run_ids": ["20261215T074407Z-b861c5a-quick-c960", "20261215T074424Z-b861c5a-quick-0586"],
+  "results_summary": "The comparator matched all 16 evaluations. English normalized WER held at 2.70%. Hindi WER rose from 51.28% to 53.85%, and Hinglish WER rose from 28.57% to 42.86%. Initial RSS fell from 1,476.89 to 1,010.39 MiB in the diagnostic trial.",
+  "rationale": "Keep the regular Whisper Small weights for compact commits and the existing INT8 weights for language identification. The test reused local model files and left the production model set intact.",
+  "limitations": "The Hinglish group contains two recordings. This is a simulated policy result on high-tier hardware."
+}

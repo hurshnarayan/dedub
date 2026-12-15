@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "experiment_id": "EXP-010",
+  "title": "Four versus seven inference threads on the M4 Max",
+  "status": "completed",
+  "decision": "rejected",
+  "problem": "Lower thread counts could reduce total CPU time while keeping dictation responsive.",
+  "hypothesis": "Four inference threads reduce CPU time enough to justify any latency change.",
+  "baseline_ref": "Final candidate with automatic seven-thread M4 Max policy",
+  "candidate_ref": "Same binary with benchmark-only four-thread override",
+  "changed_variables": ["inference_threads"],
+  "dataset_and_hardware": "Public quick suite, 36 GiB M4 Max",
+  "run_ids": ["20261215T073824Z-b861c5a-quick-85b0", "20261215T074332Z-b861c5a-quick-0c15"],
+  "results_summary": "Total measured child CPU fell from 158.3 s to 109.4 s. Normalized WER was unchanged. Fixed-English Stop p50 rose from 112.0 to 131.8 ms, Hindi from 1,925.7 to 2,366.2 ms, and Hinglish from 863.4 to 1,018.0 ms.",
+  "rationale": "Keep the existing production default to preserve responsiveness.",
+  "limitations": "This was a diagnostic override. The benchmark comparator reported INCOMPARABLE because the thread override changed configuration IDs. CPU time does not measure energy in watts."
+}

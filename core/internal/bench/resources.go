@@ -310,9 +310,11 @@ func RunResourceStability(opts ResourceOptions) (*ResourceStabilityReport, error
 		Pacing:           "unpaced",
 		AudioChunkMS:     50,
 	}
+	configureStart := time.Now()
 	if err := client.Configure(reqCfg, opts.PacksDir, opts.RepoRoot); err != nil {
 		return nil, err
 	}
+	configureMS := float64(time.Since(configureStart)) / float64(time.Millisecond)
 
 	captureCheckpoint := func(phase string, iter int, withVMMAP bool) ResourceCheckpoint {
 		pid := 0
@@ -441,6 +443,7 @@ func RunResourceStability(opts ResourceOptions) (*ResourceStabilityReport, error
 		SessionsRequested:         opts.Sessions,
 		SessionsCompleted:         completed,
 		ColdStartMS:               round2(coldMS),
+		ConfigureMS:               round2(configureMS),
 		IdleCPUPct:                idleCPUPct,
 		Storage:                   storage,
 		Checkpoints:               checkpoints,

@@ -198,20 +198,6 @@ func (d *SpeechDetector) Close() {
 	}
 }
 
-// HoldsNoSpeech reports whether samples are confirmed digital silence or
-// rejected by Silero VAD when available.
-func (d *SpeechDetector) HoldsNoSpeech(samples []float32) bool {
-	if DigitalSilence(samples) {
-		return true
-	}
-	if d != nil && d.hasSilero() {
-		_, _, ok := d.sileroBounds(samples)
-		return !ok
-	}
-	_, _, ok := energySpeechBounds(samples)
-	return !ok
-}
-
 // TrimWhisperEdges trims leading and trailing near-silence before passing audio
 // to Whisper so 30s internal window padding does not hallucinate words in room
 // noise. It returns the audio slice to decode and whether speech was heard.
