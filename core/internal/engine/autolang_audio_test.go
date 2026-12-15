@@ -83,7 +83,9 @@ func TestAutoLanguageRealAudioEnVsHi(t *testing.T) {
 		t.Fatalf("NewWithLanguage(auto): %v", err)
 	}
 	defer tr.Close()
-	tr.SetAllowedLanguages([]string{"en", "hi"})
+	if err := tr.SetAllowedLanguages([]string{"en", "hi"}); err != nil {
+		t.Fatal(err)
+	}
 
 	for _, wav := range wavs {
 		base := strings.TrimSuffix(wav, ".wav")

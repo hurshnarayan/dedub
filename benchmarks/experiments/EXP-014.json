@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "experiment_id": "EXP-014",
+  "title": "Pin native offline and SLID inference to one OS thread, defer Qwen3-0.6B in European Auto, and safely unload unused models",
+  "status": "completed",
+  "decision": "accepted",
+  "problem": "Go Cgo inference rotated across 7 to 10 OS threads, multiplying ArmKleidiAI thread-local scratch allocations (roughly 311 MiB per thread on Whisper Turbo and 174 MiB per thread on SLID). European Auto also warmed Qwen3-0.6B despite routing via SLID and Parakeet, and switching packs retained models outside the active route.",
+  "hypothesis": "Serializing offline recognizer and SLID Cgo calls onto one OS-pinned worker thread, deferring Qwen3-0.6B in European Auto, and unloading models outside the newly selected pack will eliminate step-function native memory growth, cut mixed-mode peak RSS, and reduce European Auto startup without affecting accuracy or latency.",
+  "baseline_ref": "Clean 007cda1",
+  "candidate_ref": "dedub-core-pinned (nativeThread, European Auto Qwen3-0.6B deferral, safe pack unloading)",
+  "changed_variables": ["native_os_thread_pinning", "european_auto_qwen06b_deferral", "safe_pack_model_unloading"],
+  "dataset_and_hardware": "Release suite (117 evaluations), paced pack-core, 32-session Hinglish profile, 400-session varied Hinglish soak, 24-session European Auto, and 5 launch-pack checks on the 36 GiB M4 Max",
+  "run_ids": [
+    "20261215T111110Z-007cda1-release-b573",
+    "20261215T115034Z-007cda1-release-f9ea",
+    "20261215T111534Z-007cda1-resources-7006",
+    "20261215T114924Z-007cda1-resources-91b4",
+    "20261215T111640Z-007cda1-resources-8ff4",
+    "20261215T115609Z-007cda1-resources-f473",
+    "20261215T112559Z-007cda1-resources-6f77",
+    "20261215T115542Z-007cda1-resources-3d0f"
+  ],
+  "results_summary": "All 117 matched release evaluations preserved exact WER, CER, final text, and language tags while peak release RSS dropped by 1,886.8 MiB (13,423.48 to 11,536.7 MiB) and default advisory gates passed (EN +2.3%, HI -0.4%, Hinglish -2.0%). In 400 varied Hinglish sessions, physical footprint plateaued flat at 9,216.0 MiB (down 3,776.3 MiB from 12,992.3 MiB), post-warmup RSS growth fell to +2.53 MiB (6.65 KiB/session), kernel sysCPU dropped 62.8%, and leakSuspected became false. European Auto [en, es] cold start dropped from 5,563.9 to 2,249.8 ms and initial footprint dropped from 8,908.8 to 3,788.8 MiB.",
+  "rationale": "Pinning Cgo calls to one locked OS thread solves FAIL-006 without modifying upstream sherpa-onnx or ONNX Runtime binaries, and safe unloading reclaims memory when switching back to lighter packs.",
+  "limitations": "Physical 8 GiB and 16 GiB Macs and Linux or Windows native builds remain untested. Switching from Hindi back to English unloads Qwen3-1.7B, which requires reloading if the user returns to Hindi."
+}

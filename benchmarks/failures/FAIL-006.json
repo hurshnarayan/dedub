@@ -2,7 +2,7 @@
   "schema_version": 1,
   "failure_id": "FAIL-006",
   "title": "Hinglish native memory grows in steps across repeated sessions",
-  "status": "open",
+  "status": "resolved",
   "severity": "high",
   "category": "memory_growth",
   "origin_layer": "inference",
@@ -17,8 +17,12 @@
     "run:20261215T072811Z-b861c5a-resources-c093",
     "run:20261215T074105Z-b861c5a-resources-cc33",
     "run:20261215T105905Z-b861c5a-resources-502e",
-    "run:20261215T105436Z-b861c5a-resources-3aef"
+    "run:20261215T105436Z-b861c5a-resources-3aef",
+    "run:20261215T111534Z-007cda1-resources-7006",
+    "run:20261215T111640Z-007cda1-resources-8ff4",
+    "run:20261215T114924Z-007cda1-resources-91b4",
+    "run:20261215T115609Z-007cda1-resources-f473"
   ],
-  "confirmed_cause": "The late retained growth is present on the original engine and is concentrated in large native malloc allocations.",
-  "suspected_cause": "Native decoder or allocator retention is consistent with the large discrete steps. The owning allocator or decoder and whether the growth is bounded remain unresolved. Run varied-length fixtures and capture native allocation stacks before closing this finding."
+  "confirmed_cause": "Go Cgo inference calls rotated across 7 to 10 OS threads, causing ONNX Runtime ArmKleidiAI (MlasGemvBatch, MlasGemmBatch, and MlasDynamicQGemmBatch) to allocate roughly 311 MiB per newly touched OS thread in unfreed thread-local scratch buffers under Whisper Turbo decode (3,111 MiB across 10 threads in resources-7006) and roughly 174 MiB per OS thread under Whisper Small SLID (1,213 MiB across 7 threads in resources-4865).",
+  "resolution": "Added nativeThread (runtime.LockOSThread) to serialize offline recognizer and SLID Cgo calls onto a single OS-pinned thread that exits cleanly on Close. In the matched 32-session Hinglish profile (resources-91b4), MlasGemvBatch dropped from 10 allocations (2,535 MiB) to 1 allocation (253 MiB), footprint held flat at 4,812.8 MiB, and leakSuspected became false. In the matched 400-session varied full-audio Hinglish soak (resources-f473 vs 8ff4), physical footprint plateaued flat at 9,216.0 MiB from session 10 through 400 and idle (down 3,776.3 MiB from 12,992.3 MiB), post-warmup RSS growth fell from +82.67 MiB (12,938.2 MiB peak) to +2.53 MiB (6.65 KiB/session), and leakSuspected became false."
 }

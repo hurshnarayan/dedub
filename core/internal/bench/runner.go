@@ -66,6 +66,9 @@ type RunOptions struct {
 	Threads        int
 	NoStripFillers   bool
 	CancelProbeAudio string
+	launchPack       string
+	launchAllowed    []string
+	allocationStacks bool
 }
 
 type PlanItem struct {
@@ -1252,7 +1255,14 @@ func startCoreClient(ctx context.Context, opts RunOptions, policy ExecutionPolic
 		packsAbs = filepath.Join(opts.RepoRoot, packsAbs)
 	}
 
-	cmd := exec.Command(binAbs, "-models", modelsAbs, "-packs", packsAbs)
+	args := []string{"-models", modelsAbs, "-packs", packsAbs}
+	if opts.launchPack != "" {
+		args = append(args, "-pack", opts.launchPack)
+	}
+	cmd := exec.Command(binAbs, args...)
+	if opts.allocationStacks {
+		cmd.Env = append(os.Environ(), "MallocStackLogging=lite")
+	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, 0, 0, nil, nil, err
@@ -1326,6 +1336,12 @@ func startCoreClient(ctx context.Context, opts RunOptions, policy ExecutionPolic
 	}
 	if metricsFlag && policy.StripFillers != nil {
 		helloMsg.StripFillers = policy.StripFillers
+	}
+	if len(opts.launchAllowed) > 0 {
+		if err := c.send(coreWireMsg{Type: "allowed_languages", Languages: opts.launchAllowed}); err != nil {
+			_ = c.Close()
+			return nil, 0, 0, nil, nil, err
+		}
 	}
 	if err := c.send(helloMsg); err != nil {
 		_ = c.Close()

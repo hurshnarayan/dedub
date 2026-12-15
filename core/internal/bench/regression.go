@@ -277,6 +277,13 @@ func EvaluateRegressionsWithOptions(pol *RegressionPolicy, baseRun *RunRecord, b
 				Limit:    "matching verified_clean binary_sha256",
 				Details:  []string{"historical or dirty resource report cannot satisfy release provenance requirement"},
 			})
+		case opts.ResourceReport.AllocationStacks:
+			rep.Gates = append(rep.Gates, GateResult{
+				Gate:     "fresh_resource_stability",
+				Status:   GateIncomparable,
+				Observed: "native allocation profiling enabled",
+				Limit:    "resource run without allocation stack instrumentation",
+			})
 		case opts.ResourceReport.LeakSuspected:
 			rep.Gates = append(rep.Gates, GateResult{
 				Gate:     "fresh_resource_stability",

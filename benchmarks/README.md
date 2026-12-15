@@ -98,6 +98,10 @@ Generic runner, aggregator, comparator, resource profiler, and report code avoid
 
 ## 5. Resource, Performance & Hardware Observability Matrix
 
+`just bench-resources` accepts repeatable `--audio` paths and cycles through them in order. Use `--full-audio` to keep the recorded duration. The default still replays at most 1.5 seconds per session. Use `--launch-pack` to measure the desktop startup path for the selected mode and Auto language list. The report records the first Stop-to-final measurement before subsequent warmup sessions.
+
+On macOS, `--allocation-stacks` enables `MallocStackLogging=lite` for the benchmark child and saves live `malloc_history` call trees after warmup and after idle. Compare allocation counts and stacks between matching diagnostic runs. Use profiling-free resource runs for startup and memory comparisons and for the strict release gate. Allocation stacks stay in the ignored run directory.
+
 | Metric | Mechanism | Status / Limitations |
 |---|---|---|
 | CPU utilization & idle CPU | `dedub-core` `ping.stats` (`syscall.Getrusage` user+sys delta + `after_load_idle_2s`) | **Measured** per recording and 2s quiet idle |

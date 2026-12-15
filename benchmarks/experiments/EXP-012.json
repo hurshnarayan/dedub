@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "experiment_id": "EXP-012",
+  "title": "Release native spoken language identification results",
+  "status": "completed",
+  "decision": "accepted",
+  "problem": "The pinned Go Compute wrapper left the native result object and language string allocated after every call.",
+  "hypothesis": "Direct ownership through the existing Sherpa C API eliminates retained results while preserving language detection.",
+  "baseline_ref": "Clean 007cda1 with the pinned Go SLID wrapper",
+  "candidate_ref": "Isolated native SLID lifetime fix",
+  "changed_variables": ["slid_result_ownership"],
+  "dataset_and_hardware": "European Auto [en,es] on the 36 GiB M4 Max",
+  "run_ids": ["20261215T111456Z-007cda1-resources-ba87", "20261215T112522Z-007cda1-resources-4865"],
+  "results_summary": "After 27 identification calls the original run retained 27 objects and 27 strings totaling 864 bytes at the native result allocation sites. The isolated fix retained zero allocations at both sites. Both runs used the same native model and completed all sessions.",
+  "rationale": "The existing public C API provides matching stream, result, and recognizer destructors. This fix avoids a dependency update and preserves native model and inference settings.",
+  "limitations": "Native allocation profiling adds overhead. Its timing and footprint are diagnostic. The upstream Go wrapper remains unchanged."
+}

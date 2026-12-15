@@ -54,6 +54,7 @@ Canonical scoring lives in `core/internal/eval/scoring.go` and computes three in
 
 - `sampled_peak_rss_kib`: Maximum RSS observed by external `ps -o rss=` polling during execution (subject to polling interval).
 - `child_max_rss_bytes`: OS-reported `ru_maxrss` upon child exit (actual OS high-water mark for the `dedub-core` process lifetime).
+- Resource comparisons match the launch pack, allowed languages, recording order, clip truncation, warmup, and session count. `first_stop_to_final_ms` is the first recording's Stop-to-final measurement before any earlier inference on that process. Compare retained allocation stacks only between matching diagnostic runs. Allocation stack logging changes allocator overhead and does not qualify as strict release resource evidence.
 
 ## 6. Dataset Integrity & Partitions
 

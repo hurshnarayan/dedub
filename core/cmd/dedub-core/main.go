@@ -127,38 +127,27 @@ func main() {
 
 	applyPack := func(lang string) error {
 		p, err := packs.FindByLanguage(*packsDir, lang)
-		if err != nil {
-			packWords = nil
-			activeLang = lang
-			if tr != nil {
-				if err := tr.SetLanguage(lang); err != nil {
-					return err
-				}
-				tr.SetVocabulary(customWords)
-			}
-			return nil
-		}
-		activeLang = p.Language
+		var nextWords []string
+		if err == nil {
+			lang = p.Language
 		if p.BoostingDict != "" {
 			dictPath := p.BoostingDict
 			if !filepath.IsAbs(dictPath) {
 				dictPath = filepath.Join(filepath.Dir(*packsDir), dictPath)
 			}
 			if words, err := packs.LoadDict(dictPath); err == nil {
-				packWords = words
-			} else {
-				packWords = nil
+					nextWords = words
 			}
-		} else {
-			packWords = nil
+			}
 		}
 		if tr != nil {
-			if err := tr.SetLanguage(p.Language); err != nil {
+			if err := tr.SetLanguage(lang); err != nil {
 				return err
 			}
-			merged := append(append([]string(nil), packWords...), customWords...)
+			merged := append(append([]string(nil), nextWords...), customWords...)
 			tr.SetVocabulary(merged)
 		}
+		activeLang, packWords = lang, nextWords
 		return nil
 	}
 
@@ -174,7 +163,10 @@ func main() {
 		}
 		switch m.Type {
 		case "hello":
-			_ = applyPack(activeLang)
+			if err := applyPack(activeLang); err != nil {
+				emit(msg{Type: "error", Text: err.Error()})
+				continue
+			}
 			if m.TraceFlag != nil {
 				traceEnabled = *m.TraceFlag
 				if traceEnabled {
@@ -196,7 +188,7 @@ func main() {
 				if (metricsEnabled || traceEnabled) && m.StripFillers != nil {
 					stripFillers = *m.StripFillers
 				}
-				tr, err = engine.NewWithQualityAndThreads(*modelsDir, activeLang, modelQuality, threadsOverride)
+				tr, err = engine.NewWithQualityAndThreads(*modelsDir, activeLang, modelQuality, threadsOverride, allowedLanguages)
 				if err != nil {
 					emit(msg{Type: "error", Text: err.Error()})
 					continue
@@ -205,7 +197,6 @@ func main() {
 				tr.SetMetricsEnabled(metricsEnabled)
 				tr.SetTraceEnabled(traceEnabled)
 				tr.SetStripFillers(stripFillers)
-				tr.SetAllowedLanguages(allowedLanguages)
 				merged := append(append([]string(nil), packWords...), customWords...)
 				tr.SetVocabulary(merged)
 			} else if m.MetricsFlag != nil || m.TraceFlag != nil {
@@ -221,10 +212,13 @@ func main() {
 				}
 			}
 		case "allowed_languages":
-			allowedLanguages = append([]string(nil), m.Languages...)
 			if tr != nil {
-				tr.SetAllowedLanguages(allowedLanguages)
+				if err := tr.SetAllowedLanguages(m.Languages); err != nil {
+					emit(msg{Type: "error", Text: err.Error()})
+					continue
+				}
 			}
+			allowedLanguages = append([]string(nil), m.Languages...)
 		case "model_quality":
 			if m.Mode != "" {
 				modelQuality = m.Mode

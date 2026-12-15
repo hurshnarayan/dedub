@@ -562,7 +562,16 @@ func cmdResources(repoRoot, localRoot string, args []string) error {
 	threads := fs.Int("threads", 0, "benchmark-only thread override (0 = auto)")
 	warmup := fs.Int("warmup", 3, "warmup sessions")
 	idle := fs.Int("idle", 3, "idle seconds after final session")
-	audio := fs.String("audio", "", "optional audio relpath")
+	var audioPaths []string
+	fs.Func("audio", "audio path to replay (repeat to cycle through recordings)", func(path string) error {
+		if path != "" {
+			audioPaths = append(audioPaths, path)
+		}
+		return nil
+	})
+	fullAudio := fs.Bool("full-audio", false, "replay complete recordings instead of their first 1.5 seconds")
+	launchPack := fs.Bool("launch-pack", false, "launch in the requested pack, as the desktop does")
+	allocationStacks := fs.Bool("allocation-stacks", false, "record live native allocation stacks on macOS; diagnostic only")
 	vmmap := fs.Bool("vmmap", true, "capture vmmap -summary at milestones")
 	binPath := fs.String("bin", "dedub-core", "path to dedub-core binary")
 	modelsDir := fs.String("models", "models", "models directory")
@@ -593,7 +602,10 @@ func cmdResources(repoRoot, localRoot string, args []string) error {
 		Sessions:        *sessions,
 		WarmupCount:     *warmup,
 		IdleSeconds:     *idle,
-		AudioRelPath:    *audio,
+		AudioPaths:       audioPaths,
+		FullAudio:        *fullAudio,
+		LaunchPack:       *launchPack,
+		AllocationStacks: *allocationStacks,
 		RunVMMAP:        *vmmap,
 		Notes:           *notes,
 	})

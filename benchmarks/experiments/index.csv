@@ -10,3 +10,6 @@ EXP-008,accepted,completed,Clean b861c5a release and hardware qualification,Lang
 EXP-009,accepted,completed,Residency-only candidate,Final audio and residency candidate,Reuse offline audio padding and the whole-clip voice activity decision
 EXP-010,rejected,completed,Seven-thread M4 Max policy,Benchmark-only four-thread override,Four versus seven inference threads on the M4 Max
 EXP-011,rejected,completed,Existing Whisper Small files,INT8-only Whisper Small files,Whisper Small INT8-only storage on the compact policy
+EXP-012,accepted,completed,Clean 007cda1 Go SLID wrapper,Isolated native SLID lifetime fix,Release native spoken language identification results
+EXP-013,rejected,completed,Clean 007cda1 fixed Hinglish,Deferred Hinglish Parakeet,Defer the Parakeet fallback in fixed Hinglish
+EXP-014,accepted,completed,Clean 007cda1,"dedub-core-pinned (nativeThread, European Auto deferral, safe unloading)","Pin native offline and SLID calls to one OS thread, defer Qwen3-0.6B in European Auto, and unload unused pack models"

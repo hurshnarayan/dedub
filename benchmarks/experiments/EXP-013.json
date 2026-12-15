@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "experiment_id": "EXP-013",
+  "title": "Defer the Parakeet fallback in fixed Hinglish",
+  "status": "completed",
+  "decision": "rejected",
+  "problem": "Fixed Hinglish normally uses Whisper Turbo and Qwen, while Parakeet is reachable as a late English fallback.",
+  "hypothesis": "Deferring Parakeet would lower initial memory without adding a material delay on its first use.",
+  "baseline_ref": "Clean 007cda1 fixed Hinglish launch",
+  "candidate_ref": "Hinglish launch with Parakeet deferred",
+  "changed_variables": ["hinglish_parakeet_preload"],
+  "dataset_and_hardware": "Public Hinglish resource fixture and direct fallback decode of one public English recording on the 36 GiB M4 Max",
+  "run_ids": ["20261215T111430Z-007cda1-resources-30cc", "20261215T112959Z-007cda1-resources-7e45", "20261215T112827Z-007cda1-resources-c266"],
+  "results_summary": "The deferral reduced normal startup footprint from 4,300.8 to 3,072 MiB. The direct first Parakeet fallback took 731 ms with deferral versus 61 ms on the next call using the same recognizer and audio. The revised candidate keeps Parakeet warm, with first and repeated fallback calls at 39 and 42 ms in its focused test.",
+  "rationale": "Keep the available fallback ready and defer the unused Zipformer recognizer instead.",
+  "limitations": "Fallback timings isolate the Parakeet stage of one recording. They do not estimate how frequently normal dictation reaches that stage."
+}

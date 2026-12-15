@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	sherpa "github.com/k2-fsa/sherpa-onnx-go/v2/sherpa_onnx"
 )
@@ -21,6 +22,145 @@ func TestPaddedOfflineAudioClearsPreviousSamples(t *testing.T) {
 	copy(want[2:], []float32{0.25, -0.5})
 	if !slices.Equal(second, want) {
 		t.Fatal("offline padding retained samples from the previous decode")
+	}
+}
+
+func TestCancelledOptionalModelLoadKeepsRecognizerForNextSession(t *testing.T) {
+	model := optionalOfflineModel{dir: "available"}
+	preview := &liveSession{notify: make(chan struct{})}
+	started := make(chan struct{})
+	finish := make(chan struct{})
+	loaded := make(chan *sherpa.OfflineRecognizer, 1)
+	rec := &sherpa.OfflineRecognizer{}
+	go func() {
+		loaded <- model.load(1, func(string, int) *sherpa.OfflineRecognizer {
+			close(started)
+			<-finish
+			return rec
+		}, preview)
+	}()
+	<-started
+	preview.stopPending()
+	close(finish)
+	if got := <-loaded; got != nil {
+		t.Fatal("cancelled preview received a decoder after model initialization")
+	}
+	if got := model.load(1, nil, nil); got != rec {
+		t.Fatal("later session could not reuse the initialized recognizer")
+	}
+	var fallback optionalOfflineModel
+	fallback.dir = "available"
+	if fallback.load(1, nil, preview) != nil || fallback.attempted {
+		t.Fatal("cancelled preview initialized an additional fallback")
+	}
+}
+
+func TestMissingStreamingModelPreservesCurrentPackAndAllowedLanguages(t *testing.T) {
+	tr := &Transcriber{
+		modelsDir:    t.TempDir(),
+		packLanguage: "auto",
+		autoLang:     NewAutoLanguageTracker([]string{"en", "hi"}),
+	}
+	if err := tr.SetLanguage("en"); err == nil || tr.packLanguage != "auto" {
+		t.Fatal("failed streaming model load replaced the current pack")
+	}
+	if err := tr.SetAllowedLanguages([]string{"en", "es"}); err == nil || !slices.Equal(tr.autoLang.Allowed(), []string{"en", "hi"}) {
+		t.Fatal("failed streaming model load replaced the current Auto languages")
+	}
+}
+
+func TestHinglishLaunchWarmsEnglishFallbackAndDefersStreaming(t *testing.T) {
+	models := filepath.Join("..", "..", "..", "models")
+	if ResolveParakeetDir(models, "auto", DetectHardware()) == "" {
+		t.Skip("Parakeet model is unavailable on this host")
+	}
+	tr, err := NewWithLanguage(models, "hinglish")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(tr.Close)
+	if tr.parakeet.rec == nil || tr.online != nil {
+		t.Fatal("Hinglish should warm Parakeet and defer the unused Zipformer recognizer")
+	}
+	tr.Begin()
+	if tr.stream != nil {
+		t.Fatal("Hinglish allocated a Zipformer stream")
+	}
+	tr.Cancel()
+
+	// Exercise the same English decoder the last Hinglish fallback uses.
+	samples, rate := loadTestWAVPCM16(t, filepath.Join("..", "..", "..", "tests", "auto", "01_en_us_dinner.wav"))
+	samples = Resample(samples, rate, SampleRate)
+	first := time.Now()
+	text, ok := tr.tryParakeet(samples, "en", nil)
+	firstElapsed := time.Since(first)
+	if !ok || text == "" || tr.parakeet.rec == nil {
+		t.Fatal("the deferred English fallback did not decode")
+	}
+	loaded := tr.parakeet.rec
+	warm := time.Now()
+	if again, ok := tr.tryParakeet(samples, "en", nil); !ok || again != text || tr.parakeet.rec != loaded {
+		t.Fatal("the repeated fallback did not reuse the recognizer and transcript")
+	}
+	t.Logf("English fallback first=%s repeated=%s", firstElapsed, time.Since(warm))
+	if err := tr.SetLanguage("en"); err != nil {
+		t.Fatal(err)
+	}
+	tr.Begin()
+	if tr.online == nil || tr.stream == nil || tr.parakeet.rec != loaded {
+		t.Fatal("switching to English did not activate streaming and reuse Parakeet")
+	}
+}
+
+func TestEuropeanAutoLaunchDefersLargeQwen(t *testing.T) {
+	models := filepath.Join("..", "..", "..", "models")
+	if ResolveQwen3HiDir(models, "auto", DetectHardware()) == "" {
+		t.Skip("large Qwen model is unavailable on this host")
+	}
+	tr, err := NewWithQualityAndThreads(models, "auto", "auto", 0, []string{"en", "es"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(tr.Close)
+	if tr.qwen3Hi.attempted || tr.qwen3.attempted || tr.slid == nil {
+		t.Fatal("European Auto should warm SLID and leave Qwen models unloaded")
+	}
+	samples, rate := loadTestWAVPCM16(t, filepath.Join("..", "..", "..", "tests", "auto", "01_en_us_dinner.wav"))
+	samples = Resample(samples, rate, SampleRate)
+	for i := 0; i < 3; i++ {
+		if lang := tr.detectSpokenLanguage(samples, nil); lang != "en" {
+			t.Fatalf("SLID run %d detected %q, want English", i+1, lang)
+		}
+	}
+	if err := tr.SetAllowedLanguages([]string{"en", "hi"}); err != nil {
+		t.Fatal(err)
+	}
+	loaded := tr.qwen3Hi.rec
+	if loaded == nil {
+		t.Fatal("switching Auto to include Hindi did not warm large Qwen")
+	}
+	if err := tr.SetAllowedLanguages([]string{"en", "hi"}); err != nil {
+		t.Fatal(err)
+	}
+	if tr.qwen3Hi.rec != loaded {
+		t.Fatal("reapplying Auto settings replaced a loaded model")
+	}
+	if err := tr.SetLanguage("en"); err != nil {
+		t.Fatal(err)
+	}
+	if tr.qwen3Hi.rec != nil || tr.qwen3.rec != nil || tr.slid != nil {
+		t.Fatal("switching to fixed English did not unload heavy Hindi/SLID models")
+	}
+	if err := tr.SetLanguage("hi"); err != nil {
+		t.Fatal(err)
+	}
+	if tr.qwen3Hi.rec == nil || tr.qwen3.rec == nil {
+		t.Fatal("switching back to Hindi did not reload Qwen models")
+	}
+	hiSamples, hiRate := loadTestWAVPCM16(t, filepath.Join("..", "..", "..", "tests", "hi", "dictation-01.wav"))
+	gotHi, _ := runAutoClip(tr, hiSamples, hiRate)
+	if !containsDevanagari(gotHi) {
+		t.Fatalf("expected Hindi after reload, got %q", gotHi)
 	}
 }
 
@@ -100,7 +240,7 @@ func TestReconfigureModelsWithPendingPreview(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(tr.Close)
-	if tr.parakeet != nil && (tr.qwen3.attempted || tr.qwen3Hi.attempted) {
+	if tr.parakeet.rec != nil && (tr.qwen3.attempted || tr.qwen3Hi.attempted) {
 		t.Fatal("English with Parakeet loaded a Qwen fallback")
 	}
 	if tr.slidAttempted {
@@ -129,8 +269,10 @@ func TestReconfigureModelsWithPendingPreview(t *testing.T) {
 	if !containsDevanagari(text) || lang != "hi" {
 		t.Fatalf("expected a Hindi recording after a model change, got %q (%s)", text, lang)
 	}
-	if tr.parakeet != nil {
-		tr.SetAllowedLanguages([]string{"en", "es"})
+	if tr.parakeet.rec != nil {
+		if err := tr.SetAllowedLanguages([]string{"en", "es"}); err != nil {
+			t.Fatal(err)
+		}
 		if err := tr.SetLanguage("auto"); err != nil {
 			t.Fatal(err)
 		}

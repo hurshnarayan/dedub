@@ -1188,5 +1188,12 @@ func TestReleaseGateDetectsExistingDefectsAndStaleResources(t *testing.T) {
 	if repPass.OverallStatus != GatePass {
 		t.Fatalf("expected PASS with clean metrics & matching resource stability, got %s gates=%+v", repPass.OverallStatus, repPass.Gates)
 	}
+	matchingResRep.AllocationStacks = true
+	repProfiled := EvaluateRegressionsWithOptions(relPol, baseRun, cleanRes, candRun, cleanRes, RegressionOptions{
+		ResourceReport: matchingResRep,
+	})
+	if repProfiled.OverallStatus != GateIncomparable {
+		t.Fatalf("expected INCOMPARABLE with native allocation profiling, got %s", repProfiled.OverallStatus)
+	}
 }
 

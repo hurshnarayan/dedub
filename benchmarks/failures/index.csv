@@ -1,8 +1,8 @@
 failure_id,status,severity,category,origin_layer,first_affected_version,fixed_version,title
 FAIL-001,open,high,missing_beginning,routing,v0.10.0,,Whisper Turbo auto-mode drops opening 3.5s Hinglish phrase before 16s English speech
-FAIL-002,open,medium,memory_growth,inference,v0.7.0,,Upstream sherpa-onnx v2.0.4 Go wrapper comments out SLID result C-free call
+FAIL-002,resolved,medium,memory_growth,inference,v0.7.0,,Dedub retained native SLID results through the upstream Go binding
 FAIL-003,open,high,substitution,inference,v0.10.0,,Long Hinglish controls exhibit 28.9% to 34.7% WER on 70s-90s composite recordings
 FAIL-004,open,low,insertion_failure,coverage_gap,v0.4.0,,Spanish/Portuguese pack audio fixtures absent and desktop live insertion unverified interactively
 FAIL-005,resolved,critical,token_truncation,chunking,v0.10.0-pre,v0.10.0,Long Hindi tail re-splitting triggered 512-token Qwen runaway loop and 27.8s latency
-FAIL-006,open,high,memory_growth,inference,v0.10.0,,Hinglish native memory grows in steps across repeated sessions
+FAIL-006,resolved,high,memory_growth,inference,v0.10.0,v0.10.0,Hinglish native memory grows in steps across repeated sessions
 FAIL-007,open,high,language_routing_failure,routing,v0.10.0,,Intra-recording English-to-Hindi code-switch fixture hits 40.00% WER under Auto mode

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"dedub/core/internal/engine"
 	"dedub/core/internal/eval"
 )
 
@@ -30,9 +31,29 @@ type ResourceOptions struct {
 	WarmupCount     int
 	IdleSeconds     int
 	ThreadsOverride int
-	AudioRelPath    string
+	AudioPaths       []string
+	FullAudio        bool
+	LaunchPack       bool
+	AllocationStacks bool
 	RunVMMAP        bool
 	Notes           string
+}
+
+func captureAllocationStacks(pid int, dir, phase string) string {
+	path := "allocations-" + phase + ".txt"
+	f, err := os.OpenFile(filepath.Join(dir, path), os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
+	if err != nil {
+		return "unavailable (" + err.Error() + ")"
+	}
+	defer f.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "malloc_history", strconv.Itoa(pid), "-callTree", "-noContent")
+	cmd.Stdout, cmd.Stderr = f, f
+	if err := cmd.Run(); err != nil {
+		return "unavailable (" + err.Error() + "); see " + path
+	}
+	return path
 }
 
 func MeasureStorageFootprint(repoRoot, localRoot, binPath, modelsDir string) StorageFootprint {
@@ -245,22 +266,31 @@ func RunResourceStability(opts ResourceOptions) (*ResourceStabilityReport, error
 	if opts.QualityMode == "" {
 		opts.QualityMode = "auto"
 	}
-	if opts.AudioRelPath == "" {
+	if opts.AllocationStacks && runtime.GOOS != "darwin" {
+		return nil, fmt.Errorf("native allocation stacks require macOS malloc_history")
+	}
+	if len(opts.AudioPaths) == 0 {
 		resolved, rErr := resolveResourceAudio(opts.RepoRoot, opts.LocalRoot, opts.Mode)
 		if rErr != nil {
 			return nil, rErr
 		}
-		opts.AudioRelPath = resolved
+		opts.AudioPaths = []string{resolved}
 	}
 
-	audioAbs := ResolveDatasetPath(opts.RepoRoot, opts.AudioRelPath)
-	samples, rate, err := eval.LoadWAV(audioAbs)
-	if err != nil {
-		return nil, fmt.Errorf("load %s: %w", opts.AudioRelPath, err)
+	type resourceClip struct {
+		samples []float32
+		rate    int
 	}
-	// Keep repeated-session clip ~1.5s so 100-500 sessions run briskly while exercising full cycle.
-	if len(samples) > rate*3/2 {
+	clips := make([]resourceClip, 0, len(opts.AudioPaths))
+	for _, path := range opts.AudioPaths {
+		samples, rate, err := eval.LoadWAV(ResolveDatasetPath(opts.RepoRoot, path))
+	if err != nil {
+			return nil, fmt.Errorf("load %s: %w", path, err)
+	}
+		if !opts.FullAudio && len(samples) > rate*3/2 {
 		samples = samples[:rate*3/2]
+		}
+		clips = append(clips, resourceClip{samples, rate})
 	}
 
 	prov, err := InspectProvenance(opts.RepoRoot, opts.BinaryPath, false)
@@ -288,6 +318,11 @@ func RunResourceStability(opts ResourceOptions) (*ResourceStabilityReport, error
 		BinaryPath: opts.BinaryPath,
 		ModelsDir:  opts.ModelsDir,
 		PacksDir:   opts.PacksDir,
+		allocationStacks: opts.AllocationStacks,
+	}
+	if opts.LaunchPack {
+		runOpts.launchPack = opts.Mode
+		runOpts.launchAllowed = opts.AllowedLangs
 	}
 	policy := ExecutionPolicy{
 		InstrumentationLevel: "metrics",
@@ -342,6 +377,9 @@ func RunResourceStability(opts ResourceOptions) (*ResourceStabilityReport, error
 		if withVMMAP {
 			cp.VMMAP = RunVMMAPSummary(pid)
 		}
+		if opts.AllocationStacks && (phase == "after_warmup" || phase == "after_idle") {
+			cp.AllocationStacks = captureAllocationStacks(pid, runDir, phase)
+		}
 		return cp
 	}
 
@@ -364,9 +402,21 @@ func RunResourceStability(opts ResourceOptions) (*ResourceStabilityReport, error
 		idleCPUPct = round2((dCPU / idleElapsedMS) * 100.0)
 	}
 
-	chunkSamples := rate / 20
+	var firstStopToFinalMS float64
+	var firstModelCalls []engine.ModelCallMetric
+	transcribe := func(index int) error {
+		clip := clips[index%len(clips)]
+		out, err := client.Transcribe(ctx, clip.samples, clip.rate, false, clip.rate/20, 45*time.Second, false)
+		if err == nil && index == 0 {
+			firstStopToFinalMS = out.StopToFinalMS
+			if out.Metrics != nil {
+				firstModelCalls = out.Metrics.ModelCalls
+			}
+		}
+		return err
+	}
 	for w := 0; w < opts.WarmupCount; w++ {
-		if _, err := client.Transcribe(ctx, samples, rate, false, chunkSamples, 45*time.Second, false); err != nil {
+		if err := transcribe(w); err != nil {
 			return nil, fmt.Errorf("warmup %d: %w", w, err)
 		}
 	}
@@ -378,7 +428,7 @@ func RunResourceStability(opts ResourceOptions) (*ResourceStabilityReport, error
 	}
 	completed := 0
 	for i := 1; i <= opts.Sessions; i++ {
-		if _, err := client.Transcribe(ctx, samples, rate, false, chunkSamples, 45*time.Second, false); err != nil {
+		if err := transcribe(opts.WarmupCount + i - 1); err != nil {
 			return nil, fmt.Errorf("session %d: %w", i, err)
 		}
 		completed = i
@@ -438,12 +488,19 @@ func RunResourceStability(opts ResourceOptions) (*ResourceStabilityReport, error
 		BinarySHA256:              prov.BinarySHA256,
 		Hardware:                  hw,
 		Mode:                      opts.Mode,
+		AllowedLanguages:          opts.AllowedLangs,
+		AudioPaths:                opts.AudioPaths,
+		FullAudio:                 opts.FullAudio,
+		LaunchPack:                opts.LaunchPack,
+		AllocationStacks:          opts.AllocationStacks,
 		QualityMode:               opts.QualityMode,
 		ThreadsOverride:           opts.ThreadsOverride,
 		SessionsRequested:         opts.Sessions,
 		SessionsCompleted:         completed,
 		ColdStartMS:               round2(coldMS),
 		ConfigureMS:               round2(configureMS),
+		FirstStopToFinalMS:        round2(firstStopToFinalMS),
+		FirstModelCalls:           firstModelCalls,
 		IdleCPUPct:                idleCPUPct,
 		Storage:                   storage,
 		Checkpoints:               checkpoints,
@@ -580,8 +637,8 @@ func RunMultiModeResourceSuite(opts ResourceOptions) ([]*ResourceStabilityReport
 		if len(sub.AllowedLangs) == 0 && len(m.allowed) > 0 {
 			sub.AllowedLangs = m.allowed
 		}
-		if sub.AudioRelPath == "" {
-			sub.AudioRelPath = m.audio
+		if len(sub.AudioPaths) == 0 {
+			sub.AudioPaths = []string{m.audio}
 		}
 		r, err := RunResourceStability(sub)
 		if err != nil {

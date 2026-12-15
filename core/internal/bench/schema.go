@@ -191,6 +191,7 @@ type ResourceCheckpoint struct {
 	SwapUsedBytes    *int64        `json:"swap_used_bytes,omitempty"`
 	MemoryPressure   string        `json:"memory_pressure"`
 	VMMAP            *VMMAPSummary `json:"vmmap,omitempty"`
+	AllocationStacks  string        `json:"allocation_stacks,omitempty"`
 }
 
 type ResourceStabilityReport struct {
@@ -204,12 +205,19 @@ type ResourceStabilityReport struct {
 	BinarySHA256              string               `json:"binary_sha256,omitempty"`
 	Hardware                  HardwareSnapshot     `json:"hardware"`
 	Mode                      string               `json:"mode"`
+	AllowedLanguages          []string             `json:"allowed_languages,omitempty"`
+	AudioPaths                []string             `json:"audio_paths,omitempty"`
+	FullAudio                 bool                 `json:"full_audio,omitempty"`
+	LaunchPack                bool                 `json:"launch_pack,omitempty"`
+	AllocationStacks          bool                 `json:"allocation_stacks_enabled,omitempty"`
 	QualityMode               string               `json:"quality_mode"`
 	ThreadsOverride           int                  `json:"threads_override,omitempty"`
 	SessionsRequested         int                  `json:"sessions_requested"`
 	SessionsCompleted         int                  `json:"sessions_completed"`
 	ColdStartMS               float64              `json:"cold_start_ms"`
 	ConfigureMS               float64              `json:"configure_ms,omitempty"`
+	FirstStopToFinalMS        float64              `json:"first_stop_to_final_ms,omitempty"`
+	FirstModelCalls           []engine.ModelCallMetric `json:"first_model_calls,omitempty"`
 	IdleCPUPct                float64              `json:"idle_cpu_pct"`
 	Storage                   StorageFootprint     `json:"storage"`
 	Checkpoints               []ResourceCheckpoint `json:"checkpoints"`
