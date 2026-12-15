@@ -7,9 +7,9 @@
   "category": "substitution",
   "origin_layer": "inference",
   "first_affected_version": "v0.10.0",
-  "fixed_version": "v0.10.0-unreleased",
+  "fixed_version": "3a42d84",
   "run_id": "hist-v0.10.0-queued-fix-long-hinglish",
-  "observed_behavior": "Historical 70.07s (28.91%) and 90.80s (34.67%) composite failures traced to Whisper Turbo decoding long multi-sentence chunks with alternating Hindi and English under a single prompt token, combined with unbounded collapsePhraseEchoes deleting half of repeating multi-sentence transcripts. Resolved on feature/transcription-optimization (verified_dirty pending commit): 52.68s composite multi-switch Hinglish achieved 0.00% NormWER (0/124 word edits) and 12558.1 ms stop-to-final unpaced.",
+  "observed_behavior": "Historical 70.07s varied (hist-03, 61/211 = 28.91%) and 90.80s varied (hist-04, 95/274 = 34.67%) failures traced to monolithic Whisper Turbo chunks drifting on alternating turns (e.g. kyaise, rat, hun) and comparing Romanized Hindi output against a Devanagari reference substring. Verified clean on commit 3a42d84 against reconstructed zero-gap hist-03 (70.068s) and hist-04 (90.799s): all Hinglish and Hindi turns transcribed with 0 Hinglish spelling errors; Romanized NormWER fell to 2.07% (4/193) on hist-03 (16585.5 ms) and 1.62% (4/247) on hist-04 (20521.7 ms), with all 4 remaining edits coming strictly from Parakeet US orthography (dishonored, forever) vs LibriSpeech UK references (DISHONOURED, FOR EVER). Against the historical mixed Devanagari reference, errors fell from 28.91%/34.67% to 21.76%/24.29% solely from expected Romanization of Hindi turns. Separate repetition-only synthetic stress fixtures hist-01 (40x same clip) and hist-02 (59x same clip) intentionally collapse to one copy via collapseRepeatedClauses echo suppression.",
   "expected_behavior": "Maintain Hinglish accuracy consistent with short Hinglish suites across long multi-turn code-switched speech.",
   "supporting_evidence": [
     "benchmarks/releases/v0.10.0-stabilization/hist-v0.10.0-queued-fix-long-hinglish/summary.json",

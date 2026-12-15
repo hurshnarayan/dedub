@@ -7,17 +7,17 @@
   "category": "language_routing_failure",
   "origin_layer": "routing",
   "first_affected_version": "v0.10.0",
-  "fixed_version": "v0.10.0-unreleased",
-  "run_id": "20261215T165618Z-f73924a-release-8925",
+  "fixed_version": "3a42d84",
+  "run_id": "20261215T171650Z-3a42d84-release-4c0d",
   "recording_id": "rob-en-hi-switch",
   "config_id": "cfg-auto-en_hi_hinglish-auto-unpaced",
-  "observed_behavior": "Resolved on feature/transcription-optimization (verified_dirty pending commit): rob-en-hi-switch dropped from 40.00% NormWER (12/30 edits, LID 0/1 in 49fe/f32c) to 0.00% NormWER (0/30 edits, LID 1/1) across both Auto [en,hi,hinglish] (b3fd, 2084.4 ms) and Auto [en,hi] release evaluation (8925, 3/3 repetitions, 0 missing_speech_failures, 0 language_routing_failures).",
+  "observed_behavior": "Verified clean on commit 3a42d84: rob-en-hi-switch dropped from 40.00% NormWER (12/30 edits, LID 0/1 in 49fe and f32c, and 3/3 in release-e9d1) to 0.00% NormWER (0/30 edits, LID 1/1) across Auto [en,hi,hinglish] (1cc6) and Auto [en,hi] release evaluation (4c0d, 3/3 reps, 2057.0 ms, 0 missing_speech_failures, 0 language_routing_failures).",
   "expected_behavior": "Detect intra-session language shift cleanly and transcribe both English and Devanagari segments without dropping or misrouting half the recording.",
   "supporting_evidence": [
     "benchmarks/datasets/manifests/robustness-core.jsonl",
-    "run:20261214T234421Z-2cc51b3-targeted-49fe",
-    "run:20261215T164624Z-f73924a-targeted-b3fd",
-    "run:20261215T165618Z-f73924a-release-8925"
+    "run:20261215T153127Z-f73924a-targeted-f32c",
+    "run:20261215T171919Z-3a42d84-targeted-1cc6",
+    "run:20261215T171650Z-3a42d84-release-4c0d"
   ],
   "resolution": "Removed session-level single-language locking in Auto, added multi-window head/tail probing and pause-aligned splitting (FindBestPauseSplit, 3rd-percentile noise floor), preserved per-segment languages in Stop/assembleChunkedSegments, and guarded sub-1s empty segments against spurious Whisper hallucinations.",
   "regression_fixture": "tests/robustness/en_hi_code_switch_pair.wav"

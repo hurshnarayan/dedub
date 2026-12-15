@@ -7,7 +7,7 @@
   "problem": "Auto mode locked multi-chunk recordings to a dominant chunk language, probed only the first 3.0s before committing to Parakeet, rejected code-switched Qwen3-1.7B Hindi outputs via hasScriptMismatch, allowed sub-1s empty Whisper hallucinations on trailing fades, and misestimated noise floors at the 15th percentile.",
   "hypothesis": "Removing single-language chunk locks in Auto, adding head/tail multi-window detection, pause-aligned splitting (FindBestPauseSplit, 3rd-percentile noise floor), guarding sub-1s empty Qwen segments from forced Whisper decodes, and protecting tryParakeetChecked from empty tail loops will eliminate FAIL-001 and FAIL-007 while preserving EN startup speed and accuracy.",
   "baseline_ref": "Clean f73924a (quick-6e14, targeted-f32c, b8744c2 release-e9d1)",
-  "candidate_ref": "feature/transcription-optimization uncommitted working tree (verified_dirty)",
+  "candidate_ref": "Clean 3a42d84 (verified_clean on feature/transcription-optimization)",
   "changed_variables": [
     "auto_per_segment_routing",
     "head_tail_multi_window_probe",
@@ -20,11 +20,11 @@
   "run_ids": [
     "20261215T153039Z-f73924a-quick-6e14",
     "20261215T153127Z-f73924a-targeted-f32c",
-    "20261215T170219Z-f73924a-quick-0267",
-    "20261215T170248Z-f73924a-targeted-9caf",
-    "20261215T170308Z-f73924a-release-0d3e"
+    "20261215T171620Z-3a42d84-quick-659c",
+    "20261215T171919Z-3a42d84-targeted-1cc6",
+    "20261215T171650Z-3a42d84-release-4c0d"
   ],
-  "results_summary": "rob-en-hi-switch (FAIL-007) dropped from 40.00% NormWER (0/1 LID) in f32c to 0.00% NormWER (1/1 LID in 9caf and 3/3 in release-0d3e). rob-fail001-hinglish-en (FAIL-001) dropped from 14.55% NormWER (5,689.3 ms, 0/1 LID) in f32c to 1.82% (US/UK dishonored spelling only, 3,366.2 ms, 1/1 LID) in 9caf. Release missing_speech_failures and language_routing_failures both fell to 0 while child_max_rss dropped 419.8 MiB vs release-e9d1.",
+  "results_summary": "rob-en-hi-switch (FAIL-007) dropped from 40.00% NormWER (0/1 LID) in f32c to 0.00% NormWER (1/1 LID in 1cc6 and 3/3 in release-4c0d). rob-fail001-hinglish-en (FAIL-001) dropped from 14.55% NormWER (5,689.3 ms, 0/1 LID) in f32c to 1.82% (US/UK dishonored spelling only, 3,552.2 ms, 1/1 LID) in 1cc6. Release missing_speech_failures and language_routing_failures both fell to 0 while child_max_rss dropped 564.0 MiB vs release-e9d1.",
   "rationale": "Preserves every spoken phrase across English, Hindi, and Hinglish transitions without forcing single-language lock or regressing English Parakeet fast paths.",
-  "limitations": "Evaluated on verified_dirty working tree pending user commit authorization; Spanish and Portuguese audio fixtures remain absent (FAIL-004)."
+  "limitations": "Spanish and Portuguese audio fixtures remain absent (FAIL-004)."
 }

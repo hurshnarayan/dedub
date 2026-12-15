@@ -7,18 +7,18 @@
   "category": "missing_beginning",
   "origin_layer": "routing",
   "first_affected_version": "v0.10.0",
-  "fixed_version": "v0.10.0-unreleased",
-  "run_id": "20261215T165618Z-f73924a-release-8925",
+  "fixed_version": "3a42d84",
+  "run_id": "20261215T171650Z-3a42d84-release-4c0d",
   "recording_id": "rob-fail001-hinglish-en",
   "config_id": "cfg-auto-en_hi_hinglish-auto-unpaced",
-  "observed_behavior": "Resolved on feature/transcription-optimization (verified_dirty pending commit): rob-fail001-hinglish-en now preserves the full opening Hinglish phrase and all 47 trailing English words cleanly, dropping NormWER from 14.55% (8/55 edits, 5809.2 ms, LID 0/1 in 49fe/f32c) to 1.82% (1/55 US/UK spelling difference dishonored vs DISHONOURED, 3461.0 ms unpaced / 516.8 ms paced fixed-hinglish, LID 1/1 in b3fd and 8925).",
+  "observed_behavior": "Verified clean on commit 3a42d84: rob-fail001-hinglish-en preserves the full opening Hinglish phrase and all trailing English words, dropping NormWER from 14.55% (8/55 edits, 5689.3 to 5809.2 ms, LID 0/1 in 49fe and f32c) to 1.82% (1/55 US/UK spelling difference dishonored vs DISHONOURED, 3552.2 ms unpaced Auto / 496.6 ms paced fixed Hinglish, LID 1/1 in 1cc6 and 3db6).",
   "expected_behavior": "Preserve opening Hinglish speech as well as subsequent English segments with accurate language detection.",
   "supporting_evidence": [
     "benchmarks/releases/v0.10.0-stabilization/hist-v0.10.0-queued-fix-long-controls/summary.json",
     "benchmarks/datasets/manifests/robustness-core.jsonl",
-    "run:20261214T234421Z-2cc51b3-targeted-49fe",
-    "run:20261215T164624Z-f73924a-targeted-b3fd",
-    "run:20261215T165618Z-f73924a-release-8925"
+    "run:20261215T153127Z-f73924a-targeted-f32c",
+    "run:20261215T171919Z-3a42d84-targeted-1cc6",
+    "run:20261215T172204Z-3a42d84-targeted-3db6"
   ],
   "resolution": "Replaced prefix-only 3s Auto probing with head/tail multi-window detection, FindBestPauseSplit clause splitting, continuous mixed-language decoding via decodeMixedMultilingual, and Hinglish clause splitting with pure-English Parakeet routing and anti-translation rescue.",
   "regression_fixture": "tests/robustness/hinglish_opening_switch_fail001.wav"

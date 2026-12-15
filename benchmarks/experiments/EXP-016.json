@@ -7,7 +7,7 @@
   "problem": "Long Hinglish recordings suffered 28.9% to 34.7% WER (FAIL-003) because Whisper Turbo locked one language per multi-sentence chunk (translating Hindi to broken English or transliterating English phonetically), short Hindi clauses caused Whisper Korean-drift retries, and unbounded collapsePhraseEchoes deleted half of multi-sentence repeating transcripts.",
   "hypothesis": "Splitting Hinglish chunks >5s at >=280ms pauses (capped at 8s), routing pure-English clauses to Parakeet (guarded on <2s clips by hasLikelyEnglishWord), decoding <2.2s Devanagari clauses directly on Qwen3-1.7B, rescuing Whisper Hindi-to-English translations via 1.7B, fixing labial anusvara and heavy-nasal final schwa rules, and bounding collapsePhraseEchoes to <=16 words will resolve FAIL-003 while cutting Hinglish latency.",
   "baseline_ref": "hist-v0.10.0-queued-fix-long-hinglish and b8744c2 release-e9d1",
-  "candidate_ref": "feature/transcription-optimization uncommitted working tree (verified_dirty)",
+  "candidate_ref": "Clean 3a42d84 (verified_clean on feature/transcription-optimization)",
   "changed_variables": [
     "split_at_pauses_hinglish_clauses",
     "parakeet_english_clause_routing_with_marker_guard",
@@ -16,13 +16,16 @@
     "labial_anusvara_and_heavy_nasal_schwa",
     "bounded_phrase_echo_collapse"
   ],
-  "dataset_and_hardware": "52.68s composite multi-switch Hinglish control, release suite (117 evals), quick suite, and paced robustness-core on 36 GiB M4 Max",
+  "dataset_and_hardware": "Reconstructed historical hist-01..04 controls (61.1s/90.12s repeat, 70.07s/90.80s varied), release suite (117 evals), quick suite, paced robustness-core, and 100-session full-audio soak on 36 GiB M4 Max",
   "run_ids": [
     "hist-v0.10.0-queued-fix-long-hinglish",
-    "20261215T170219Z-f73924a-quick-0267",
-    "20261215T170308Z-f73924a-release-0d3e"
+    "20261215T171620Z-3a42d84-quick-659c",
+    "20261215T171650Z-3a42d84-release-4c0d",
+    "20261215T171940Z-3a42d84-targeted-fb1c",
+    "20261215T172204Z-3a42d84-targeted-3db6",
+    "20261215T172544Z-3a42d84-resources-1129"
   ],
-  "results_summary": "52.68s composite multi-switch Hinglish improved from 41.94% raw recognition error to 0.00% final NormWER (0/124 word edits) at 12,849.7 ms unpaced stop-to-final. Across release-0d3e vs release-e9d1, Hinglish Stop p50 dropped 32.6% (906.4 to 611.1 ms) and Wall RTF fell from 0.462 to 0.312; paced rob-fail001-hinglish-en finalized in 516.8 ms (1.82% UK/US spelling delta).",
+  "results_summary": "Against reconstructed FAIL-003 varied controls, all Hinglish and Hindi turns achieved 0 Hinglish errors (Romanized NormWER 2.07% = 4/193 on 70.07s hist-03 at 16,585.5 ms, and 1.62% = 4/247 on 90.80s hist-04 at 20,521.7 ms, all 4 edits being US dishonored/forever vs UK references; historical mixed Devanagari ref error fell 28.91%/34.67% to 21.76%/24.29% purely from Romanized Hindi output). On release-4c0d vs release-e9d1, Hinglish Stop p50 dropped 31.9% (906.4 to 617.7 ms) and Wall RTF fell from 0.462 to 0.311; paced rob-fail001 finalized in 496.6 ms (3db6). 100 full-audio Hinglish sessions (1129) held flat 8,704.0 MiB footprint (+0.77 MiB post-warmup RSS, 8.71 KiB/session, leak_suspected=false).",
   "rationale": "Avoids Whisper language-lock failures across mixed turns while preserving Qwen3-1.7B and Parakeet strengths per clause and eliminating redundant KO/EN fallback loops.",
-  "limitations": "Hinglish US/UK spelling choice on Parakeet clauses differs on rare UK test references such as DISHONOURED; 50-session Hinglish full-audio soak confirmed flat memory (8 KiB/session slope, leakSuspected=false)."
+  "limitations": "Pure single-sentence 40x/59x repetition controls (hist-01/hist-02) remain intentionally deduplicated to one copy by collapseRepeatedClauses echo suppression; Parakeet emits US spelling (dishonored/forever) on English turns."
 }
