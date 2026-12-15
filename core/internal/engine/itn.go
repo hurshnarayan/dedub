@@ -59,10 +59,16 @@ var devFileExtensions = map[string]struct{}{
 	"yaml": {}, "yml": {}, "zig": {}, "zsh": {},
 }
 
+var domainDotTLDs = map[string]struct{}{
+	"com": {}, "org": {}, "net": {}, "io": {}, "dev": {}, "ai": {},
+	"app": {}, "edu": {}, "gov": {}, "tech": {}, "xyz": {}, "info": {},
+}
+
 var emailTLDs = map[string]struct{}{
 	"com": {}, "org": {}, "net": {}, "io": {}, "dev": {}, "ai": {}, "co": {},
 	"app": {}, "edu": {}, "gov": {}, "in": {}, "uk": {}, "ca": {}, "de": {},
-	"fr": {}, "jp": {}, "us": {}, "au": {}, "eu": {},
+	"fr": {}, "jp": {}, "us": {}, "au": {}, "eu": {}, "me": {}, "xyz": {},
+	"tech": {}, "sh": {}, "info": {}, "gg": {},
 }
 
 var proseStopStems = map[string]struct{}{
@@ -130,7 +136,7 @@ func applyITNLine(line string) string {
 }
 
 func matchDevDotAt(tokens []string, i int) (string, int, bool) {
-	// "v two dot one" / "v zero dot eight"
+	// "v two dot one dot zero" or "v two dot one"
 	if i+3 < len(tokens) {
 		_, c0, _ := splitPunct(tokens[i])
 		_, c1, _ := splitPunct(tokens[i+1])
@@ -139,6 +145,15 @@ func matchDevDotAt(tokens []string, i int) (string, int, bool) {
 		if strings.EqualFold(c0, "v") && strings.EqualFold(c2, "dot") {
 			if d1, ok1 := parseSingleIntOrDigit(c1); ok1 {
 				if d2, ok2 := parseSingleIntOrDigit(c3); ok2 {
+					if i+5 < len(tokens) && trail3 == "" {
+						_, c4, _ := splitPunct(tokens[i+4])
+						_, c5, trail5 := splitPunct(tokens[i+5])
+						if strings.EqualFold(c4, "dot") {
+							if d3, ok3 := parseSingleIntOrDigit(c5); ok3 {
+								return fmt.Sprintf("v%d.%d.%d%s", d1, d2, d3, trail5), 6, true
+							}
+						}
+					}
 					return fmt.Sprintf("v%d.%d%s", d1, d2, trail3), 4, true
 				}
 			}
@@ -153,7 +168,9 @@ func matchDevDotAt(tokens []string, i int) (string, int, bool) {
 			stemLower := strings.ToLower(stem)
 			extLower := strings.ToLower(ext)
 			if _, banned := proseStopStems[stemLower]; !banned {
-				if _, validExt := devFileExtensions[extLower]; validExt {
+				_, validExt := devFileExtensions[extLower]
+				_, validDomainTLD := domainDotTLDs[extLower]
+				if validExt || validDomainTLD {
 					return lead0 + stem + "." + extLower + trail2, 3, true
 				}
 			}
@@ -163,6 +180,41 @@ func matchDevDotAt(tokens []string, i int) (string, int, bool) {
 }
 
 func matchSpokenEmailAt(tokens []string, i int) (string, int, bool) {
+	// Handle "<part1> dot <part2> at <host> dot <tld>" (e.g., "john dot doe at gmail dot com")
+	if i+6 < len(tokens) {
+		lead0, p1, trail0 := splitPunct(tokens[i])
+		_, dot1, _ := splitPunct(tokens[i+1])
+		_, p2, trail2 := splitPunct(tokens[i+2])
+		_, atWord, _ := splitPunct(tokens[i+3])
+		_, host, trail4 := splitPunct(tokens[i+4])
+		_, dot2, _ := splitPunct(tokens[i+5])
+		_, tld, trail6 := splitPunct(tokens[i+6])
+		if trail0 == "" && trail2 == "" && trail4 == "" &&
+			strings.EqualFold(dot1, "dot") && strings.EqualFold(atWord, "at") && strings.EqualFold(dot2, "dot") &&
+			isEmailPart(p1) && isEmailPart(p2) && isEmailPart(host) {
+			if _, ok := emailTLDs[strings.ToLower(tld)]; ok {
+				return fmt.Sprintf("%s%s.%s@%s.%s%s", lead0, strings.ToLower(p1), strings.ToLower(p2), strings.ToLower(host), strings.ToLower(tld), trail6), 7, true
+			}
+		}
+	}
+	// Handle "<part1> dot <part2> at <domain>" (e.g., "john dot doe at gmail.com")
+	if i+4 < len(tokens) {
+		lead0, p1, trail0 := splitPunct(tokens[i])
+		_, dotWord, _ := splitPunct(tokens[i+1])
+		_, p2, trail2 := splitPunct(tokens[i+2])
+		_, atWord, _ := splitPunct(tokens[i+3])
+		_, domain, trail4 := splitPunct(tokens[i+4])
+		if trail0 == "" && trail2 == "" && strings.EqualFold(dotWord, "dot") && strings.EqualFold(atWord, "at") &&
+			isEmailPart(p1) && isEmailPart(p2) {
+			if lastDot := strings.LastIndexByte(domain, '.'); lastDot > 0 && lastDot < len(domain)-1 {
+				host := domain[:lastDot]
+				tld := strings.ToLower(domain[lastDot+1:])
+				if _, ok := emailTLDs[tld]; ok && isEmailPart(host) {
+					return fmt.Sprintf("%s%s.%s@%s%s", lead0, strings.ToLower(p1), strings.ToLower(p2), strings.ToLower(domain), trail4), 5, true
+				}
+			}
+		}
+	}
 	// Handle 3-token form where ASR already fused dot ("harsh.narayan at hotmail.com")
 	if i+2 < len(tokens) {
 		lead0, local, trail0 := splitPunct(tokens[i])
@@ -254,6 +306,50 @@ func matchSpokenNumberOrUnitAt(tokens []string, i int) (string, int, bool) {
 	val, span, trail, multiWord, hasLargeOrTens := parseNumberSpan(tokens, i)
 	if span == 0 {
 		return "", 0, false
+	}
+
+	// Spoken decimal: "<int> point <digit> [<digit>...]" (e.g., "three point five percent" -> "3.5%")
+	if trail == "" && i+span+1 < len(tokens) {
+		_, ptCore, ptTrail := splitPunct(tokens[i+span])
+		if ptTrail == "" && strings.EqualFold(ptCore, "point") {
+			var frac strings.Builder
+			fracSpan := 0
+			lastFracTrail := ""
+			for j := i + span + 1; j < len(tokens); j++ {
+				fLead, fCore, fTrail := splitPunct(tokens[j])
+				if fLead != "" {
+					break
+				}
+				if d, ok := itnOnes[strings.ToLower(fCore)]; ok && d >= 0 && d <= 9 {
+					frac.WriteByte(byte('0' + d))
+					fracSpan++
+					lastFracTrail = fTrail
+					if fTrail != "" {
+						break
+					}
+					continue
+				}
+				break
+			}
+			if fracSpan > 0 {
+				numStr := fmt.Sprintf("%d.%s", val, frac.String())
+				totalSpan := span + 1 + fracSpan
+				if i+totalSpan < len(tokens) && lastFracTrail == "" {
+					_, nextCore, nextTrail := splitPunct(tokens[i+totalSpan])
+					nextLower := strings.ToLower(nextCore)
+					if nextLower == "percent" || nextLower == "percentage" {
+						return fmt.Sprintf("%s%s%%%s", lead, numStr, nextTrail), totalSpan + 1, true
+					}
+					if cur, ok := itnCurrencies[nextLower]; ok {
+						return fmt.Sprintf("%s%s%s%s", lead, cur, numStr, nextTrail), totalSpan + 1, true
+					}
+					if unitSym, ok := itnUnits[nextLower]; ok {
+						return fmt.Sprintf("%s%s %s%s", lead, numStr, unitSym, nextTrail), totalSpan + 1, true
+					}
+				}
+				return fmt.Sprintf("%s%s%s", lead, numStr, lastFracTrail), totalSpan, true
+			}
+		}
 	}
 
 	// Check following unit or currency word.

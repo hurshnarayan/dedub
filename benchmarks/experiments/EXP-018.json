@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "experiment_id": "EXP-018",
+  "title": "Thread-count sweep (4, 7, 8, 10) and Hindi model comparison (Qwen3-1.7B vs 0.6B vs Whisper Small compact) on M4 Max",
+  "status": "completed",
+  "decision": "rejected",
+  "problem": "Assess whether changing default M4 Max threads from 7 to 8/10 or replacing Qwen3-1.7B with Qwen3-0.6B or Whisper Small improves Hindi responsiveness without sacrificing accuracy, memory stability, or benchmark comparability.",
+  "hypothesis": "Changing default threads to 8 or substituting Qwen3-0.6B/Whisper Small might accelerate Hindi inference.",
+  "baseline_ref": "Default M4 Max policy (threads=7, Qwen3-1.7B primary Hindi)",
+  "candidate_ref": "Benchmark thread overrides (4, 8, 10), compact Whisper Small, and Qwen3-0.6B-only symlink test",
+  "changed_variables": [
+    "threads_override_sweep",
+    "hindi_model_size_comparison"
+  ],
+  "dataset_and_hardware": "robustness-core, pack-core, and 81.56s studio Hindi recording on 36 GiB M4 Max (10 P-cores, 4 E-cores)",
+  "run_ids": [
+    "20261215T162127Z-f73924a-quick-ab07"
+  ],
+  "results_summary": "Threads=8 reduced Hindi robustness Stop p50 from 5,348.1 ms (t=7) to 4,733.0 ms (-11.5%) and pack-core HI from 562.1 ms to 477.8 ms (-15.0%), while t=10 degraded to 4,875.6 ms and t=4 to 5,950.8 ms; however t=8 showed up to +360 MiB ONNX initial RSS variance (3,593.9 MiB vs 3,231.8 MiB) and triggers LIMITED_COMPARABILITY against b8744c2 (t=7). On 81.56s Hindi, Qwen3-0.6B ran faster (9,233.5 ms vs 13,528.2 ms) but increased raw NFC errors (13.70% vs 11.64%), while compact Whisper Small degraded pack-core Hindi to 51.28% NormWER.",
+  "rationale": "Rejected changing production defaults (t=7 and Qwen3-1.7B retained) to protect raw Hindi acoustic fidelity, predictable RSS footprint, and strict comparability with the b8744c2 baseline.",
+  "limitations": "Default threads=8 may be revisited alongside a clean baseline reset once multi-seed ONNX arena RSS variance is characterized."
+}

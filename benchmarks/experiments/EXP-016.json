@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "experiment_id": "EXP-016",
+  "title": "Clause-split long Hinglish, route short Devanagari and pure-English clauses accurately, and resolve FAIL-003",
+  "status": "completed",
+  "decision": "accepted",
+  "problem": "Long Hinglish recordings suffered 28.9% to 34.7% WER (FAIL-003) because Whisper Turbo locked one language per multi-sentence chunk (translating Hindi to broken English or transliterating English phonetically), short Hindi clauses caused Whisper Korean-drift retries, and unbounded collapsePhraseEchoes deleted half of multi-sentence repeating transcripts.",
+  "hypothesis": "Splitting Hinglish chunks >5s at >=280ms pauses (capped at 8s), routing pure-English clauses to Parakeet (guarded on <2s clips by hasLikelyEnglishWord), decoding <2.2s Devanagari clauses directly on Qwen3-1.7B, rescuing Whisper Hindi-to-English translations via 1.7B, fixing labial anusvara and heavy-nasal final schwa rules, and bounding collapsePhraseEchoes to <=16 words will resolve FAIL-003 while cutting Hinglish latency.",
+  "baseline_ref": "hist-v0.10.0-queued-fix-long-hinglish and b8744c2 release-e9d1",
+  "candidate_ref": "feature/transcription-optimization uncommitted working tree (verified_dirty)",
+  "changed_variables": [
+    "split_at_pauses_hinglish_clauses",
+    "parakeet_english_clause_routing_with_marker_guard",
+    "direct_17b_sub2200ms_devanagari_clause",
+    "whisper_anti_translation_guard",
+    "labial_anusvara_and_heavy_nasal_schwa",
+    "bounded_phrase_echo_collapse"
+  ],
+  "dataset_and_hardware": "52.68s composite multi-switch Hinglish control, release suite (117 evals), quick suite, and paced robustness-core on 36 GiB M4 Max",
+  "run_ids": [
+    "hist-v0.10.0-queued-fix-long-hinglish",
+    "20261215T170219Z-f73924a-quick-0267",
+    "20261215T170308Z-f73924a-release-0d3e"
+  ],
+  "results_summary": "52.68s composite multi-switch Hinglish improved from 41.94% raw recognition error to 0.00% final NormWER (0/124 word edits) at 12,849.7 ms unpaced stop-to-final. Across release-0d3e vs release-e9d1, Hinglish Stop p50 dropped 32.6% (906.4 to 611.1 ms) and Wall RTF fell from 0.462 to 0.312; paced rob-fail001-hinglish-en finalized in 516.8 ms (1.82% UK/US spelling delta).",
+  "rationale": "Avoids Whisper language-lock failures across mixed turns while preserving Qwen3-1.7B and Parakeet strengths per clause and eliminating redundant KO/EN fallback loops.",
+  "limitations": "Hinglish US/UK spelling choice on Parakeet clauses differs on rare UK test references such as DISHONOURED; 50-session Hinglish full-audio soak confirmed flat memory (8 KiB/session slope, leakSuspected=false)."
+}

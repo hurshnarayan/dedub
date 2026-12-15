@@ -3,6 +3,31 @@
 > Read this first when resuming work (along with `Agents.md`, `Qwen.md`, `Gemini.md`).
 > Last updated: 2026-12-15.
 
+## Multilingual transcription accuracy, speech preservation, and inference optimization
+
+- **Starting baseline (`f73924a`, `v0.10.0`, `verified_clean`):**
+  - `just test`, `just smoke`, `just eval` (`en` 1.30%, `hi` 0.00%, `hinglish` 0.00%), and `just bench-validate` all passed.
+  - Clean `f73924a` quick baseline: `20261215T153039Z-f73924a-quick-6e14` (`cold=1611.0 ms`, `initRSS=3228.9 MiB`, `childMaxRSS=10931.3 MiB`).
+  - Traced `robustness-core` baselines: `20261215T153127Z-f73924a-targeted-f32c` (`Auto [en,hi,hinglish]`: `rob-fail001-hinglish-en` 14.55% WER, 5,689.3 ms, LID 0/1; `rob-en-hi-switch` 40.00% WER, 506.5 ms, LID 0/1) and `20261215T153153Z-f73924a-targeted-d0f4` (pack-specific).
+- **Phase A — Speech preservation (completed, pending clean commit):**
+  - **Root causes fixed:**
+    1. `Stop()` / `assembleChunked()` / `decodeChunkTail()` / `decodeWholeAuto()` locked multi-chunk `Auto` sessions to `dominantChunkLang` or chunk 0 (`FAIL-007`), forcing trailing Hindi segments onto English Parakeet (`40.00%` WER).
+    2. `decodeAutoConstrained()` used prefix-only 3.0s probing, rejected valid Latin/mixed `Qwen3-1.7B` output on Hindi-probed mixed chunks via `hasScriptMismatch(..., "hi")`, jumped straight to `Whisper Turbo` on Arabic `0.6B` probe results instead of `1.7B`, and fell back to Parakeet on opening Hinglish + English (`FAIL-001`, 4-model cascade, `14.55%` WER).
+    3. `SeamWindows` `?` seam retries could merge adjacent chunks across language boundaries, and `computeQuietFrameThreshold` used a 15th-percentile floor that misfired when silence was `<15%` of the clip.
+    4. Fixed `tryParakeetChecked()` so clean empty Parakeet output on `<1s` trailing noise or fixed English (`en-1`) no longer loads `Qwen3-0.6B` (`~940 MiB`) or falls back to `Whisper Turbo`.
+  - **Implementation (`chunks.go`, `hinglish.go`, `transcriber.go`, `chunks_test.go`, `autolang_audio_test.go`):**
+    - Removed session-level language lock in `decodeWholeAutoSegments`, `decodeChunkTailAuto`, and `assembleChunkedSegments`; added safe `verifyHindiOutlierChunk` (only replaces an English chunk inside predominantly Hindi sessions when `Qwen3` confirms Devanagari) and per-segment mixed-language `postProcessSegments`.
+    - Added `FindBestPauseSplit` + multi-window tail/midpoint `Qwen3-0.6B` probing on European-probed (`>=4.5s`) and Hinglish (`>=10s`) chunks, splitting mixed chunks at quiet pauses and routing unsplit mixed speech to multilingual models (`1.7B` / `Whisper Turbo`), plus `hasUnmistakableEnglishLoanword` detection for Hinglish in `Auto [en,hi,hinglish]`.
+  - **Verification (`verified_dirty` on `f73924a`):**
+    - `go test ./...` passed (including new `TestFindBestPauseSplitLocatesInteriorSilence` and `TestAutoLanguageCodeSwitchPreservesAllSpeech`).
+    - `20261215T160230Z-f73924a-targeted-75e6` (`Auto [en,hi,hinglish]`): `rob-fail001-hinglish-en` **14.55% -> 1.82% WER** (`5,689 -> 3,047 ms`, `LID 1/1`), `rob-en-hi-switch` **40.00% -> 0.00% WER** (`LID 1/1`), `rob-hi-long-40s` **0.00% WER**, peak RSS `10,151.6 MiB` (down from `11,492.2 MiB`).
+    - `20261215T160252Z-f73924a-targeted-7735` (`Auto [en,hi]`): **0.00% WER** across `hi/unpaced` (`LID 2/2`), peak RSS `9,531.4 MiB`.
+    - `20261215T160319Z-f73924a-quick-637f`: 21/21 OK, `en` 1.30% / `hi` 0.00% / `hinglish` 0.00% / `Auto` 0.00% (`LID 9/9`), `en` `WallRTF` improved `0.044 -> 0.027`.
+- **Current step:** Phase B — Multilingual accuracy (Hindi, Hinglish `FAIL-003`, English, and cleanup audit).
+- **Next step:** Benchmark and diagnose `FAIL-003` (70s–90s long Hinglish), `.testvoices/hindi-test1.wav` Hindi accuracy & `Qwen3-1.7B` bottleneck, and English/Hinglish/Hindi post-processing behavior.
+
+---
+
 ## Native memory and model residency follow-up (resumed)
 
 **Completed investigation.** Confirmed queue runs `20261215T113251Z-007cda1-quick-f458` (baseline paced) and `20261215T113341Z-007cda1-quick-451f` (candidate paced) matched all 14 evaluations (`en` 249.1 vs 249.0 ms, `hi` 1011.9 vs 998.7 ms, `hinglish` 912.9 vs 944.3 ms). Candidate 400-session run `20261215T113547Z-007cda1-resources-12f3` was interrupted at start (`stderr.log` only). Alternating cold Hindi runs (`1edc`, `14fe`, `ec81`, `b80f`) showed candidate `dedub-core-final` is slightly faster (`443.1`, `444.7` ms vs `449.1`, `448.2` ms baseline) with ~1.0s faster startup and ~1.3 GiB lower footprint; the earlier 647 ms reading was host variance. Paired `pack-core` quick alternation (`51d9` vs `42a2`) showed `cfg-en` latency variance comes from `preview_join_ms` (`7.4` vs `69.0` ms) when `Stop()` races an in-flight `Parakeet` preview on `en-0`.
@@ -402,3 +427,61 @@ GODEBUG=gctrace=1 just -f Measure.just isolate "$PWD/diagnose-memory-final" resu
     4. **Release gate & workflow separation:** Added `max_missing_speech_failures=0`, `max_routing_failures=0`, `max_group_norm_wer_pct=12.0`, and `require_fresh_resources=true` to `benchmarks/policies/release.json` + `regression.go` (`TestReleaseGateDetectsExistingDefectsAndStaleResources`); added `BinarySHA256` to `ResourceStabilityReport`; updated `RunReleaseWorkflow` (`reports.go`) to execute a fresh paired `RunResourceStability` check on the same candidate binary and write private `release-report.md` inside `benchmarks/local/runs/<run-id>/`, separating tracked publication (`just bench-publish-reports` / `--publish-summary` / `--publish-reports`) so clean builds stay clean.
     5. **Verification:** Uncached `-race -count=1` tests passed across `eval`, `bench`, `packs`, and `engine`; `GOPROXY=off just test` (`Go` + `17/17` Swift tests), `just smoke`, `just eval`, and `just bench-validate` passed cleanly; live `just bench-release --level release --reps 1 --baseline 20261215T055620Z-bcd9bff-release-b3ff --json` (`20261215T063519Z-bcd9bff-release-d416`, `infra_status=COMPLETED`, `planned_tasks=39`, paired `resources=20261215T063611Z-bcd9bff-resources-25c9`) passed `default-advisory-v1` (`PASS`, exit `0`) while `release-gate-v1` returned **`FAIL` (exit `1`)**, catching `language_routing_failures=1` (`rob-en-hi-switch`) alongside `clean_provenance=INCOMPARABLE` (`verified_dirty`), `fresh_resource_stability=INCOMPARABLE`, and `es`/`pt` `NOT_RUN`, without modifying tracked files during release execution. `VERSION` remains `v0.10.0`; `.testvoices/`, `benchmarks/local/`, and `hindi-test1-expected-output.txt` remain gitignored and excluded.
 - **Next**: Await user review and commit approval for pre-merge cleanup changes; note tracked `benchmarks/releases/v0.10.0/20261215T055449Z-bcd9bff-quick-d88b/`, `20261215T055620Z-bcd9bff-release-b3ff/`, `benchmarks/reports/internal/release-v0.10.0-20261215T055620Z-bcd9bff-release-b3ff.md`, `benchmarks/reports/public/dedub-v0.10.0-report.{json,md}`, and `benchmarks/OVERVIEW.md` reflect audit/report updates from the `bcd9bff` baseline. Once committed on clean source, benchmark infrastructure is ready to merge; Dedub production release remains blocked on open production findings (`FAIL-001`..`FAIL-007` and missing `es`/`pt` fixtures).
+
+---
+
+## Transcription Accuracy, Speech Preservation & Inference Optimization (`feature/transcription-optimization`, `f73924a`, `v0.10.0`)
+
+- **Authoritative resource baseline**: `b8744c2` (`release-e9d1`, `resources-c251`, `qualify-4335`, `quick-36ec`, `quick-ce8c`, `resources-0ab7`).
+- **Clean starting baseline (`f73924a`)**: `20261215T153039Z-f73924a-quick-6e14` (`21/21` OK, `en` 1.30% / 107.6 ms, `hi` 0.00% / 1882.8 ms, `hinglish` 0.00% / 819.0 ms, `Auto [en,hi]` 0.00% EN / 0.00% HI, `cold=1611.0 ms`, `initRSS=3228.9 MiB`); `20261215T153127Z-f73924a-targeted-f32c` (`Auto [en,hi,hinglish]`: `rob-fail001-hinglish-en` 14.55% WER / 5,689.3 ms / LID 0/1; `rob-en-hi-switch` 40.00% WER / 506.5 ms / LID 0/1; `rob-hi-long-40s` 0.00% WER / 8,046.2 ms).
+
+### Completed: Phase A — Speech Preservation (`FAIL-001`, `FAIL-007`)
+- Root causes resolved in `core/internal/engine/{transcriber,chunks,hinglish}.go`: removed single-language session lock in multi-chunk `Auto`, fixed `decodeAutoConstrained` prefix-only probing (`3s`) and `hasScriptMismatch(..., "hi")` rejection of code-switched `1.7B` output, handled `0.6B` Arabic script fallback to `1.7B`, guarded `SeamWindows` `?` retries against cross-language merging, fixed `tryParakeetChecked` empty `<1s` tail fallback so fixed-English keeps Parakeet-only RSS/latency, and changed `computeQuietFrameThreshold` from 15th percentile to 3rd percentile clamped `[-52, -32] dB` plus added `FindBestPauseSplit` / `SplitAtPauses`.
+- Verified (`verified_dirty`): `20261215T162021Z-f73924a-targeted-3c4f` (`Auto [en,hi]`: `hi` `0.00%`, `LID 2/2`), `20261215T162039Z-f73924a-targeted-efb1` (`Auto [en,hi,hinglish]`: `rob-fail001-hinglish-en` `1.82%` [1/55 US/UK `dishonored`/`DISHONOURED`], `3,410.4 ms`, `LID 1/1`; `rob-en-hi-switch` `0.00%`, `2,155.1 ms`, `LID 1/1`; `rob-hi-long-40s` `0.00%`, `9,548.1 ms`, `LID 1/1`), and `20261215T162100Z-f73924a-targeted-7809` (`pack-core`: `en` `0.90%` / `StopP50=71.3 ms`, `hi` `0.00%` / `504.7 ms`, `hinglish` `0.00%` / `789.5 ms`).
+
+### Completed: Phase B — Multilingual Accuracy (`FAIL-003`, Hindi, Hinglish, Post-Processing)
+- Implemented in `core/internal/engine/{transcriber,hindi,hinglish,cleanup,itn,techwords}.go` with matching tests (`hindi_test.go`, `hinglish_test.go`, `cleanup_test.go`, `itn_test.go`, `techwords_test.go`, `chunks_test.go`, `autolang_audio_test.go`):
+  - **Hinglish (`FAIL-003`)**: clause splitting at `>=240 ms` pauses on `>4.5 s` chunks, routing pure-English clauses via `0.6B` to `Parakeet`, anti-translation rescue via `Qwen3-1.7B`, labial anusvara `m` before `प/फ/ब/भ/म` with heavy-nasal final-syllable schwa fix (`sambhav` / `parampara` / `company`), and bounding `collapsePhraseEchoes` (`n <= 16`) so multi-sentence repetitions are never truncated.
+  - **Hindi**: lexical chandrabindu/anusvara restoration (`-ऊँ`/`-ूँ`, `ढूँढ*`, `-एँगे`, `नहीं`, oblique plural before postpositions, plural feminine `थीं`/`हुईं`/`रहीं`). Private 81.56s Hindi fixture baseline measured (`stream_0.25s` NFC WER: raw `11.64%` -> final `10.27%`, `stopMs` ~`13.35 s`).
+  - **English & Meaning Safety**: protected `"What I mean is..."` and legitimate `had had` duplicates; added 3-part versions, spoken decimals, multi-part dotted emails (`john.doe@gmail.com`), domain TLDs (`.tech`, `.dev`, etc.), and expanded ML/infra `builtinTechTerms`/`spokenTechPairs`.
+- Verified: `go test ./...` (all Go packages PASS), `just eval` (`en` `1.30%`, `hi` `0.00%`, `hinglish` `0.00%`), `just bench-quick` (`20261215T162127Z-f73924a-quick-ab07`: `21/21` OK, `en` `0.90%` overall, `hi` `0.00%`, `Auto [en,hi]` `9/9` LID `0.00%`, `cold=1673.0 ms`, `initRSS=3228.9 MiB`).
+
+### Completed: Phase C — Inference Latency Optimization (uncommitted)
+- **Measured findings & accepted optimizations (`EXP-015`..`EXP-018`)**:
+  - Audited `threads=4,7,8,10` on M4 Max (`threads=8` reduced Hindi `rob-hi-long-40s` `5,348.1 -> 4,733.0 ms` [-11.5%] and `pack-core` `562.1 -> 477.8 ms` [-15.0%], but introduced `+0–360 MiB` ONNX thread-arena variance and `LIMITED_COMPARABILITY` against `b8744c2` `t=7`; retained `t=7` for comparability and RSS stability).
+  - Benchmarked `Qwen3-0.6B` (`9,233.5 ms`, raw `13.70%` -> final `10.27%`) vs `Qwen3-1.7B` (`13,528.2 ms`, raw `11.64%` -> final `8.90%`) vs `Whisper Small` (`compact`, `51.28%` WER on `pack-core` `hi`) on Hindi; retained `Qwen3-1.7B` primary for Hindi accuracy.
+  - Tuned `PauseSegmenter` (`dictationPauseSamples = 500 ms` while keeping `dictationLongPieceSamples = 14 s` to protect English phrasing in `tests/en/1.wav`), kept live previews strictly off `Whisper Turbo`/`Qwen3-1.7B`, eliminated redundant `0.6B` pre-probes on sustained multi-chunk `Auto` Hindi (`decodeAutoConstrainedSegmentsWithHint`), skipped `midLang` `0.6B` probes on `headLang=="hi"`, raised `qwenSaysPureEnglish` tail check `5 s -> 7 s`, enabled `queuedTailPieces` for `hinglish`, skipped `Whisper Turbo` Korean/translation drift on `<2.2 s` Devanagari clauses (`decodeHinglishClause`), and guarded short `<2 s` `0.6B -> Parakeet` handoffs with `hasLikelyEnglishWord` (`TestHasLikelyEnglishWord`).
+- **Verified improvements (`verified_dirty`)**:
+  - `52.68 s` composite Hinglish (`4x` EN/HI/Hinglish): `0.00%` WER (`0/124`), `stopMs` reduced `15,371.9 -> 12,558.1 ms` (`-18.3%`).
+  - `81.56 s` `.testvoices/hindi-test1.wav`: raw `11.64%` -> final `8.90%` (`13/146` edits), `stopMs` `13,528.2 -> 12,943.5 ms` unpaced.
+  - `pack-core` (`20261215T164644Z-f73924a-targeted-cbb8`): `en` `0.90%` / `70.4 ms`, `hi` `0.00%` / `514.5 ms`, `hinglish` `0.00%` / `572.7 ms` (down `-36.8%` from `906.4 ms` `b8744c2`); paced `pack-core`: `en` `91.1 ms`, `hi` `772.5 ms`, `hinglish` `605.6 ms`; real-time paced `robustness-core`: `hi` `1,527.2 ms` (`0.00%`), `hinglish` `516.8 ms` (`1.82%`); `Auto [en,hi,hinglish]` (`20261215T164624Z-f73924a-targeted-b3fd`): `rob-hi-long-40s` `0.00%` `8,022.8 ms` (`-16.0%` vs pre-Phase C `9,548.1 ms`), `rob-fail001-hinglish-en` `1.82%` `3,461.0 ms` (`-39.2%` vs `f32c` `5,689.3 ms`).
+
+### Completed: Phase D — Resource Efficiency & Integration (uncommitted)
+- `just test`: Go packages (`bench`, `engine`, `eval`, `packs`) and all `17/17` Swift tests (`InsertionDeliveryTests`, `DesktopBenchLogTests`, `Cleanup Guard and Correction Learning`, `Insertion and Hotkey Mechanics`) passed cleanly (`0.003 s`).
+- Uncached race verification (`go test -race -count=1 ./...`): passed across all Go packages (`bench` `8.944 s`, `engine` `43.970 s`, `eval` `1.433 s`, `packs` `1.843 s`).
+- `just smoke`: passed (`threads=7`, `tier=high`, `modelProfile=quality`).
+- `just bench cancel-probe`: `passed=true`, `duration_ms=100.42`, `leaked_words=0`.
+- `just bench-qualify` (`20261215T164909Z-f73924a-qualify-620c`): physical `mac16_9-high-36gb` (`auto`) `cold=1,687.79 ms`, `after_load_rss=3,583.88 MiB`, `footprint=3,584 MiB`, `idle_cpu=0.03%`, `EN_WER=0.9%`, `EN_StopP50=73.25 ms`; segregated `simulated-compact-policy` (`compact`) `cold=798.24 ms`, `footprint=1,433.6 MiB`, `idle_cpu=0.02%`; live desktop process tree (`Dedub` pid `43285` + `dedub-core` pid `43330`) `88.4 MiB`.
+- `just bench-resources --mode all --sessions 10 --warmup 1 --idle 2 --launch-pack`: all 4 modes show `post_warmup_slope_kib_per_session=0`, `post_warmup_growth_mib=0`, `idle_retention_delta_mib=0`, `leak_suspected=false`:
+  - `en` (`4656`): `cold=1,686.89 ms`, `session 1->10` `3,280.6 -> 3,285.4 MiB`, `idleCPU=0.03%`, `first_models=['parakeet','parakeet']`.
+  - `hi` (`462b`): `cold=3,571.80 ms`, `session 1->10` `7,514.7 -> 7,518.0 MiB`, `idleCPU=0.01%`, `first_models=['qwen3-asr-1.7b']`.
+  - `hinglish` (`cdcd`): `cold=2,661.09 ms`, `session 1->10` `9,010.2 -> 9,013.4 MiB`, `idleCPU=0.02%`.
+  - `auto` (`2e80`): `cold=4,236.98 ms`, `session 1->10` `9,152.4 -> 9,155.2 MiB`, `idleCPU=0.03%`.
+- Extended Hinglish full-audio soak (`20261215T165055Z-f73924a-resources-a446`, `50` sessions `--full-audio`): `warmup_growth=1.61 MiB`, `post_warmup_growth=0.31 MiB` (`slope=8 KiB/session`), `idle_delta=0 MiB`, `goroutines=2`, `leak_suspected=false`.
+
+### Completed: Phase E — Comprehensive Qualification & Documentation (uncommitted awaiting commit approval)
+- **Final clean/latest-binary verification (`feature/transcription-optimization`, `f73924a`, `verified_dirty` pending commit):**
+  - `just bench-release --baseline 20261215T150441Z-b8744c2-release-e9d1 --level release --reps 3` -> `20261215T170308Z-f73924a-release-0d3e` (`117/117` matched evals, `COMPARABLE`, `default-advisory-v1=WARNING` exit `0`, `release-gate-v1=INCOMPARABLE` exit `4` solely on `verified_dirty` provenance and missing `es`/`pt` coverage):
+    - `en` (`66` evals / `22` unique): `0.90% -> 0.90%` NormWER (`+0.00 pp`), Stop p50 `112.9 -> 109.1 ms` (`-3.4%`, fixed `en` `71.7 ms`, Wall RTF `0.035`).
+    - `hi` (`42` evals / `10` unique): `3.77% -> 0.00%` NormWER (`-3.77 pp`, `3` fixed, `0` regressed), fixed `hi` `1,140.5 ms` (`pack-core` `b234`: `494.3 ms`).
+    - `hinglish` (`9` evals / `3` unique): `0.00% -> 1.61%` (`1/55` Parakeet US vs UK `dishonored` spelling on `rob-fail001-hinglish-en`), Stop p50 `906.4 -> 611.1 ms` (`-32.6%`, `pack-core` `b234`: `581.4 ms`, `0.00%` WER).
+    - Gates: `0` crashes, `0` script errors, `0` meaning alterations, `0` token truncations, `0` missing speech failures, `0` language routing failures, `silence_coverage=PASS (12/12)`, `cancel_probe=PASS (101.1 ms, 0 leaked)`, `child_max_rss` delta `-419.8 MiB`, attached paired resources `20261215T170517Z-f73924a-resources-7d95` (`postWarmup=+0.00 MiB`, `leak_suspected=false`).
+  - `just bench-quick`: `20261215T170219Z-f73924a-quick-0267` (`21/21` OK, `cold=1,693.8 ms`, `initRSS=3,306.1 MiB`).
+  - `robustness-core` `Auto [en,hi,hinglish]`: `20261215T170248Z-f73924a-targeted-9caf` (`rob-fail001-hinglish-en` `1.82%` `3,366.2 ms` `LID 1/1`; `rob-en-hi-switch` `0.00%` `LID 1/1`; `rob-hi-long-40s` `0.00%` `LID 1/1`, `5,094.8 ms` HI p50).
+  - Long controls & `just eval`: `81.56 s` `.testvoices/hindi-test1.wav` `11.64% raw -> 8.90% final NormWER` (`13/146`, `12,960.9 ms`); `52.68 s` composite multi-switch Hinglish `41.94% raw -> 0.00% final NormWER` (`0/124`, `12,849.7 ms`); `just eval` `en=1.30%`, `hi=0.00%`, `hinglish=0.00%` (`es`/`pt` skipped).
+  - Test & race suites: `just test` (Go + `17/17` Swift tests) and uncached `go test -race -count=1 ./...` (`bench`, `engine`, `eval`, `packs`) passed cleanly.
+- **Documentation & registries updated**:
+  - Failure records updated: `FAIL-001`, `FAIL-003`, `FAIL-007` marked `resolved` (`v0.10.0-unreleased` pending commit); `FAIL-004` remains `open` (`low`).
+  - Experiment records added: `EXP-015`, `EXP-016`, `EXP-017` (`accepted`), `EXP-018` (`rejected`).
+  - Updated `ARCHITECTURE.md`, `CHANGELOG.md` `[Unreleased]`, and `RELEASE_NOTES.md` `[Unreleased]` (all historical releases and `VERSION=v0.10.0` untouched).
+- **Next**: Present comprehensive verification report (Caveman OFF) and await explicit user review and commit/branch/release authorization. Remaining release blocker beyond clean commit: `FAIL-004` (`es`/`pt` audio fixtures and opt-in interactive desktop `DEDUB_BENCH_EVENTS_LOG` verification).

@@ -152,3 +152,47 @@ func TestScriptMismatchHelpers(t *testing.T) {
 		t.Fatal("expected Devanagari sentence not to pass hasOnlyLatinLetters")
 	}
 }
+
+func TestAutoLanguageCodeSwitchPreservesAllSpeech(t *testing.T) {
+	modelsDir := filepath.Clean(filepath.Join("..", "..", "..", "models"))
+	if _, err := os.Stat(filepath.Join(modelsDir, "qwen3-asr")); err != nil {
+		t.Skip("qwen3-asr model absent on disk; skipping code-switch integration test")
+	}
+	robDir := filepath.Clean(filepath.Join("..", "..", "..", "tests", "robustness"))
+
+	tr, err := NewWithLanguage(modelsDir, "auto")
+	if err != nil {
+		t.Fatalf("NewWithLanguage(auto): %v", err)
+	}
+	defer tr.Close()
+
+	t.Run("FAIL-007_en_to_hi_switch", func(t *testing.T) {
+		if err := tr.SetAllowedLanguages([]string{"en", "hi"}); err != nil {
+			t.Fatal(err)
+		}
+		samples, rate := loadTestWAVPCM16(t, filepath.Join(robDir, "en_hi_code_switch_pair.wav"))
+		gotText, gotLang := runAutoClip(tr, samples, rate)
+		if gotLang != "hi" {
+			t.Fatalf("expected detected lang hi, got %q (text=%q)", gotLang, gotText)
+		}
+		lower := strings.ToLower(gotText)
+		if !strings.Contains(lower, "early nightfall") || !containsDevanagari(gotText) || !strings.Contains(gotText, "लेखा") {
+			t.Fatalf("expected both English and Devanagari Hindi preserved, got %q", gotText)
+		}
+	})
+
+	t.Run("FAIL-001_hinglish_opening_switch", func(t *testing.T) {
+		if err := tr.SetAllowedLanguages([]string{"en", "hi", "hinglish"}); err != nil {
+			t.Fatal(err)
+		}
+		samples, rate := loadTestWAVPCM16(t, filepath.Join(robDir, "hinglish_opening_switch_fail001.wav"))
+		gotText, gotLang := runAutoClip(tr, samples, rate)
+		if gotLang != "hinglish" {
+			t.Fatalf("expected detected lang hinglish, got %q (text=%q)", gotLang, gotText)
+		}
+		lower := strings.ToLower(gotText)
+		if !strings.Contains(lower, "dinner mein kya hai") || !strings.Contains(lower, "tum kaise ho") || !strings.Contains(lower, "lovely child") {
+			t.Fatalf("expected opening Hinglish and trailing English preserved, got %q", gotText)
+		}
+	})
+}

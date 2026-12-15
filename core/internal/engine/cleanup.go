@@ -9,11 +9,14 @@ import (
 // Legitimate repeated words that carry real emphasis rather than stutters.
 var allowedDuplicateWords = map[string]struct{}{
 	"very": {}, "really": {}, "ha": {}, "bye": {}, "no": {}, "wait": {},
+	"had": {}, "that": {}, "much": {}, "many": {}, "long": {}, "far": {}, "knock": {}, "blah": {},
 	"bahut": {}, "chhote": {}, "bade": {}, "jaldi": {}, "dheere": {}, "baar": {}, "bar": {}, "saath": {},
 	"kabhi": {}, "alag": {}, "thoda": {}, "kya": {}, "kaun": {}, "kahan": {}, "subah": {}, "shaam": {}, "roz": {}, "ek": {},
+	"na": {}, "ji": {},
 	"बहुत": {}, "छोटे": {}, "बड़े": {}, "जल्दी": {}, "धीरे": {}, "बार": {}, "साथ": {}, "धीरे-धीरे": {},
 	"कभी": {}, "अलग": {}, "थोड़ा": {}, "क्या": {}, "कौन": {}, "कहाँ": {}, "सुबह": {}, "शाम": {}, "रोज़": {}, "रोज": {},
 	"एक": {}, "अपना": {}, "अच्छे": {}, "नए": {}, "गरम": {}, "मीठे": {},
+	"हाँ": {}, "ना": {}, "जी": {}, "अरे": {}, "चलो": {}, "रुको": {}, "सुनो": {}, "देखो": {},
 }
 
 // Hindi / Hinglish filler words stripped cleanly without deleting valid English words.
@@ -120,7 +123,9 @@ func collapsePhraseEchoes(line string) string {
 	}
 	tokens := strings.Fields(trimmed)
 	n := len(tokens)
-	if n >= 4 && n%2 == 0 {
+	// Only collapse short single-phrase Whisper echoes (up to 8 words per half),
+	// never multi-sentence dictations or intentional longer repetitions.
+	if n >= 4 && n <= 16 && n%2 == 0 {
 		half := n / 2
 		left := strings.Join(tokens[:half], " ")
 		right := strings.Join(tokens[half:], " ")
@@ -237,6 +242,14 @@ func resolveInlineSelfCorrection(line string) string {
 				continue
 			}
 			prevTok := tokens[i-1]
+			_, prevCore, prevTrail := splitPunct(prevTok)
+			// Only treat "I mean" as a single-word self-correction when separated by
+			// pause punctuation (e.g. "Monday, I mean Tuesday"), never in prose like
+			// "What I mean is..." or "You know what I mean today".
+			if l0 == "i" && l1 == "mean" && prevTrail == "" {
+				continue
+			}
+			_ = prevCore
 			if !IsProtectedNegation(prevTok) {
 				prefix := append([]string(nil), tokens[:i-1]...)
 				suffix := append([]string(nil), tokens[i+2:]...)

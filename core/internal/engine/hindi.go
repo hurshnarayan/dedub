@@ -70,12 +70,95 @@ var hindiChandrabinduForms = map[string]string{
 	"हुं":   "हूँ",
 	"जाउं":  "जाऊँ",
 	"जाऊं":  "जाऊँ",
+	"आऊं":   "आऊँ",
+	"पाऊं":  "पाऊँ",
+	"गाऊं":  "गाऊँ",
+	"लाऊं":  "लाऊँ",
+	"खाऊं":  "खाऊँ",
 	"करूं":  "करूँ",
 	"कहूं":  "कहूँ",
 	"रहूं":  "रहूँ",
 	"दूं":   "दूँ",
 	"लूं":   "लूँ",
 	"यूं":   "यूँ",
+	"नही":   "नहीं",
+	"जहां":  "जहाँ",
+	"यहां":  "यहाँ",
+	"वहां":  "वहाँ",
+	"कहां":  "कहाँ",
+	"तहां":  "तहाँ",
+	"चांद":  "चाँद",
+	"आंख":   "आँख",
+	"पांव":  "पाँव",
+	"गांव":  "गाँव",
+	"सांस":  "साँस",
+	"मां":   "माँ",
+	"मुंह":  "मुँह",
+	"बांध":  "बाँध",
+	"आएंगे":  "आएँगे",
+	"जाएंगे":  "जाएँगे",
+	"पाएंगे":  "पाएँगे",
+	"लाएंगे":  "लाएँगे",
+	"खाएंगे":  "खाएँगे",
+	"बताएंगे": "बताएँगे",
+	"बनाएंगे": "बनाएँगे",
+	"दिखाएंगे": "दिखाएँगे",
+	"आएंगी":  "आएँगी",
+	"जाएंगी":  "जाएँगी",
+	"पाएंगी":  "पाएँगी",
+	"आएं":   "आएँ",
+	"जाएं":  "जाएँ",
+	"पाएं":  "पाएँ",
+	"लाएं":  "लाएँ",
+}
+
+var hindiPostpositions = map[string]struct{}{
+	"में": {}, "से": {}, "को": {}, "के": {}, "की": {}, "का": {}, "पर": {}, "तक": {}, "ने": {},
+}
+
+var hindiObliquePluralBeforePostposition = map[string]string{
+	"किताबो": "किताबों",
+	"बातो":   "बातों",
+	"यादो":   "यादों",
+	"रातो":   "रातों",
+	"आंखो":  "आँखों",
+	"आँखो":  "आँखों",
+	"दोस्तो": "दोस्तों",
+	"बच्चो":  "बच्चों",
+	"घरो":    "घरों",
+	"शहरो":   "शहरों",
+	"गांवो":  "गाँवों",
+	"गाँवो":  "गाँवों",
+	"दिनो":   "दिनों",
+	"सालो":   "सालों",
+	"महीनो":  "महीनों",
+	"हाथो":   "हाथों",
+	"पैरो":   "पैरों",
+	"तरीको":  "तरीकों",
+	"चीजो":   "चीज़ों",
+	"चीज़ो":  "चीज़ों",
+	"जगहो":   "जगहों",
+}
+
+func normalizeHindiWordNasal(core string) string {
+	if repl, ok := hindiFemPluralAnusvara[core]; ok {
+		return repl
+	}
+	if repl, ok := hindiChandrabinduForms[core]; ok {
+		return repl
+	}
+	// First-person / standard long-u words ending in -ऊं / -ूं always take chandrabindu.
+	if strings.HasSuffix(core, "ऊं") {
+		return strings.TrimSuffix(core, "ऊं") + "ऊँ"
+	}
+	if strings.HasSuffix(core, "ूं") {
+		return strings.TrimSuffix(core, "ूं") + "ूँ"
+	}
+	// "ढूंढ-" verb stem always takes chandrabindu ("ढूँढता", "ढूँढना", "ढूँढते").
+	if strings.HasPrefix(core, "ढूंढ") {
+		return "ढूँढ" + strings.TrimPrefix(core, "ढूंढ")
+	}
+	return core
 }
 
 // Common Hindi masculine-plural / honorific imperfective verbs ending in -ते
@@ -164,10 +247,17 @@ func normalizeHindiLine(line string) string {
 		if core == "" {
 			continue
 		}
-		if repl, ok := hindiFemPluralAnusvara[core]; ok {
-			core = repl
-		} else if repl, ok := hindiChandrabinduForms[core]; ok {
-			core = repl
+		core = normalizeHindiWordNasal(core)
+		// Oblique plural nouns before a Hindi postposition take anusvara (-ओं / -ाओं).
+		if trail == "" && i+1 < len(joined) {
+			_, nextCore, _ := splitPunct(joined[i+1])
+			if _, isPost := hindiPostpositions[nextCore]; isPost {
+				if repl, ok := hindiObliquePluralBeforePostposition[core]; ok {
+					core = repl
+				} else if strings.HasSuffix(core, "ाओ") && nextCore != "पर" && len([]rune(core)) >= 5 {
+					core += "ं"
+				}
+			}
 		}
 
 		if isDevanagariFemPluralNoun(core) {
@@ -192,9 +282,18 @@ func normalizeHindiLine(line string) string {
 			}
 		}
 
-		// Plural feminine past participle: "<plural noun> ... गई" -> "गईं".
-		if core == "गई" && pluralFemInClause {
-			core = "गईं"
+		// Plural feminine past participle / auxiliary: "<plural noun> ... गई/रही/हुई/थी" -> nasality.
+		if pluralFemInClause {
+			switch core {
+			case "गई":
+				core = "गईं"
+			case "रही":
+				core = "रहीं"
+			case "हुई":
+				core = "हुईं"
+			case "थी":
+				core = "थीं"
+			}
 		}
 
 		// Sentence-final ASCII "." directly after a Devanagari word -> Devanagari "।".

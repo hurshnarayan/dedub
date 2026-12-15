@@ -160,3 +160,25 @@ func TestSeamWindowsDetectsTrailingQuestions(t *testing.T) {
 		t.Fatalf("unexpected chained windows: %v", chainWins)
 	}
 }
+
+func TestFindBestPauseSplitLocatesInteriorSilence(t *testing.T) {
+	var wave []float32
+	wave = append(wave, synthTone(SampleRate*3, 0.25)...)
+	pauseStart := len(wave)
+	wave = append(wave, make([]float32, SampleRate)...) // 1.0s silence
+	pauseEnd := len(wave)
+	wave = append(wave, synthTone(SampleRate*6, 0.25)...)
+
+	splitAt, ok := FindBestPauseSplit(wave, SampleRate*3/2)
+	if !ok {
+		t.Fatal("expected FindBestPauseSplit to locate 1.0s interior silence")
+	}
+	if splitAt < pauseStart || splitAt > pauseEnd {
+		t.Fatalf("split offset %d outside silence window [%d, %d]", splitAt, pauseStart, pauseEnd)
+	}
+
+	continuous := synthTone(SampleRate*8, 0.25)
+	if _, ok := FindBestPauseSplit(continuous, SampleRate*3/2); ok {
+		t.Fatal("continuous tone without pause must not report a split")
+	}
+}

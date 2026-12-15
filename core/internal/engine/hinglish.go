@@ -40,9 +40,20 @@ var (
 		"फ़ीचर": "feature", "फीचर": "feature", "प्रोजेक्ट": "project", "टीम": "team", "रिव्यू": "review",
 		"लेट": "late", "लेथ": "late", "पीएम": "PM", "पी-एम": "PM", "पीएम्": "PM", "एएम": "AM", "ए-एम": "AM",
 		"दिल्ली": "Delhi", "दिली": "Delhi", "दिल्ही": "Delhi", "बेंगलुरु": "Bangalore", "बैंगलोर": "Bangalore", "मुंबई": "Mumbai",
-		"कार": "car", "बाइक": "bike", "वीडियो": "video", "ऑडियो": "audio", "माइक": "mic",
+		"कार": "car", "बाइक": "bike", "वीडियो": "video", "वीडियोज": "videos", "विडियोज": "videos", "ऑडियो": "audio", "माइक": "mic",
 		"सॉरी": "sorry", "प्लीज़": "please", "प्लीज": "please", "थैंक्स": "thanks", "थैंक्यू": "thank you", "हैलो": "hello", "हेलो": "hello", "ओके": "okay",
 		"वेट": "wait", "चेक": "check", "सर्च": "search", "ब्राउज़र": "browser", "टैब": "tab", "टाइम": "time",
+		"कंप्यूटर": "computer", "सॉफ्टवेयर": "software", "हार्डवेयर": "hardware", "नेटवर्क": "network", "इंटरनेट": "internet", "वेबसाइट": "website",
+		"सर्विस": "service", "सर्विसेज": "services", "एपीआई": "API", "मॉडल": "model", "मॉडल्स": "models", "एजेंट": "agent", "प्रॉम्प्ट": "prompt",
+		"टोकन": "token", "टोकन्स": "tokens", "बेंचमार्क": "benchmark", "लेटेंसी": "latency", "मेमोरी": "memory", "लॉग्स": "logs",
+		"पाइपलाइन": "pipeline", "मर्जिंग": "merging", "कोडिंग": "coding", "रीसेंट": "recent", "ओपन": "open", "लिस्ट": "list",
+		"फाइल": "file", "फाइल्स": "files", "फोल्डर": "folder", "लिंक": "link", "कमेंट": "comment", "कमेंट्स": "comments",
+		"नंबर": "number", "अकाउंट": "account", "पासवर्ड": "password", "यूजर": "user", "सिस्टम": "system", "वर्जन": "version",
+		"रन": "run", "स्टार्ट": "start", "स्टॉप": "stop", "सेटअप": "setup", "इंस्टॉल": "install", "कॉन्फ़िग": "config",
+		"एंड": "and", "फॉर": "for", "बिफोर": "before", "द": "the", "टुडे": "today", "टुमारो": "tomorrow",
+		"मॉर्निंग": "morning", "ईवनिंग": "evening", "नाइट": "night", "ऑलरेडी": "already", "एक्चुअली": "actually", "बेसिकली": "basically",
+		"प्रॉब्लम": "problem", "सॉल्यूशन": "solution", "ऑप्शन": "option", "प्लान": "plan", "टास्क": "task",
+		"कंपनी": "company", "ऑर्डर": "order", "रिपोर्ट": "report", "सपोर्ट": "support", "हेल्प": "help",
 	}
 
 	devaConsonants = map[rune]string{
@@ -76,6 +87,64 @@ var (
 func containsDevanagari(s string) bool {
 	for _, r := range s {
 		if unicode.Is(unicode.Devanagari, r) {
+			return true
+		}
+	}
+	return false
+}
+
+func nasalLetterForNext(runes []rune, nasalIdx int) byte {
+	if nasalIdx+1 < len(runes) {
+		switch runes[nasalIdx+1] {
+		case 'प', 'फ', 'ब', 'भ', 'म':
+			return 'm'
+		}
+	}
+	return 'n'
+}
+
+var commonHinglishLatinWords = map[string]struct{}{
+	"aaj": {}, "aur": {}, "bhi": {}, "hai": {}, "hain": {}, "hoon": {},
+	"hum": {}, "kaise": {}, "kal": {}, "kar": {}, "karna": {}, "karo": {},
+	"kya": {}, "kyon": {}, "kyunki": {}, "lekin": {}, "main": {}, "mein": {},
+	"mera": {}, "meri": {}, "mujhe": {}, "nahi": {}, "raha": {}, "rahi": {},
+	"rahe": {}, "tha": {}, "thi": {}, "theek": {}, "toh": {}, "tum": {}, "yaar": {},
+}
+
+func containsCommonHinglishLatin(text string) bool {
+	for _, tok := range strings.Fields(text) {
+		_, core, _ := splitPunct(tok)
+		if _, ok := commonHinglishLatinWords[strings.ToLower(core)]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// englishLoanwordsInDeva lists unambiguous English loanwords written
+// phonetically in Devanagari by ASR (excluding native Hindi/Persian words like
+// "बाजार", "रुपये", "पनीर", or Indian city names).
+var englishLoanwordsInDeva = map[string]struct{}{
+	"डिनर": {}, "दिनर": {}, "लंच": {}, "ब्रेकफास्ट": {},
+	"मीटिंग": {}, "कॉल": {}, "कोल": {}, "मैसेज": {}, "टेक्स्ट": {}, "ईमेल": {},
+	"व्हाट्सएप": {}, "व्हाट्सऐप": {}, "यूट्यूब": {}, "गूगल": {}, "गिटहब": {},
+	"कोड": {}, "टेस्ट": {}, "टेस्ट्स": {}, "बिल्ड": {}, "फिक्स": {}, "पुश": {}, "कमिट": {}, "बग": {}, "बग्स": {},
+	"लैपटॉप": {}, "फोन": {}, "मोबाइल": {}, "स्क्रीन": {}, "ऑफिस": {},
+	"प्रोडक्शन": {}, "डिप्लॉय": {}, "डेप्लॉय": {}, "मर्ज": {}, "रिक्वेस्ट": {},
+	"अपलोड": {}, "डाउनलोड": {}, "बैकअप": {}, "अपडेट": {}, "अपडेट्स": {}, "फोकस": {},
+	"मिनट": {}, "मिनट्स": {}, "मिनूट्स": {}, "सेकंड": {}, "सेकंड्स": {}, "मिलीसेकंड": {}, "मिलीसेकंड्स": {},
+	"क्लाइंट": {}, "क्लाइन्ट": {}, "बजट": {}, "जिम": {}, "स्टैंडअप": {},
+	"प्रेजेंटेशन": {}, "ज़ूम": {}, "डॉकर": {}, "कंटेनर": {}, "सर्वर": {},
+	"डाटाबेस": {}, "डेटाबेस": {}, "ब्रांच": {}, "इश्यू": {}, "रिलीज़": {}, "डिज़ाइन": {},
+	"फ़ीचर": {}, "फीचर": {}, "प्रोजेक्ट": {}, "टीम": {}, "रिव्यू": {},
+	"सॉरी": {}, "प्लीज़": {}, "प्लीज": {}, "थैंक्स": {}, "थैंक्यू": {}, "हैलो": {}, "हेलो": {},
+	"ब्राउज़र": {}, "टैब": {}, "टाइम": {},
+}
+
+func hasUnmistakableEnglishLoanword(text string) bool {
+	for _, tok := range strings.Fields(text) {
+		_, core, _ := splitPunct(tok)
+		if _, ok := englishLoanwordsInDeva[core]; ok {
 			return true
 		}
 	}
@@ -167,7 +236,8 @@ func romanizeDevaWord(word string) string {
 					i++
 					prevEmittedVowel = true
 				} else if next == 'ं' || next == 'ँ' {
-					b.WriteString("an")
+					b.WriteByte('a')
+					b.WriteByte(nasalLetterForNext(runes, i+1))
 					i++
 					prevEmittedVowel = false
 				} else if next != 'ः' && i < len(runes)-1 && shouldKeepSchwa(runes, i, prevEmittedVowel) {
@@ -212,7 +282,8 @@ func romanizeDevaWord(word string) string {
 					continue
 				}
 				if next == 'ं' || next == 'ँ' {
-					b.WriteString("an")
+					b.WriteByte('a')
+					b.WriteByte(nasalLetterForNext(runes, i+1))
 					i++
 					prevEmittedVowel = false
 					continue
@@ -234,7 +305,7 @@ func romanizeDevaWord(word string) string {
 		}
 
 		if r == 'ं' || r == 'ँ' {
-			b.WriteByte('n')
+			b.WriteByte(nasalLetterForNext(runes, i))
 			prevEmittedVowel = false
 			continue
 		}
@@ -276,9 +347,9 @@ func shouldKeepSchwa(runes []rune, i int, prevEmittedVowel bool) bool {
 	if i == 0 && i+1 == len(runes)-1 {
 		return true
 	}
-	// Word-final consonant cluster is NOT formed if C(i) is preceded by a vowel
-	// and followed by a single bare final C(i+1) -> keep 'a' ("shayad", "galat", "samay").
-	if i+1 == len(runes)-1 && prevEmittedVowel {
+	// Word-final consonant cluster is NOT formed if C(i) follows a vowel or nasalized vowel
+	// and is followed by a single bare final C(i+1) -> keep 'a' ("shayad", "galat", "sambhav", "jangal").
+	if i+1 == len(runes)-1 && (prevEmittedVowel || (i > 0 && (runes[i-1] == 'ं' || runes[i-1] == 'ँ'))) {
 		return true
 	}
 	//VC2C3+V: if C(i) follows an emitted vowel AND next C(i+1) has its own vowel/matra/nasal,

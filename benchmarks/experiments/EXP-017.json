@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "experiment_id": "EXP-017",
+  "title": "Sticky multi-chunk Auto Hindi fast path, responsive pause segmentation, Hindi morphology normalization, and meaning-safe post-processing",
+  "status": "completed",
+  "decision": "accepted",
+  "problem": "Multi-chunk Auto Hindi repeated redundant Qwen3-0.6B probes per chunk (+1.5s on 36s clips), 750ms pause thresholds stalled background chunking during natural pauses, Devanagari chandrabindu and oblique forms lowered Hindi scores, ITN lacked 3-part versions and multi-token emails, and self-correction cleanup could trim valid phrases starting with 'What I mean'.",
+  "hypothesis": "Passing prior-chunk Hindi continuity to skip redundant 0.6B probes on sustained Auto Hindi chunks, tuning dictationPauseSamples to 500ms while preserving 14s long-piece grouping, expanding safe Devanagari/ITN/tech normalization, and protecting valid phrases in cleanup.go will cut Auto Hindi and paced stop-to-final latency while improving Hindi and English accuracy.",
+  "baseline_ref": "Clean f73924a (release-e9d1, studio 81.56s Hindi reference)",
+  "candidate_ref": "feature/transcription-optimization uncommitted working tree (verified_dirty)",
+  "changed_variables": [
+    "sticky_auto_hi_17b_fastpath",
+    "pause_segmenter_500ms_threshold",
+    "live_preview_fast_model_guard",
+    "hindi_chandrabindu_oblique_normalization",
+    "itn_versions_decimals_emails_techwords",
+    "cleanup_meaning_preservation_guards"
+  ],
+  "dataset_and_hardware": "81.56s studio Hindi recording (.testvoices/hindi-test1.wav, private), just eval, robustness-core Auto, and release-0d3e on 36 GiB M4 Max",
+  "run_ids": [
+    "20261215T170219Z-f73924a-quick-0267",
+    "20261215T170248Z-f73924a-targeted-9caf",
+    "20261215T170308Z-f73924a-release-0d3e"
+  ],
+  "results_summary": "Auto [en,hi,hinglish] on rob-hi-long-40s improved from ~9,548 ms pre-Phase C to 8,022.8 ms (~16% faster) in 0854 and 5,094.8 ms HI median in 9caf. Private 81.56s Hindi improved from 11.64% raw NFC WER (17/146 edits) to 8.90% final NormWER (13/146 edits) at 12,960.9 ms unpaced. Paced rob-hi-long-40s and en-hi finalized at 1,527.2 ms median (0.00% WER). English Stop p50 held at 71.7 ms fixed (109.1 ms overall, -3.4%) with 0 meaning alterations.",
+  "rationale": "Combines zero-loss Hindi nasal and agreement cleanup with safe streaming overlap and strict live-preview latency isolation.",
+  "limitations": "Tests beyond small local fixtures require larger external multi-speaker Hindi and accented English corpora once provisioned."
+}

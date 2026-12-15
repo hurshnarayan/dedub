@@ -59,6 +59,12 @@ func TestApplyTechWords(t *testing.T) {
 			lang: "es",
 			want: "la api esta lista",
 		},
+		{
+			name: "ml and infra tech terms",
+			in:   "deploy pytorch and onnx on kubernetes with postgresql, graphql, grpc, swift ui, openai, and chat gpt",
+			lang: "en",
+			want: "deploy PyTorch and ONNX on Kubernetes with PostgreSQL, GraphQL, gRPC, SwiftUI, OpenAI, and ChatGPT",
+		},
 	}
 
 	for _, tc := range cases {

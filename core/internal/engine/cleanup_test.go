@@ -18,6 +18,9 @@ func TestCleanDisfluenciesAndScriptGuards(t *testing.T) {
 		{"hindi_clause_echo", "तुम कैसे हो? तुम कैसे हो? कल तुम कैसे थे?", "hi", "तुम कैसे हो? कल तुम कैसे थे?"},
 		{"hindi_hesitation_strip", "उम कल कल मिलते हैं", "hi", "कल मिलते हैं"},
 		{"hindi_keeps_reduplication", "बहुत बहुत धन्यवाद", "hi", "बहुत बहुत धन्यवाद"},
+		{"english_keeps_longer_repetition", "Check the pipeline logs before merging. Open YouTube and search for recent coding videos. Check the pipeline logs before merging. Open YouTube and search for recent coding videos.", "en", "Check the pipeline logs before merging. Open YouTube and search for recent coding videos. Check the pipeline logs before merging. Open YouTube and search for recent coding videos."},
+		{"english_keeps_what_i_mean", "What I mean is the model works.", "en", "What I mean is the model works."},
+		{"english_keeps_had_had", "If he had had time, he would have helped.", "en", "If he had had time, he would have helped."},
 		{"hinglish_self_correction", "Dinner kal, nahi wait, aaj rakhte hain", "hinglish", "Dinner aaj rakhte hain"},
 	}
 	for _, tc := range tests {

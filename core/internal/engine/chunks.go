@@ -13,7 +13,7 @@ const (
 	maxOfflineSamples = maxOfflineSeconds * SampleRate
 
 	dictationMinPieceSamples  = 5 * SampleRate
-	dictationPauseSamples     = SampleRate * 750 / 1000
+	dictationPauseSamples     = SampleRate * 500 / 1000
 	dictationLongPieceSamples = 14 * SampleRate
 	dictationLongPauseSamples = SampleRate * 350 / 1000
 	dictationMaxPieceSamples  = maxOfflineSamples
@@ -125,19 +125,10 @@ func queuedTailPieces(samples []float32, start int, cuts []int) [][]float32 {
 	return pieces
 }
 
-// SplitAtQuietMidpoints splits long waveforms (> maxSec) at the longest
-// quiet frame valleys near targetSec without clipping onset or offset phonemes.
-func SplitAtQuietMidpoints(samples []float32, maxSec, targetSec float64) [][]float32 {
-	maxSamp := int(maxSec * float64(SampleRate))
-	if len(samples) <= maxSamp || maxSamp <= 0 {
-		return [][]float32{samples}
-	}
-	targetSamp := int(targetSec * float64(SampleRate))
-	minSamp := 4 * SampleRate
-
+func computeQuietFrameThreshold(samples []float32) ([]float64, float64) {
 	nFrames := len(samples) / FrameSamples
 	if nFrames == 0 {
-		return [][]float32{samples}
+		return nil, -52.0
 	}
 	rmsDB := make([]float64, nFrames)
 	for f := 0; f < nFrames; f++ {
@@ -155,10 +146,31 @@ func SplitAtQuietMidpoints(samples []float32, maxSec, targetSec float64) [][]flo
 	}
 	sorted := append([]float64(nil), rmsDB...)
 	sort.Float64s(sorted)
-	floor := sorted[int(float64(len(sorted))*0.15)]
+	floor := sorted[int(float64(len(sorted))*0.03)]
 	quietThresh := floor + 10.0
 	if quietThresh < -52.0 {
 		quietThresh = -52.0
+	}
+	if quietThresh > -32.0 {
+		quietThresh = -32.0
+	}
+	return rmsDB, quietThresh
+}
+
+// SplitAtQuietMidpoints splits long waveforms (> maxSec) at the longest
+// quiet frame valleys near targetSec without clipping onset or offset phonemes.
+func SplitAtQuietMidpoints(samples []float32, maxSec, targetSec float64) [][]float32 {
+	maxSamp := int(maxSec * float64(SampleRate))
+	if len(samples) <= maxSamp || maxSamp <= 0 {
+		return [][]float32{samples}
+	}
+	targetSamp := int(targetSec * float64(SampleRate))
+	minSamp := 4 * SampleRate
+
+	rmsDB, quietThresh := computeQuietFrameThreshold(samples)
+	nFrames := len(rmsDB)
+	if nFrames == 0 {
+		return [][]float32{samples}
 	}
 
 	findQuiet := func(loF, hiF int) (int, int) {
@@ -207,6 +219,98 @@ func SplitAtQuietMidpoints(samples []float32, maxSec, targetSec float64) [][]flo
 		chunks = append(chunks, samples[start:])
 	}
 	return chunks
+}
+
+// FindBestPauseSplit locates the longest quiet pause inside
+// [minMarginSamples, len(samples)-minMarginSamples] of at least 120ms so mixed-language
+// chunks can be split cleanly between utterances without clipping speech.
+func FindBestPauseSplit(samples []float32, minMarginSamples int) (int, bool) {
+	if len(samples) <= minMarginSamples*2+FrameSamples*6 {
+		return 0, false
+	}
+	rmsDB, quietThresh := computeQuietFrameThreshold(samples)
+	nFrames := len(rmsDB)
+	if nFrames == 0 {
+		return 0, false
+	}
+
+	loF := minMarginSamples / FrameSamples
+	hiF := (len(samples) - minMarginSamples) / FrameSamples
+	if hiF >= nFrames {
+		hiF = nFrames - 1
+	}
+	bestMid, bestRun := -1, 0
+	run := 0
+	for f := loF; f <= hiF; f++ {
+		if rmsDB[f] <= quietThresh {
+			run++
+			if run > bestRun {
+				bestRun = run
+				bestMid = (f - run/2) * FrameSamples
+			}
+		} else {
+			run = 0
+		}
+	}
+	// Require at least 6 quiet 20ms frames (120ms) to avoid mid-word splits.
+	if bestRun < 6 || bestMid <= minMarginSamples || bestMid >= len(samples)-minMarginSamples {
+		return 0, false
+	}
+	return bestMid, true
+}
+
+// SplitAtPauses splits samples longer than maxClauseSamples at quiet pauses of
+// at least minPauseFrames (20ms frames) while keeping every resulting clause at
+// least minPieceSamples long (falling back to SplitAtQuietMidpoints if needed).
+func SplitAtPauses(samples []float32, minPieceSamples, minPauseFrames, maxClauseSamples int) [][]float32 {
+	if len(samples) <= maxClauseSamples || minPieceSamples <= 0 || minPauseFrames <= 0 {
+		return [][]float32{samples}
+	}
+	rmsDB, quietThresh := computeQuietFrameThreshold(samples)
+	nFrames := len(rmsDB)
+	if nFrames == 0 {
+		return [][]float32{samples}
+	}
+	var cuts []int
+	lastCut := 0
+	run := 0
+	for f := 0; f < nFrames; f++ {
+		if rmsDB[f] <= quietThresh {
+			run++
+			continue
+		}
+		if run >= minPauseFrames {
+			mid := (f - run/2) * FrameSamples
+			if mid-lastCut >= minPieceSamples && len(samples)-mid >= minPieceSamples {
+				cuts = append(cuts, mid)
+				lastCut = mid
+			}
+		}
+		run = 0
+	}
+	if len(cuts) == 0 {
+		return SplitAtQuietMidpoints(samples, float64(maxClauseSamples)/float64(SampleRate), 10)
+	}
+	var out [][]float32
+	start := 0
+	for _, cut := range cuts {
+		piece := samples[start:cut]
+		if len(piece) > maxOfflineSamples {
+			out = append(out, SplitAtQuietMidpoints(piece, maxOfflineSeconds, 14)...)
+		} else {
+			out = append(out, piece)
+		}
+		start = cut
+	}
+	if start < len(samples) {
+		tail := samples[start:]
+		if len(tail) > maxOfflineSamples {
+			out = append(out, SplitAtQuietMidpoints(tail, maxOfflineSeconds, 14)...)
+		} else {
+			out = append(out, tail)
+		}
+	}
+	return out
 }
 
 // TrimChunkEdges removes excessive leading and trailing quiet room audio from

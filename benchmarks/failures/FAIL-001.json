@@ -2,21 +2,24 @@
   "schema_version": 1,
   "failure_id": "FAIL-001",
   "title": "Whisper Turbo auto-mode drops opening 3.5s Hinglish phrase before 16s English speech",
-  "status": "open",
+  "status": "resolved",
   "severity": "high",
   "category": "missing_beginning",
   "origin_layer": "routing",
   "first_affected_version": "v0.10.0",
-  "run_id": "20261214T234421Z-2cc51b3-targeted-49fe",
+  "fixed_version": "v0.10.0-unreleased",
+  "run_id": "20261215T165618Z-f73924a-release-8925",
   "recording_id": "rob-fail001-hinglish-en",
   "config_id": "cfg-auto-en_hi_hinglish-auto-unpaced",
-  "observed_behavior": "Both historical composite runs (19.5s chunk) and tracked Auto [en,hi,hinglish] execution on rob-fail001-hinglish-en (14.55% NormWER, 8/55 word edits, 5809.2 ms stop-to-final) trigger missing_beginning and language_routing_failure on opening code-switched Hinglish speech before sustained English.",
+  "observed_behavior": "Resolved on feature/transcription-optimization (verified_dirty pending commit): rob-fail001-hinglish-en now preserves the full opening Hinglish phrase and all 47 trailing English words cleanly, dropping NormWER from 14.55% (8/55 edits, 5809.2 ms, LID 0/1 in 49fe/f32c) to 1.82% (1/55 US/UK spelling difference dishonored vs DISHONOURED, 3461.0 ms unpaced / 516.8 ms paced fixed-hinglish, LID 1/1 in b3fd and 8925).",
   "expected_behavior": "Preserve opening Hinglish speech as well as subsequent English segments with accurate language detection.",
   "supporting_evidence": [
     "benchmarks/releases/v0.10.0-stabilization/hist-v0.10.0-queued-fix-long-controls/summary.json",
     "benchmarks/datasets/manifests/robustness-core.jsonl",
-    "run:20261214T234421Z-2cc51b3-targeted-49fe"
+    "run:20261214T234421Z-2cc51b3-targeted-49fe",
+    "run:20261215T164624Z-f73924a-targeted-b3fd",
+    "run:20261215T165618Z-f73924a-release-8925"
   ],
-  "suspected_cause": "English-dominated long chunks commit language identification to English and drop or misroute opening code-switched Hindi tokens.",
+  "resolution": "Replaced prefix-only 3s Auto probing with head/tail multi-window detection, FindBestPauseSplit clause splitting, continuous mixed-language decoding via decodeMixedMultilingual, and Hinglish clause splitting with pure-English Parakeet routing and anti-translation rescue.",
   "regression_fixture": "tests/robustness/hinglish_opening_switch_fail001.wav"
 }

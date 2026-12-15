@@ -108,12 +108,18 @@ type chunkJob struct {
 	samples []float32
 }
 
+type langSegment struct {
+	text string
+	lang string
+}
+
 type chunkResult struct {
 	index    int
 	start    int
 	end      int
 	text     string
 	lang     string
+	segments []langSegment
 	fellBack bool
 	unheard  bool
 }
@@ -979,6 +985,7 @@ func (t *Transcriber) newChunkSession() *chunkSession {
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
+		hiStreak := 0
 		for job := range s.jobs {
 			if s.cancelled.Load() {
 				return
@@ -998,15 +1005,26 @@ func (t *Transcriber) newChunkSession() *chunkSession {
 			trimmed, heard := t.vad.TrimWhisperEdges(NormalizeSpeech(job.samples))
 			text := ""
 			lang := NormalizeLanguageCode(language)
+			var segs []langSegment
 			fellBack := false
 			if len(trimmed) >= minCommitSamples {
 				if strings.EqualFold(strings.TrimSpace(language), "auto") {
-					text, lang, fellBack = t.decodeAutoConstrained(trimmed, nil)
+					segs, lang, fellBack = t.decodeAutoConstrainedSegmentsWithHint(trimmed, nil, 0, hiStreak > 0)
+					text = joinSegmentTexts(segs)
+					if lang == "hi" && strings.TrimSpace(text) != "" {
+						hiStreak++
+					} else {
+						hiStreak = 0
+					}
 				} else {
 					text, _ = t.decodeCommitIn(trimmed, language, nil)
 				}
 				text = DropSilencePhrase(!heard, text)
 				text = StripStageTags(text)
+				if len(segs) > 0 {
+					segs = cleanSegmentsSilenceAndTags(segs, !heard)
+					text = joinSegmentTexts(segs)
+				}
 			}
 			trimmedText := strings.TrimSpace(text)
 			if m := t.metrics.Load(); m != nil && m.trace {
@@ -1029,6 +1047,7 @@ func (t *Transcriber) newChunkSession() *chunkSession {
 				end:      job.end,
 				text:     trimmedText,
 				lang:     lang,
+				segments: segs,
 				fellBack: fellBack,
 				unheard:  !heard,
 			})
@@ -1750,123 +1769,142 @@ func (t *Transcriber) decodeWhisperWithCap(samples []float32, langOpt, maxTokPer
 	return strings.TrimSpace(r.Text), lang
 }
 
+func joinSegmentTexts(segs []langSegment) string {
+	var parts []string
+	for _, s := range segs {
+		if t := strings.TrimSpace(s.text); t != "" {
+			parts = append(parts, t)
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
+func cleanSegmentsSilenceAndTags(segs []langSegment, unheard bool) []langSegment {
+	out := make([]langSegment, 0, len(segs))
+	for _, s := range segs {
+		txt := strings.TrimSpace(StripStageTags(DropSilencePhrase(unheard, s.text)))
+		if txt == "" {
+			continue
+		}
+		out = append(out, langSegment{text: txt, lang: s.lang})
+	}
+	return out
+}
+
+func summarizeSegmentLang(segs []langSegment, fallback string) string {
+	hasEn := false
+	hasHi := false
+	hasHinglish := false
+	first := ""
+	counts := make(map[string]int)
+	bestLang := ""
+	bestCount := 0
+	for _, s := range segs {
+		if strings.TrimSpace(s.text) == "" {
+			continue
+		}
+		norm := NormalizeLanguageCode(s.lang)
+		if norm == "" || norm == "auto" {
+			continue
+		}
+		if first == "" {
+			first = norm
+		}
+		switch norm {
+		case "en":
+			hasEn = true
+		case "hi":
+			hasHi = true
+		case "hinglish":
+			hasHinglish = true
+		}
+		counts[norm]++
+		if counts[norm] > bestCount {
+			bestCount = counts[norm]
+			bestLang = norm
+		}
+	}
+	if hasHinglish {
+		return "hinglish"
+	}
+	if hasHi && hasEn {
+		return "hi"
+	}
+	if bestLang != "" {
+		return bestLang
+	}
+	if first != "" {
+		return first
+	}
+	return fallback
+}
+
 func (t *Transcriber) decodeAutoConstrained(samples []float32, preview *liveSession) (string, string, bool) {
+	segs, lang, fellBack := t.decodeAutoConstrainedSegments(samples, preview, 0)
+	return joinSegmentTexts(segs), lang, fellBack
+}
+
+func (t *Transcriber) decodeAutoConstrainedSegments(samples []float32, preview *liveSession, depth int) ([]langSegment, string, bool) {
+	return t.decodeAutoConstrainedSegmentsWithHint(samples, preview, depth, false)
+}
+
+func (t *Transcriber) decodeAutoConstrainedSegmentsWithHint(samples []float32, preview *liveSession, depth int, preferHiDirect bool) ([]langSegment, string, bool) {
 	if len(samples) < minCommitSamples || preview.stopped() {
-		return "", "", false
+		return nil, "", false
 	}
 	allowed := t.autoLang.Allowed()
 	if len(allowed) == 1 {
 		txt, _ := t.decodeCommitIn(samples, allowed[0], preview)
-		return txt, allowed[0], false
+		if strings.TrimSpace(txt) == "" {
+			return nil, allowed[0], false
+		}
+		return []langSegment{{text: txt, lang: allowed[0]}}, allowed[0], false
 	}
 	models := t.availableCommitModels(preview)
 	if len(allowed) >= 2 && AllParakeetEuropean(allowed) && models.parakeet {
 		rawLang := t.detectSpokenLanguage(samples, preview)
 		resolved, _, fellBack := t.autoLang.Resolve(rawLang)
 		txt, _ := t.decodeCommitIn(samples, resolved, preview)
-		return txt, resolved, fellBack
+		if strings.TrimSpace(txt) == "" {
+			return nil, resolved, fellBack
+		}
+		return []langSegment{{text: txt, lang: resolved}}, resolved, fellBack
 	}
 
-	// For multilingual sets including Hindi, Hinglish, or Asian scripts, prefer
-	// Qwen3-ASR when present on disk: it avoids Whisper's Urdu/Spanish/Cyrillic
-	// script drift and transcribes Indian English and Hindi accurately in ~200ms.
-	if models.qwen {
-		// On utterances > 3.5s, probe only the first 3.0s with 0.6B for fast
-		// language identification whenever we will route to Parakeet or 1.7B anyway.
-		probe := samples
-		probedPrefix := false
-		if len(samples) > 3*SampleRate+SampleRate/2 {
-			probe = samples[:3*SampleRate]
-			probedPrefix = true
+	if preferHiDirect && preview == nil && depth == 0 && models.qwenHi && slicesContains(allowed, "hi") {
+		hiClean := stripDisallowedScriptTokens(t.decodeQwen3Hindi(samples, preview), allowed)
+		if containsDevanagari(hiClean) {
+			if segs, lang, ok := t.acceptQwenHiResult(hiClean, allowed); ok {
+				return segs, lang, false
+			}
 		}
-		if qTxt := t.decodeQwen3(probe, preview); qTxt != "" {
-			qTxt = stripDisallowedScriptTokens(qTxt, allowed)
-			if qLang := inferQwenAutoLang(qTxt, allowed); qLang != "" && !hasScriptMismatch(qTxt, qLang) {
-				if (qLang == "hi" || qLang == "hinglish") && models.qwenHi {
-					hiClean := stripDisallowedScriptTokens(t.decodeQwen3Hindi(samples, preview), allowed)
-					if hiClean != "" && !hasScriptMismatch(hiClean, qLang) {
-						qTxt = hiClean
-					} else if probedPrefix {
-						// The prefix identifies a language. A rejected commit
-						// must retry the full piece before it can return text.
-						qTxt = stripDisallowedScriptTokens(t.decodeQwen3(samples, preview), allowed)
-					}
-				} else if qLang == "hi" && probedPrefix {
-					qTxt = stripDisallowedScriptTokens(t.decodeQwen3(samples, preview), allowed)
-				} else if IsParakeetEuropean(qLang) {
-					if pTxt, ok := t.tryParakeet(samples, qLang, preview); ok {
-						return pTxt, qLang, false
-					}
-					if probedPrefix {
-						qTxt = stripDisallowedScriptTokens(t.decodeQwen3(samples, preview), allowed)
-					}
-				} else if probedPrefix {
-					qTxt = stripDisallowedScriptTokens(t.decodeQwen3(samples, preview), allowed)
-				}
-				if qTxt != "" && !hasScriptMismatch(qTxt, qLang) {
-					if qLang == "hinglish" {
-						qTxt = TransliterateDevanagariToHinglish(qTxt)
-					}
-					return qTxt, qLang, false
-				}
-			}
-			// If Qwen3 emitted unexpected script while Hindi is allowed, re-decode forced Hindi cleanly.
-			if (hasUnexpectedArabic(qTxt, "hi") || qTxt == "") && slicesContains(allowed, "hi") {
-				hiTxt, _ := t.decodeWhisperRaw(samples, "hi", preview)
-				hiTxt = stripDisallowedScriptTokens(hiTxt, allowed)
-				if hiTxt != "" && !hasScriptMismatch(hiTxt, "hi") {
-					return hiTxt, "hi", false
-				}
-			}
-		} else if probedPrefix {
-			if fullTxt := stripDisallowedScriptTokens(t.decodeQwen3(samples, preview), allowed); fullTxt != "" {
-				if qLang := inferQwenAutoLang(fullTxt, allowed); qLang != "" && !hasScriptMismatch(fullTxt, qLang) {
-					if IsParakeetEuropean(qLang) {
-						if pTxt, ok := t.tryParakeet(samples, qLang, preview); ok {
-							return pTxt, qLang, false
-						}
-					}
-					if (qLang == "hi" || qLang == "hinglish") && models.qwenHi {
-						if hiTxt := stripDisallowedScriptTokens(t.decodeQwen3Hindi(samples, preview), allowed); hiTxt != "" && !hasScriptMismatch(hiTxt, qLang) {
-							fullTxt = hiTxt
-						}
-					}
-					if qLang == "hinglish" {
-						return TransliterateDevanagariToHinglish(fullTxt), "hinglish", false
-					}
-					return fullTxt, qLang, false
-				}
-			}
+	}
+
+	if models.qwen {
+		if segs, lang, fellBack, handled := t.decodeQwenAutoSegments(samples, allowed, models, preview, depth); handled {
+			return segs, lang, fellBack
 		}
 	}
 
 	// Fallback when Qwen3-ASR is unavailable (e.g., compact tier): let
-	// Whisper Large v3 Turbo detect and decode directly in one pass. Never run
-	// the weaker 80-mel whisper-small SLID to override a confident in-list match;
-	// consult SLID only when Turbo picks an out-of-list language, produces a
-	// script mismatch, or yields empty output.
+	// Whisper Large v3 Turbo detect and decode directly in one pass.
 	text, heardLang := t.decodeWhisperRaw(samples, "", preview)
 	resolved, opt, fellBack := t.autoLang.Resolve(heardLang)
 
-	// If Whisper labeled pure ASCII English text as "hi", align resolved tag with
-	// the script actually emitted when English is allowed so we never lock Hindi
-	// fallback on an English utterance.
 	if resolved == "hi" && slicesContains(allowed, "en") && hasOnlyLatinLetters(text) {
-		if pTxt, ok := t.tryParakeet(samples, "en", preview); ok {
-			return pTxt, "en", false
+		if pTxt, ok, _ := t.tryParakeetChecked(samples, "en", preview); ok {
+			return []langSegment{{text: pTxt, lang: "en"}}, "en", false
 		}
-		return text, "en", false
+		return []langSegment{{text: text, lang: "en"}}, "en", false
 	}
 
 	remapped := resolved != "" && resolved != heardLang
 	scriptMismatch := text != "" && hasScriptMismatch(text, resolved)
 
-	// Any cross-language remap (such as Urdu -> Hindi) must always re-decode
-	// in the resolved target language so Arabic/Urdu script never leaks into Hindi.
 	if remapped && opt != "" {
 		redecoded, _ := t.decodeCommitIn(samples, opt, preview)
 		if redecoded != "" && !hasScriptMismatch(redecoded, resolved) {
-			return redecoded, resolved, false
+			return []langSegment{{text: redecoded, lang: resolved}}, resolved, false
 		}
 	}
 
@@ -1876,7 +1914,7 @@ func (t *Transcriber) decodeAutoConstrained(samples []float32, preview *liveSess
 			if !sFell && sResolved != "" {
 				redecoded, _ := t.decodeCommitIn(samples, sOpt, preview)
 				if redecoded != "" && !hasScriptMismatch(redecoded, sResolved) {
-					return redecoded, sResolved, false
+					return []langSegment{{text: redecoded, lang: sResolved}}, sResolved, false
 				}
 			}
 		}
@@ -1884,23 +1922,238 @@ func (t *Transcriber) decodeAutoConstrained(samples []float32, preview *liveSess
 
 	if !fellBack && !scriptMismatch && !remapped && resolved != "" {
 		if IsParakeetEuropean(resolved) && !strings.EqualFold(resolved, "hinglish") {
-			if pTxt, ok := t.tryParakeet(samples, resolved, preview); ok {
-				return pTxt, resolved, false
+			if pTxt, ok, ran := t.tryParakeetChecked(samples, resolved, preview); ran {
+				if ok {
+					return []langSegment{{text: pTxt, lang: resolved}}, resolved, false
+				}
+				return nil, resolved, false
 			}
 		}
-		return text, resolved, false
+		return []langSegment{{text: text, lang: resolved}}, resolved, false
 	}
 	if opt != "" || resolved != "" {
 		redecoded, _ := t.decodeCommitIn(samples, opt, preview)
 		if redecoded != "" && !hasScriptMismatch(redecoded, resolved) {
-			return redecoded, resolved, fellBack || scriptMismatch
+			return []langSegment{{text: redecoded, lang: resolved}}, resolved, fellBack || scriptMismatch
 		}
-		// Never return text with a mismatched script (such as Arabic/Urdu for Hindi).
 		if hasScriptMismatch(text, resolved) {
-			return "", resolved, true
+			return nil, resolved, true
 		}
 	}
-	return text, resolved, fellBack
+	if strings.TrimSpace(text) == "" {
+		return nil, resolved, fellBack
+	}
+	return []langSegment{{text: text, lang: resolved}}, resolved, fellBack
+}
+
+func (t *Transcriber) decodeQwenAutoSegments(samples []float32, allowed []string, models commitModelAvailability, preview *liveSession, depth int) ([]langSegment, string, bool, bool) {
+	probe := samples
+	probedPrefix := false
+	if len(samples) > 3*SampleRate+SampleRate/2 {
+		probe = samples[:3*SampleRate]
+		probedPrefix = true
+	}
+
+	headRaw := t.decodeQwen3(probe, preview)
+	headTxt := stripDisallowedScriptTokens(headRaw, allowed)
+	headLang := inferQwenAutoLang(headTxt, allowed)
+
+	// On non-provisional chunks where a European-only decoder might drop trailing
+	// Hindi (>= 4.5s) or long >= 10s chunks may switch into English, check tail
+	// (and midpoint on >= 12s European chunks) so switches are never overridden.
+	needTailProbe := preview == nil && probedPrefix &&
+		((IsParakeetEuropean(headLang) && len(samples) >= 4*SampleRate+SampleRate/2) ||
+			((headLang == "hinglish" || (headLang == "hi" && slicesContains(allowed, "hinglish"))) && len(samples) >= 10*SampleRate))
+	if needTailProbe {
+		tailStart := len(samples) - 2*SampleRate
+		tailTxt := stripDisallowedScriptTokens(t.decodeQwen3(samples[tailStart:], preview), allowed)
+		tailLang := inferQwenAutoLang(tailTxt, allowed)
+
+		midLang := ""
+		if IsParakeetEuropean(headLang) && len(samples) >= 12*SampleRate && headLang == tailLang {
+			midStart := len(samples)/2 - SampleRate
+			midTxt := stripDisallowedScriptTokens(t.decodeQwen3(samples[midStart:midStart+2*SampleRate], preview), allowed)
+			midLang = inferQwenAutoLang(midTxt, allowed)
+		}
+
+		switchDetected := (headLang != "" && tailLang != "" && headLang != tailLang) ||
+			(midLang != "" && headLang != "" && midLang != headLang)
+		if switchDetected {
+			if depth < 2 {
+				if splitAt, ok := FindBestPauseSplit(samples, SampleRate*3/2); ok {
+					left := TrimChunkEdges(samples[:splitAt])
+					right := TrimChunkEdges(samples[splitAt:])
+					if len(left) >= minCommitSamples && len(right) >= minCommitSamples {
+						lSegs, _, lFell := t.decodeAutoConstrainedSegments(left, nil, depth+1)
+						rSegs, _, rFell := t.decodeAutoConstrainedSegments(right, nil, depth+1)
+						combined := append(lSegs, rSegs...)
+						if len(combined) > 0 {
+							return combined, summarizeSegmentLang(combined, headLang), lFell || rFell, true
+						}
+					}
+				}
+			}
+			// Continuous switch without a quiet pause: decode with a multilingual model, never Parakeet.
+			if segs, lang, ok := t.decodeMixedMultilingual(samples, allowed, models, headLang, tailLang, midLang, preview); ok {
+				return segs, lang, false, true
+			}
+		}
+	}
+
+	if headTxt != "" && headLang != "" && !hasScriptMismatchForAllowed(headTxt, headLang, allowed) {
+		if headLang == "hinglish" {
+			txt, _ := t.decodeHinglish(samples, preview)
+			txt = stripDisallowedScriptTokens(txt, allowed)
+			if txt != "" {
+				txt = TransliterateDevanagariToHinglish(txt)
+				return []langSegment{{text: txt, lang: "hinglish"}}, "hinglish", false, true
+			}
+		}
+		if headLang == "hi" && models.qwenHi {
+			hiClean := stripDisallowedScriptTokens(t.decodeQwen3Hindi(samples, preview), allowed)
+			if segs, lang, ok := t.acceptQwenHiResult(hiClean, allowed); ok {
+				return segs, lang, false, true
+			}
+		}
+		if headLang == "hi" && probedPrefix {
+			fullClean := stripDisallowedScriptTokens(t.decodeQwen3(samples, preview), allowed)
+			if segs, lang, ok := t.acceptQwenHiResult(fullClean, allowed); ok {
+				return segs, lang, false, true
+			}
+		}
+		if IsParakeetEuropean(headLang) {
+			if pTxt, ok, ran := t.tryParakeetChecked(samples, headLang, preview); ran {
+				if ok {
+					return []langSegment{{text: pTxt, lang: headLang}}, headLang, false, true
+				}
+				return nil, headLang, false, true
+			}
+		}
+		outTxt := headTxt
+		if probedPrefix {
+			outTxt = stripDisallowedScriptTokens(t.decodeQwen3(samples, preview), allowed)
+		}
+		if outTxt != "" && !hasScriptMismatchForAllowed(outTxt, headLang, allowed) {
+			if headLang == "hinglish" {
+				outTxt = TransliterateDevanagariToHinglish(outTxt)
+			}
+			return []langSegment{{text: outTxt, lang: headLang}}, headLang, false, true
+		}
+	}
+
+	// If 0.6B probe emitted Arabic/Urdu or empty while Hindi is allowed, prefer 1.7B before Whisper.
+	// Never force Whisper on sub-1s empty segments where Qwen already heard no speech.
+	if (hasUnexpectedArabic(headTxt, "hi") || headTxt == "") && slicesContains(allowed, "hi") {
+		if models.qwenHi {
+			hiClean := stripDisallowedScriptTokens(t.decodeQwen3Hindi(samples, preview), allowed)
+			if segs, lang, ok := t.acceptQwenHiResult(hiClean, allowed); ok {
+				return segs, lang, false, true
+			}
+		}
+		if hasUnexpectedArabic(headTxt, "hi") || len(samples) >= SampleRate {
+			hiTxt, _ := t.decodeWhisperRaw(samples, "hi", preview)
+			hiTxt = stripDisallowedScriptTokens(hiTxt, allowed)
+			if hiTxt != "" && !hasUnexpectedScript(hiTxt, "hi") {
+				return []langSegment{{text: hiTxt, lang: "hi"}}, "hi", false, true
+			}
+		}
+	}
+
+	if len(samples) < SampleRate && headRaw == "" {
+		return nil, "", false, true
+	}
+
+	if probedPrefix && headRaw == "" {
+		if fullTxt := stripDisallowedScriptTokens(t.decodeQwen3(samples, preview), allowed); fullTxt != "" {
+			if qLang := inferQwenAutoLang(fullTxt, allowed); qLang != "" && !hasScriptMismatchForAllowed(fullTxt, qLang, allowed) {
+				if IsParakeetEuropean(qLang) {
+					if pTxt, ok, ran := t.tryParakeetChecked(samples, qLang, preview); ran {
+						if ok {
+							return []langSegment{{text: pTxt, lang: qLang}}, qLang, false, true
+						}
+						return nil, qLang, false, true
+					}
+				}
+				if (qLang == "hi" || qLang == "hinglish") && models.qwenHi {
+					hiTxt := stripDisallowedScriptTokens(t.decodeQwen3Hindi(samples, preview), allowed)
+					if segs, lang, ok := t.acceptQwenHiResult(hiTxt, allowed); ok {
+						return segs, lang, false, true
+					}
+				}
+				if qLang == "hinglish" {
+					return []langSegment{{text: TransliterateDevanagariToHinglish(fullTxt), lang: "hinglish"}}, "hinglish", false, true
+				}
+				return []langSegment{{text: fullTxt, lang: qLang}}, qLang, false, true
+			}
+		}
+	}
+	return nil, "", false, false
+}
+
+func (t *Transcriber) acceptQwenHiResult(txt string, allowed []string) ([]langSegment, string, bool) {
+	if txt == "" || hasUnexpectedScript(txt, "hi") {
+		return nil, "", false
+	}
+	if containsDevanagari(txt) {
+		if slicesContains(allowed, "hinglish") && hasUnmistakableEnglishLoanword(txt) {
+			return []langSegment{{text: TransliterateDevanagariToHinglish(txt), lang: "hinglish"}}, "hinglish", true
+		}
+		return []langSegment{{text: txt, lang: "hi"}}, "hi", true
+	}
+	if slicesContains(allowed, "hinglish") && containsLatinLetter(txt) {
+		return []langSegment{{text: txt, lang: "hinglish"}}, "hinglish", true
+	}
+	if slicesContains(allowed, "en") && containsLatinLetter(txt) {
+		return []langSegment{{text: txt, lang: "en"}}, "en", true
+	}
+	return nil, "", false
+}
+
+func (t *Transcriber) decodeMixedMultilingual(samples []float32, allowed []string, models commitModelAvailability, headLang, tailLang, midLang string, preview *liveSession) ([]langSegment, string, bool) {
+	if slicesContains(allowed, "hinglish") && (headLang == "hinglish" || tailLang == "hinglish" || midLang == "hinglish") {
+		txt, _ := t.decodeHinglish(samples, preview)
+		txt = stripDisallowedScriptTokens(txt, allowed)
+		if txt != "" {
+			txt = TransliterateDevanagariToHinglish(txt)
+			return []langSegment{{text: txt, lang: "hinglish"}}, "hinglish", true
+		}
+	}
+	if models.qwenHi {
+		hiClean := stripDisallowedScriptTokens(t.decodeQwen3Hindi(samples, preview), allowed)
+		if hiClean != "" && !hasUnexpectedScript(hiClean, "hi") {
+			if containsDevanagari(hiClean) {
+				if slicesContains(allowed, "hinglish") && hasUnmistakableEnglishLoanword(hiClean) {
+					return []langSegment{{text: TransliterateDevanagariToHinglish(hiClean), lang: "hinglish"}}, "hinglish", true
+				}
+				return []langSegment{{text: hiClean, lang: "hi"}}, "hi", true
+			}
+			if slicesContains(allowed, "hinglish") {
+				return []langSegment{{text: hiClean, lang: "hinglish"}}, "hinglish", true
+			}
+			return []langSegment{{text: hiClean, lang: "en"}}, "en", true
+		}
+	}
+	full := stripDisallowedScriptTokens(t.decodeQwen3(samples, preview), allowed)
+	if full != "" && !hasUnexpectedScript(full, "hi") {
+		if containsDevanagari(full) {
+			return []langSegment{{text: full, lang: "hi"}}, "hi", true
+		}
+		return []langSegment{{text: full, lang: "en"}}, "en", true
+	}
+	return nil, "", false
+}
+
+func hasScriptMismatchForAllowed(text, lang string, allowed []string) bool {
+	if hasUnexpectedScript(text, lang) {
+		return true
+	}
+	if NormalizeLanguageCode(lang) == "hi" && strings.TrimSpace(text) != "" && !containsDevanagari(text) {
+		if (slicesContains(allowed, "en") || slicesContains(allowed, "hinglish")) && containsLatinLetter(text) {
+			return false
+		}
+		return true
+	}
+	return false
 }
 
 func slicesContains(list []string, target string) bool {
@@ -2050,6 +2303,11 @@ func (t *Transcriber) decodeQwen3With(samples []float32, preferLarge bool, previ
 
 func inferQwenAutoLang(text string, allowed []string) string {
 	if containsDevanagari(text) {
+		if slicesContains(allowed, "hinglish") {
+			if !slicesContains(allowed, "hi") || hasUnmistakableEnglishLoanword(text) {
+				return "hinglish"
+			}
+		}
 		if slicesContains(allowed, "hi") {
 			return "hi"
 		}
@@ -2091,8 +2349,13 @@ func inferQwenAutoLang(text string, allowed []string) string {
 }
 
 func (t *Transcriber) tryParakeet(samples []float32, lang string, preview *liveSession) (string, bool) {
+	txt, ok, _ := t.tryParakeetChecked(samples, lang, preview)
+	return txt, ok
+}
+
+func (t *Transcriber) tryParakeetChecked(samples []float32, lang string, preview *liveSession) (string, bool, bool) {
 	if !boundedOfflineInput(samples) || preview.stopped() {
-		return "", false
+		return "", false, false
 	}
 	m := t.metrics.Load()
 	var lockStart time.Time
@@ -2100,7 +2363,7 @@ func (t *Transcriber) tryParakeet(samples []float32, lang string, preview *liveS
 		lockStart = time.Now()
 	}
 	if !t.lockOfflineFor(preview) {
-		return "", false
+		return "", false, false
 	}
 	defer t.offlineMu.Unlock()
 	var lockWaitMS float64
@@ -2109,7 +2372,7 @@ func (t *Transcriber) tryParakeet(samples []float32, lang string, preview *liveS
 	}
 	parakeet := t.parakeet.loadOn(t.native, t.hw.Threads, tryNewParakeet, preview)
 	if parakeet == nil || preview.stopped() {
-		return "", false
+		return "", false, false
 	}
 	padded := t.paddedOfflineAudio(samples, 0)
 	var decodeStart time.Time
@@ -2162,10 +2425,13 @@ func (t *Transcriber) tryParakeet(samples []float32, lang string, preview *liveS
 		}, ev)
 	}
 	txt := strings.TrimSpace(r.Text)
-	if txt == "" || hasUnexpectedCyrillic(txt, lang) {
-		return "", false
+	if hasUnexpectedCyrillic(txt, lang) {
+		return "", false, false
 	}
-	return txt, true
+	if txt == "" {
+		return "", false, true
+	}
+	return txt, true, true
 }
 
 // decodeLivePreview runs fast models (0.6B / Parakeet) for streaming live
@@ -2207,6 +2473,10 @@ func (t *Transcriber) decodeLivePreview(samples []float32, language string, prev
 					}
 				}
 			}
+			// Keep live previews strictly on fast models; avoid heavy Turbo/1.7B blocking Stop().
+			if models.qwen {
+				return "", "", false
+			}
 			return t.decodeAutoConstrained(samples, preview)
 		}
 	}
@@ -2223,6 +2493,7 @@ func (t *Transcriber) decodeLivePreview(samples []float32, language string, prev
 		if qTxt := stripDisallowedScriptTokens(t.decodeQwen3(samples, preview), allowed); qTxt != "" {
 			return qTxt, norm, false
 		}
+		return "", norm, false
 	}
 	txt, _ := t.decodeCommitIn(samples, norm, preview)
 	return txt, norm, false
@@ -2243,8 +2514,15 @@ func (t *Transcriber) decodeCommitIn(samples []float32, lang string, preview *li
 		}
 	}
 	if IsParakeetEuropean(lang) {
-		if txt, ok := t.tryParakeet(samples, lang, preview); ok {
-			return txt, ""
+		if txt, ok, ran := t.tryParakeetChecked(samples, lang, preview); ran {
+			if ok {
+				return txt, ""
+			}
+			// Do not trigger fallback Qwen/Whisper loads when Parakeet cleanly
+			// returns empty on a short trailing noise span or fixed English pack.
+			if len(samples) < SampleRate || NormalizeLanguageCode(t.recordingPack) == "en" {
+				return "", ""
+			}
 		}
 	}
 	if norm == "en" && models.qwen {
@@ -2260,17 +2538,134 @@ func (t *Transcriber) decodeCommitIn(samples []float32, lang string, preview *li
 }
 
 func (t *Transcriber) decodeHinglish(samples []float32, preview *liveSession) (string, string) {
+	// For longer Hinglish chunks (> 5s), split at genuine inter-clause pauses
+	// (>= 360ms) so Whisper Turbo never locks one language across alternating
+	// Hindi/Hinglish and English sentences without breaking mid-sentence breaths.
+	if preview == nil && len(samples) > 5*SampleRate {
+		clauses := SplitAtPauses(samples, SampleRate*12/10, 14, 8*SampleRate)
+		if len(clauses) > 1 {
+			var out []string
+			for _, cl := range clauses {
+				trimmed := TrimChunkEdges(cl)
+				if len(trimmed) < minCommitSamples {
+					continue
+				}
+				vt, heard := t.vad.TrimWhisperEdges(trimmed)
+				if !heard || len(vt) < minCommitSamples {
+					continue
+				}
+				txt, _ := t.decodeHinglishClause(vt, nil, true)
+				txt = strings.TrimSpace(StripStageTags(DropSilencePhrase(!heard, txt)))
+				if txt != "" {
+					out = append(out, txt)
+				}
+			}
+			if len(out) > 0 {
+				return strings.Join(out, " "), "hinglish"
+			}
+		}
+	}
+	return t.decodeHinglishClause(samples, preview, false)
+}
+
+func (t *Transcriber) qwenSaysPureEnglish(samples []float32, preview *liveSession) (isEnglish bool, hasDeva bool) {
+	probe := samples
+	if len(samples) > 3*SampleRate+SampleRate/2 {
+		probe = samples[:3*SampleRate]
+	}
+	qTxt := stripDisallowedScriptTokens(t.decodeQwen3(probe, preview), []string{"en", "hi"})
+	if qTxt == "" {
+		return false, false
+	}
+	if containsDevanagari(qTxt) {
+		return false, true
+	}
+	if preview == nil && len(samples) >= 7*SampleRate {
+		tailTxt := stripDisallowedScriptTokens(t.decodeQwen3(samples[len(samples)-2*SampleRate:], preview), []string{"en", "hi"})
+		if containsDevanagari(tailTxt) || containsCommonHinglishLatin(tailTxt) {
+			return false, containsDevanagari(tailTxt)
+		}
+	}
+	if (hasOnlyLatinLetters(qTxt) || containsLatinLetter(qTxt)) && !containsCommonHinglishLatin(qTxt) {
+		if len(samples) < 2*SampleRate && !hasLikelyEnglishWord(qTxt) {
+			return false, false
+		}
+		return true, false
+	}
+	return false, false
+}
+
+var shortClauseEnglishMarkers = map[string]struct{}{
+	"the": {}, "a": {}, "an": {}, "is": {}, "are": {}, "was": {}, "were": {},
+	"be": {}, "been": {}, "have": {}, "has": {}, "had": {}, "do": {}, "does": {},
+	"did": {}, "can": {}, "could": {}, "will": {}, "would": {}, "should": {},
+	"this": {}, "that": {}, "these": {}, "those": {}, "with": {}, "from": {},
+	"for": {}, "and": {}, "but": {}, "not": {}, "what": {}, "where": {},
+	"when": {}, "why": {}, "how": {}, "who": {}, "which": {}, "you": {},
+	"your": {}, "my": {}, "we": {}, "they": {}, "please": {}, "thank": {},
+	"thanks": {}, "hello": {}, "good": {}, "morning": {}, "evening": {},
+	"check": {}, "open": {}, "close": {}, "send": {}, "read": {}, "write": {},
+	"make": {}, "build": {}, "test": {}, "run": {}, "start": {}, "stop": {},
+	"today": {}, "tomorrow": {}, "meeting": {}, "time": {}, "call": {}, "file": {},
+}
+
+func hasLikelyEnglishWord(text string) bool {
+	for _, tok := range strings.Fields(text) {
+		_, core, _ := splitPunct(tok)
+		if core == "" {
+			continue
+		}
+		if _, ok := shortClauseEnglishMarkers[strings.ToLower(core)]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (t *Transcriber) decodeHinglishClause(samples []float32, preview *liveSession, multiClause bool) (string, string) {
 	// Route code-switched Hinglish through Whisper Large v3 Turbo (auto language)
-	// first when a Turbo model is loaded: benchmarked at 31.9% -> ~15% WER vs
-	// Qwen3-1.7B's 36.9% WER because Turbo keeps English tech words ("Kubernetes",
-	// "API latency", "production deploy") and digits verbatim in Latin script
-	// inside Hindi sentences. Fall back to Qwen3-1.7B whenever Turbo picks an
-	// out-of-list language (e.g. Korean on short Hindi greetings) or mismatches script.
+	// first when a Turbo model is loaded, while routing pure-English clauses to
+	// Parakeet and rescuing Whisper Hindi->English translations via Qwen3-1.7B.
 	models := t.availableCommitModels(preview)
+	probedQwen := false
+	qwenDeva := false
+	if preview == nil && models.qwen && models.parakeet && (multiClause || len(samples) >= SampleRate) {
+		probedQwen = true
+		var isEng bool
+		isEng, qwenDeva = t.qwenSaysPureEnglish(samples, preview)
+		if isEng {
+			if pTxt, ok, ran := t.tryParakeetChecked(samples, "en", preview); ran {
+				if ok {
+					return pTxt, "hinglish"
+				}
+				return "", "hinglish"
+			}
+		}
+	}
+
+	// Short (<2.2s) Devanagari clauses confuse Whisper Turbo into English translations
+	// or foreign-language drift (e.g. "ko"); decoding directly via Qwen3-1.7B avoids both.
+	if probedQwen && qwenDeva && len(samples) < SampleRate*22/10 && (models.qwenHi || models.qwen) {
+		if qTxt := stripDisallowedScriptTokens(t.decodeQwen3Hindi(samples, preview), []string{"hi", "en"}); qTxt != "" && !hasUnexpectedScript(qTxt, "hinglish") {
+			return qTxt, "hinglish"
+		}
+	}
+
 	if models.turbo {
 		text, heardLang := t.decodeWhisperWithCap(samples, "", "22", preview)
 		normHeard := NormalizeLanguageCode(heardLang)
 		if (normHeard == "hi" || normHeard == "en" || normHeard == "") && text != "" && !hasUnexpectedScript(text, "hinglish") {
+			// Guard against Whisper Turbo translating a Hindi/Hinglish clause into broken English.
+			if normHeard == "en" && !containsDevanagari(text) && !containsCommonHinglishLatin(text) && (models.qwenHi || models.qwen) {
+				if !probedQwen {
+					_, qwenDeva = t.qwenSaysPureEnglish(samples, preview)
+				}
+				if qwenDeva {
+					if qTxt := stripDisallowedScriptTokens(t.decodeQwen3Hindi(samples, preview), []string{"hi", "en"}); qTxt != "" && !hasUnexpectedScript(qTxt, "hinglish") {
+						return qTxt, "hinglish"
+					}
+				}
+			}
 			return text, "hinglish"
 		}
 		if models.qwenHi || models.qwen {
@@ -2356,6 +2751,23 @@ func dominantChunkLang(chunks []chunkResult, fallbackLang string) (string, bool)
 	return fallbackLang, true
 }
 
+func allChunksFellBack(chunks []chunkResult, tailFellBack bool) bool {
+	any := false
+	for _, ch := range chunks {
+		if strings.TrimSpace(ch.text) == "" {
+			continue
+		}
+		any = true
+		if !ch.fellBack {
+			return false
+		}
+	}
+	if !any {
+		return tailFellBack
+	}
+	return tailFellBack
+}
+
 // Stop runs the commit pass using any pause-sealed background chunks plus the
 // remaining tail, repairs question-mark chunk seams, trims silence/credits,
 // strips fillers and stage tags, and applies tech-word and vocabulary normalization.
@@ -2434,14 +2846,16 @@ func (t *Transcriber) Stop() string {
 	fellBack := false
 
 	var text string
+	var segs []langSegment
 	var assembleStart time.Time
 	if m != nil {
 		assembleStart = time.Now()
 	}
 	if len(chunkResults) == 0 {
-		var heardLang string
 		if isAuto {
-			text, heardLang, fellBack = t.decodeWholeAuto(buf)
+			var heardLang string
+			segs, heardLang, fellBack = t.decodeWholeAutoSegments(buf)
+			text = joinSegmentTexts(segs)
 			if heardLang != "" {
 				resolvedLang = heardLang
 			}
@@ -2450,19 +2864,28 @@ func (t *Transcriber) Stop() string {
 		}
 	} else {
 		var ok bool
+		assembleLang := resolvedLang
 		if isAuto {
-			resolvedLang, fellBack = dominantChunkLang(chunkResults, resolvedLang)
+			assembleLang = "auto"
 		}
-		text, ok = t.assembleChunked(buf, sealedEnd, chunkResults, tailCuts, resolvedLang)
+		var tailFell bool
+		segs, ok, tailFell = t.assembleChunkedSegments(buf, sealedEnd, chunkResults, tailCuts, assembleLang)
 		if !ok {
 			if isAuto {
 				var heardLang string
-				text, heardLang, fellBack = t.decodeWholeAuto(buf)
+				segs, heardLang, fellBack = t.decodeWholeAutoSegments(buf)
+				text = joinSegmentTexts(segs)
 				if heardLang != "" {
 					resolvedLang = heardLang
 				}
 			} else {
 				text, _ = t.decodeWholeIn(buf, resolvedLang)
+			}
+		} else {
+			text = joinSegmentTexts(segs)
+			if isAuto {
+				resolvedLang = summarizeSegmentLang(segs, resolvedLang)
+				fellBack = allChunksFellBack(chunkResults, tailFell)
 			}
 		}
 	}
@@ -2485,7 +2908,7 @@ func (t *Transcriber) Stop() string {
 		t.lastRawText = text
 		postStart = time.Now()
 	}
-	finalText := t.postProcess(text, buf, resolvedLang)
+	finalText := t.postProcessSegments(segs, text, buf, resolvedLang)
 	if m != nil {
 		postProcessMS = msSince(postStart)
 		m.setStopTimings(len(buf), chunkDrainMS, previewJoinMS, assembleMS, postProcessMS, len(chunkResults), fellBack || t.sessionFell)
@@ -2506,42 +2929,57 @@ func (t *Transcriber) Stop() string {
 }
 
 func (t *Transcriber) decodeWholeAuto(buf []float32) (string, string, bool) {
+	segs, lang, fellBack := t.decodeWholeAutoSegments(buf)
+	return joinSegmentTexts(segs), lang, fellBack
+}
+
+func (t *Transcriber) decodeWholeAutoSegments(buf []float32) ([]langSegment, string, bool) {
+	return t.decodeWholeAutoSegmentsWithHint(buf, false)
+}
+
+func (t *Transcriber) decodeWholeAutoSegmentsWithHint(buf []float32, preferHi bool) ([]langSegment, string, bool) {
 	if len(buf) > maxOfflineSamples {
 		pieces := SplitAtQuietMidpoints(buf, maxOfflineSeconds, 14)
-		var texts []string
-		resolvedLang := ""
-		fellBack := false
-		for idx, p := range pieces {
+		var segs []langSegment
+		anySuccess := false
+		allFellBack := true
+		hiStreak := 0
+		if preferHi {
+			hiStreak = 1
+		}
+		for _, p := range pieces {
 			if len(p) < minCommitSamples {
 				continue
 			}
-			var raw string
-			if idx == 0 || resolvedLang == "" {
-				var rLang string
-				raw, rLang, fellBack = t.decodeAutoConstrained(p, nil)
-				if rLang != "" {
-					resolvedLang = rLang
+			pSegs, pLang, pFell := t.decodeAutoConstrainedSegmentsWithHint(p, nil, 0, hiStreak > 0)
+			pSegs = cleanSegmentsSilenceAndTags(pSegs, false)
+			if len(pSegs) > 0 {
+				anySuccess = true
+				if !pFell {
+					allFellBack = false
 				}
+				if pLang == "hi" {
+					hiStreak++
+				} else {
+					hiStreak = 0
+				}
+				segs = append(segs, pSegs...)
 			} else {
-				raw, _ = t.decodeCommitIn(p, resolvedLang, nil)
-			}
-			raw = StripStageTags(raw)
-			if s := strings.TrimSpace(raw); s != "" {
-				texts = append(texts, s)
+				hiStreak = 0
 			}
 		}
-		return strings.Join(texts, " "), resolvedLang, fellBack
+		return segs, summarizeSegmentLang(segs, ""), anySuccess && allFellBack
 	}
 	trimmed, heard := t.vad.TrimWhisperEdges(buf)
 	if !heard {
-		return "", "", false
+		return nil, "", false
 	}
 	if len(trimmed) < minCommitSamples {
 		trimmed = buf
 	}
-	raw, resolved, fellBack := t.decodeAutoConstrained(trimmed, nil)
-	raw = StripStageTags(raw)
-	return raw, resolved, fellBack
+	segs, resolved, fellBack := t.decodeAutoConstrainedSegmentsWithHint(trimmed, nil, 0, preferHi)
+	segs = cleanSegmentsSilenceAndTags(segs, false)
+	return segs, resolved, fellBack
 }
 
 func (t *Transcriber) decodeWholeIn(buf []float32, lang string) (string, string) {
@@ -2576,19 +3014,17 @@ func (t *Transcriber) decodeWholeIn(buf []float32, lang string) (string, string)
 	return raw, heardLang
 }
 
-func (t *Transcriber) decodeChunkTail(buf []float32, sealedEnd int, tailCuts []int, lang string) string {
+func (t *Transcriber) decodeChunkTailAuto(buf []float32, sealedEnd int, tailCuts []int, lang string, preferHi bool) ([]langSegment, bool) {
 	tail := TrimChunkEdges(buf[sealedEnd:])
 	if len(tail) < minCommitSamples {
-		return ""
+		return nil, false
 	}
+	isAuto := strings.EqualFold(strings.TrimSpace(lang), "auto") || NormalizeLanguageCode(lang) == ""
 	if len(tail) > maxOfflineSamples {
-		if len(tailCuts) > 0 && NormalizeLanguageCode(lang) == "hi" {
+		tailNorm := NormalizeLanguageCode(lang)
+		if len(tailCuts) > 0 && (isAuto || tailNorm == "hi" || tailNorm == "hinglish") {
 			models := t.availableCommitModels(nil)
-			if models.qwenHi || models.qwen {
-				// Keep the pause boundaries the live segmenter already found.
-				// Re-splitting this Hindi tail can shift it into a phrase and
-				// cause repeated output until Qwen hits its token limit.
-				var text []string
+			if isAuto || models.qwenHi || models.qwen || models.turbo {
 				pieces := queuedTailPieces(buf, sealedEnd, tailCuts)
 				if m := t.metrics.Load(); m != nil && m.trace {
 					m.recordTrace(TraceEvent{
@@ -2600,31 +3036,136 @@ func (t *Transcriber) decodeChunkTail(buf []float32, sealedEnd int, tailCuts []i
 						Reason:      "preserve_pause_cuts",
 					})
 				}
-				for _, piece := range pieces {
-					raw, _ := t.decodeWholeIn(piece, lang)
-					text = append(text, raw)
+				var segs []langSegment
+				anySuccess := false
+				allFellBack := true
+				hiStreak := 0
+				if preferHi {
+					hiStreak = 1
 				}
-				return joinNonEmpty(text)
+				for _, piece := range pieces {
+					if isAuto {
+						pSegs, pLang, pFell := t.decodeWholeAutoSegmentsWithHint(piece, hiStreak > 0)
+						if len(pSegs) > 0 {
+							anySuccess = true
+							if !pFell {
+								allFellBack = false
+							}
+							if pLang == "hi" {
+								hiStreak++
+							} else {
+								hiStreak = 0
+							}
+							segs = append(segs, pSegs...)
+						} else {
+							hiStreak = 0
+						}
+					} else {
+						raw, _ := t.decodeWholeIn(piece, lang)
+						if s := strings.TrimSpace(raw); s != "" {
+							segs = append(segs, langSegment{text: s, lang: lang})
+						}
+					}
+				}
+				return segs, anySuccess && allFellBack
 			}
 		}
+		if isAuto {
+			segs, _, fell := t.decodeWholeAutoSegmentsWithHint(tail, preferHi)
+			return segs, fell
+		}
 		text, _ := t.decodeWholeIn(tail, lang)
-		return text
+		if strings.TrimSpace(text) == "" {
+			return nil, false
+		}
+		return []langSegment{{text: strings.TrimSpace(text), lang: lang}}, false
 	}
 	trimmed, heard := t.vad.TrimWhisperEdges(tail)
 	if len(trimmed) < minCommitSamples {
-		return ""
+		return nil, false
+	}
+	if isAuto {
+		segs, _, fell := t.decodeAutoConstrainedSegmentsWithHint(trimmed, nil, 0, preferHi)
+		return cleanSegmentsSilenceAndTags(segs, !heard), fell
 	}
 	text, _ := t.decodeCommitIn(trimmed, lang, nil)
-	return StripStageTags(DropSilencePhrase(!heard, text))
+	clean := strings.TrimSpace(StripStageTags(DropSilencePhrase(!heard, text)))
+	if clean == "" {
+		return nil, false
+	}
+	return []langSegment{{text: clean, lang: lang}}, false
 }
 
 func (t *Transcriber) assembleChunked(buf []float32, sealedEnd int, chunks []chunkResult, tailCuts []int, lang string) (string, bool) {
-	tailText := t.decodeChunkTail(buf, sealedEnd, tailCuts, lang)
+	segs, ok, _ := t.assembleChunkedSegments(buf, sealedEnd, chunks, tailCuts, lang)
+	return joinSegmentTexts(segs), ok
+}
+
+func (t *Transcriber) verifyHindiOutlierChunk(span []float32, chunkIdx int, ch chunkResult, allowed []string) (string, string, bool) {
+	models := t.availableCommitModels(nil)
+	if !models.qwenHi && !models.qwen {
+		return "", "", false
+	}
+	if m := t.metrics.Load(); m != nil && m.trace {
+		m.recordTrace(TraceEvent{
+			Event:         "outlier_retry",
+			Stage:         "assemble",
+			ChunkIndex:    chunkIdx,
+			StartSample:   ch.start,
+			EndSample:     ch.end,
+			RequestedLang: "hi",
+			DetectedLang:  ch.lang,
+			Reason:        "verify_potential_hindi_misroute",
+		})
+	}
+	var raw string
+	if models.qwenHi {
+		raw = t.decodeQwen3Hindi(span, nil)
+	} else {
+		raw = t.decodeQwen3(span, nil)
+	}
+	raw = stripDisallowedScriptTokens(raw, allowed)
+	raw = StripStageTags(DropSilencePhrase(ch.unheard, raw))
+	// Only replace the English chunk if Qwen actually emits Devanagari (meaning
+	// the speaker spoke Hindi and Parakeet mangled it); keep genuine English.
+	if strings.TrimSpace(raw) != "" && containsDevanagari(raw) && !hasUnexpectedScript(raw, "hi") {
+		return strings.TrimSpace(raw), "hi", true
+	}
+	return "", "", false
+}
+
+func (t *Transcriber) assembleChunkedSegments(buf []float32, sealedEnd int, chunks []chunkResult, tailCuts []int, lang string) ([]langSegment, bool, bool) {
+	hiChunkPrior := 0
+	for _, ch := range chunks {
+		if NormalizeLanguageCode(ch.lang) == "hi" && strings.TrimSpace(ch.text) != "" {
+			hiChunkPrior++
+		}
+	}
+	tailSegs, tailFell := t.decodeChunkTailAuto(buf, sealedEnd, tailCuts, lang, hiChunkPrior > 0)
+	tailText := joinSegmentTexts(tailSegs)
+	isAuto := strings.EqualFold(strings.TrimSpace(lang), "auto") || NormalizeLanguageCode(lang) == ""
 
 	chunkTexts := make([]string, len(chunks))
+	chunkSegs := make([][]langSegment, len(chunks))
+	hiCount := 0
+	for _, ch := range chunks {
+		if NormalizeLanguageCode(ch.lang) == "hi" && strings.TrimSpace(ch.text) != "" {
+			hiCount++
+		}
+	}
+	for _, ts := range tailSegs {
+		if NormalizeLanguageCode(ts.lang) == "hi" && strings.TrimSpace(ts.text) != "" {
+			hiCount++
+		}
+	}
+
 	targetNorm := NormalizeLanguageCode(lang)
+	var allowed []string
+	if isAuto && t.autoLang != nil {
+		allowed = t.autoLang.Allowed()
+	}
 	for i, ch := range chunks {
-		if targetNorm != "" && targetNorm != "auto" && NormalizeLanguageCode(ch.lang) != "" && NormalizeLanguageCode(ch.lang) != targetNorm && ch.end > ch.start && ch.end <= len(buf) {
+		if !isAuto && targetNorm != "" && targetNorm != "auto" && NormalizeLanguageCode(ch.lang) != "" && NormalizeLanguageCode(ch.lang) != targetNorm && ch.end > ch.start && ch.end <= len(buf) {
 			span := TrimChunkEdges(buf[ch.start:ch.end])
 			if len(span) >= minCommitSamples {
 				if m := t.metrics.Load(); m != nil && m.trace {
@@ -2643,20 +3184,46 @@ func (t *Transcriber) assembleChunked(buf []float32, sealedEnd int, chunks []chu
 				raw = StripStageTags(DropSilencePhrase(ch.unheard, raw))
 				if strings.TrimSpace(raw) != "" {
 					chunkTexts[i] = strings.TrimSpace(raw)
+					chunkSegs[i] = []langSegment{{text: chunkTexts[i], lang: lang}}
+					continue
+				}
+			}
+		} else if isAuto && hiCount >= 2 && IsParakeetEuropean(ch.lang) && len(ch.segments) <= 1 && ch.end > ch.start && ch.end <= len(buf) {
+			// Guard predominantly Hindi Auto recordings from an isolated Parakeet false-positive
+			// without ever dropping genuine English chunks.
+			span := TrimChunkEdges(buf[ch.start:ch.end])
+			if len(span) >= minCommitSamples {
+				if hiTxt, hiLang, ok := t.verifyHindiOutlierChunk(span, i, ch, allowed); ok {
+					chunkTexts[i] = hiTxt
+					chunkSegs[i] = []langSegment{{text: hiTxt, lang: hiLang}}
 					continue
 				}
 			}
 		}
 		chunkTexts[i] = ch.text
+		if len(ch.segments) > 0 {
+			chunkSegs[i] = ch.segments
+		} else if strings.TrimSpace(ch.text) != "" {
+			cLang := ch.lang
+			if cLang == "" {
+				cLang = lang
+			}
+			chunkSegs[i] = []langSegment{{text: ch.text, lang: cLang}}
+		}
 	}
+
 	tailNonEmpty := strings.TrimSpace(tailText) != ""
 	windows := SeamWindows(chunkTexts, tailNonEmpty)
 	if len(windows) == 0 {
-		pieces := append(chunkTexts, tailText)
-		return joinNonEmpty(pieces), true
+		out := make([]langSegment, 0, len(chunks)+len(tailSegs))
+		for i := range chunks {
+			out = append(out, chunkSegs[i]...)
+		}
+		out = append(out, tailSegs...)
+		return out, true, tailFell
 	}
 
-	pieces := make([]string, 0, len(chunks)+1)
+	var out []langSegment
 	cursor := 0
 	tailConsumed := false
 	totalPieces := len(chunks)
@@ -2670,13 +3237,35 @@ func (t *Transcriber) assembleChunked(buf []float32, sealedEnd int, chunks []chu
 		}
 		return chunks[end-1].end
 	}
+	pieceLang := func(idx int) string {
+		if idx < len(chunks) {
+			return NormalizeLanguageCode(chunks[idx].lang)
+		}
+		return summarizeSegmentLang(tailSegs, "")
+	}
+	windowSameLang := func(start, end int) (string, bool) {
+		first := pieceLang(start)
+		for k := start + 1; k < end; k++ {
+			if pieceLang(k) != first {
+				return "", false
+			}
+		}
+		return first, true
+	}
+
 	for _, win := range windows {
 		start, end := max(cursor, win[0]), win[1]
 		if end-start < 2 || pieceEnd(end)-chunks[start].start > maxOfflineSamples {
 			continue
 		}
+		if isAuto {
+			if _, same := windowSameLang(start, end); !same {
+				// A "?" right before a language switch is a sentence boundary, not a broken clause.
+				continue
+			}
+		}
 		for cursor < start {
-			pieces = append(pieces, chunkTexts[cursor])
+			out = append(out, chunkSegs[cursor]...)
 			cursor++
 		}
 
@@ -2698,17 +3287,40 @@ func (t *Transcriber) assembleChunked(buf []float32, sealedEnd int, chunks []chu
 					Reason:      "question_mark_seam",
 				})
 			}
-			rawWin, _ := t.decodeCommitIn(winTrimmed, lang, nil)
-			winText := StripStageTags(DropSilencePhrase(!winHeard, rawWin))
+			seamLang := lang
+			if isAuto {
+				if shared, same := windowSameLang(start, end); same && shared != "" {
+					seamLang = shared
+				}
+			}
+			var winText string
+			var winSegs []langSegment
+			if isAuto && (seamLang == "" || strings.EqualFold(seamLang, "auto")) {
+				var decLang string
+				winSegs, decLang, _ = t.decodeAutoConstrainedSegments(winTrimmed, nil, 0)
+				winSegs = cleanSegmentsSilenceAndTags(winSegs, !winHeard)
+				winText = joinSegmentTexts(winSegs)
+				if decLang != "" {
+					seamLang = decLang
+				}
+			} else {
+				rawWin, _ := t.decodeCommitIn(winTrimmed, seamLang, nil)
+				winText = strings.TrimSpace(StripStageTags(DropSilencePhrase(!winHeard, rawWin)))
+				if winText != "" {
+					winSegs = []langSegment{{text: winText, lang: seamLang}}
+				}
+			}
 			if strings.TrimSpace(winText) == "" {
 				// Fallback to whole clip rather than silently dropping a seam clause.
-				return "", false
+				return nil, false, tailFell
 			}
 			if end < totalPieces && AsksAtSeam(winText) && pieceEnd(end+1)-spanStart <= maxOfflineSamples {
-				end++
-				continue
+				if !isAuto || pieceLang(end) == pieceLang(start) {
+					end++
+					continue
+				}
 			}
-			pieces = append(pieces, winText)
+			out = append(out, winSegs...)
 			tailConsumed = end > len(chunks)
 			break
 		}
@@ -2716,13 +3328,13 @@ func (t *Transcriber) assembleChunked(buf []float32, sealedEnd int, chunks []chu
 	}
 
 	for cursor < len(chunks) {
-		pieces = append(pieces, chunkTexts[cursor])
+		out = append(out, chunkSegs[cursor]...)
 		cursor++
 	}
 	if !tailConsumed && tailNonEmpty {
-		pieces = append(pieces, tailText)
+		out = append(out, tailSegs...)
 	}
-	return joinNonEmpty(pieces), true
+	return out, true, tailFell
 }
 
 func joinNonEmpty(pieces []string) string {
@@ -2736,44 +3348,73 @@ func joinNonEmpty(pieces []string) string {
 }
 
 func (t *Transcriber) polishPartial(text, lang string) string {
-	text = StripStageTags(strings.TrimSpace(text))
-	if text == "" {
-		return ""
+	return t.postProcessText(text, lang, "", true)
+}
+
+func (t *Transcriber) postProcessSegments(segs []langSegment, joinedText string, fullAudio []float32, resolvedLang string) string {
+	if len(segs) <= 1 {
+		return t.postProcess(joinedText, fullAudio, resolvedLang)
 	}
-	text = ApplySpokenFormatting(text)
-	text = ApplySpokenSymbols(text, lang)
-	if t.stripFillers.Load() {
-		text = StripFillersForLanguage(text, lang)
-	}
-	text = CleanDisfluencies(text, lang)
-	text = ApplyInverseTextNorm(text, lang)
-	text = StripSubtitleCredits(text)
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return ""
-	}
-	var allWords []string
-	vocab := t.mergedVocab.Load()
-	if vocab != nil {
-		allWords = vocab.Words()
-	}
-	text = ApplyTechWords(text, lang, allWords)
-	if vocab != nil {
-		text = vocab.Apply(text, "")
-	}
-	if strings.EqualFold(NormalizeLanguageCode(lang), "hinglish") {
-		text = TransliterateDevanagariToHinglish(text)
-		if vocab != nil {
-			text = vocab.Apply(text, "")
+	firstLang := ""
+	mixed := false
+	for _, s := range segs {
+		if strings.TrimSpace(s.text) == "" {
+			continue
 		}
-	} else if strings.EqualFold(NormalizeLanguageCode(lang), "hi") {
-		text = NormalizeHindi(text)
+		n := NormalizeLanguageCode(s.lang)
+		if n == "" {
+			continue
+		}
+		if firstLang == "" {
+			firstLang = n
+		} else if n != firstLang {
+			mixed = true
+			break
+		}
 	}
-	text = ApplyEnglishCasing(text, lang, allWords)
-	return strings.TrimSpace(text)
+	if !mixed {
+		return t.postProcess(joinedText, fullAudio, resolvedLang)
+	}
+	ctcHint := t.computeCTCHint(fullAudio)
+	var polished []string
+	for _, s := range segs {
+		segLang := NormalizeLanguageCode(s.lang)
+		if segLang == "" {
+			segLang = resolvedLang
+		}
+		if out := t.postProcessText(s.text, segLang, ctcHint, false); out != "" {
+			polished = append(polished, out)
+		}
+	}
+	joined := joinNonEmpty(polished)
+	if joined == "" {
+		return ""
+	}
+	joined = CleanDisfluencies(joined, resolvedLang)
+	joined = StripSubtitleCredits(joined)
+	return strings.TrimSpace(joined)
+}
+
+func (t *Transcriber) computeCTCHint(fullAudio []float32) string {
+	vocab := t.mergedVocab.Load()
+	if vocab == nil || t.ctc == nil || len(vocab.Words()) == 0 || len(fullAudio) == 0 {
+		return ""
+	}
+	var hints []string
+	for _, piece := range SplitAtQuietMidpoints(fullAudio, maxOfflineSeconds, 14) {
+		hints = append(hints, t.decodeCTC(piece))
+	}
+	return joinNonEmpty(hints)
 }
 
 func (t *Transcriber) postProcess(text string, fullAudio []float32, lang string) string {
+	if lang == "" {
+		lang = t.recordingPack
+	}
+	return t.postProcessText(text, lang, t.computeCTCHint(fullAudio), false)
+}
+
+func (t *Transcriber) postProcessText(text, lang, ctcHint string, partial bool) string {
 	text = StripStageTags(strings.TrimSpace(text))
 	if text == "" {
 		return ""
@@ -2787,7 +3428,7 @@ func (t *Transcriber) postProcess(text string, fullAudio []float32, lang string)
 		text = StripFillersForLanguage(text, lang)
 	}
 	text = CleanDisfluencies(text, lang)
-	if strings.EqualFold(NormalizeLanguageCode(lang), "hinglish") {
+	if !partial && strings.EqualFold(NormalizeLanguageCode(lang), "hinglish") {
 		text = NormalizeHindi(text)
 		text = TransliterateDevanagariToHinglish(text)
 	}
@@ -2804,17 +3445,14 @@ func (t *Transcriber) postProcess(text string, fullAudio []float32, lang string)
 	}
 	text = ApplyTechWords(text, lang, allWords)
 	if vocab != nil {
-		var ctcHint string
-		if t.ctc != nil && len(allWords) > 0 {
-			var hints []string
-			for _, piece := range SplitAtQuietMidpoints(fullAudio, maxOfflineSeconds, 14) {
-				hints = append(hints, t.decodeCTC(piece))
-			}
-			ctcHint = joinNonEmpty(hints)
-		}
 		text = vocab.Apply(text, ctcHint)
 	}
-	if strings.EqualFold(NormalizeLanguageCode(lang), "hi") {
+	if partial && strings.EqualFold(NormalizeLanguageCode(lang), "hinglish") {
+		text = TransliterateDevanagariToHinglish(text)
+		if vocab != nil {
+			text = vocab.Apply(text, "")
+		}
+	} else if strings.EqualFold(NormalizeLanguageCode(lang), "hi") {
 		text = NormalizeHindi(text)
 	}
 	text = ApplyEnglishCasing(text, lang, allWords)

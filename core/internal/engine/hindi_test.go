@@ -38,6 +38,11 @@ func TestNormalizeHindiRestoresAnusvaraAndGrammar(t *testing.T) {
 			in:   CleanDisfluencies("हम कभी कभी धीरे धीरे साथ साथ चलते हैं", "hi"),
 			want: "हम कभी कभी धीरे धीरे साथ साथ चलते हैं",
 		},
+		{
+			name: "normalize chandrabindu oblique plural and fem",
+			in:   "मैं घर जाऊं ढूंढता रहूं और आएंगे लोग किताबो में नहीं बाते पता थी.",
+			want: "मैं घर जाऊँ ढूँढता रहूँ और आएँगे लोग किताबों में नहीं बातें पता थीं।",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
