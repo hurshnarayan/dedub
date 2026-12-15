@@ -1,6 +1,6 @@
 # Changelog
 
-This file records every change in Dedub in plain, direct English so anyone can see what changed, what was upgraded or pulled out, how it behaved before, and the measured accuracy and speed right now.
+This file records technical changes in Dedub in plain, direct English: what changed, what was upgraded or removed, how it behaved before, and measured benchmark results with supporting run IDs. Customer-facing release notes live separately in [RELEASE_NOTES.md](RELEASE_NOTES.md), governed by [RELEASE_POLICY.md](RELEASE_POLICY.md).
 
 ## How version numbers work
 
@@ -11,6 +11,53 @@ Dedub uses Semantic Versioning (`vMAJOR.MINOR.PATCH`) aligned with `core/go.mod`
 - **PATCH (`v0.x.Y`)**: Bug fixes, accuracy or latency tuning, and UI or doc polish.
 
 The active version lives in [VERSION](VERSION) and is stamped into every build.
+
+---
+
+## [Unreleased]
+
+### Technical changes (`feature/resource-optimization`, `007cda1` and `b8744c2`)
+
+- **Language-aware startup residency and desktop handshake ordering (`CoreBridge.swift`, `core/cmd/dedub-core/main.go`, `transcriber.go`, `EXP-008`):**
+  - Updated `CoreBridge.ensureRunning()` to launch `dedub-core` with `-pack <selectedLanguage>` and send `allowed_languages` before `hello`, so `NewWithQualityAndThreads` warms only models required for the active configuration.
+  - Deferred Qwen3 (`0.6B` and `1.7B`) when fixed English loads with Parakeet available; warmed `0.6B` + `1.7B` for Hindi (deferring Parakeet) and Indic Auto; warmed `0.6B` + Parakeet + Whisper Turbo for Hinglish (deferring `1.7B` when Turbo is active; `EXP-013` rejected deferring Hinglish Parakeet due to a `670 ms` first-fallback penalty vs `44.2 ms` warm); deferred `Streaming Zipformer EN 20M` (`t.online`) whenever the active pack cannot use English streaming; and deferred both `Qwen3-0.6B` and `Qwen3-1.7B` in European-only Auto (`AllParakeetEuropean(allowed)` with Parakeet loaded), prioritizing Parakeet in `decodeLivePreview()`.
+- **Single OS-pinned native executor resolving `FAIL-006` (`native_thread.go`, `transcriber.go`, `EXP-014`):**
+  - Allocation stack traces (`20261215T111534Z-007cda1-resources-7006` and `4865`) proved Go Cgo scheduling rotated across 7 to 10 OS threads, causing ONNX Runtime `ArmKleidiAI` (`MlasGemvBatch`, `MlasGemmBatch`, `MlasDynamicQGemmBatch`) to allocate unfreed `thread_local` scratch buffers of roughly `311 MiB` per thread under Whisper Turbo (`3,111 MiB` across 10 threads) and `174 MiB` per thread under Whisper Small SLID (`1,213 MiB` across 7 threads).
+  - Added `nativeThread` (`runtime.LockOSThread()`) to execute all offline recognizer (`whisper`, `parakeet`, `qwen3`, `qwen3Hi`, `ctc`) and SLID Cgo calls on one dedicated OS thread that terminates cleanly on `Close()`.
+- **Direct native SLID ownership resolving `FAIL-002` (`slid_native.go`, `transcriber.go`, `EXP-012`):**
+  - Replaced the `sherpa-onnx-go v2.0.4` `SpokenLanguageIdentification.Compute` path (which omitted `SherpaOnnxDestroySpokenLanguageIdentificationResult`) with direct Cgo handle, stream, and result ownership via the existing Sherpa C API, eliminating 27 retained result/string allocations per 27 SLID calls (`resources-ba87` vs `resources-4865`).
+- **Safe model unloading, cancellation guards, and audio-path buffer reuse (`transcriber.go`, `EXP-009`, `EXP-014`):**
+  - Safely unload `t.online` when idle (`chunks == nil && stream == nil`) on non-English routes, unload `t.slid` on fixed English or Hindi, and unload `t.qwen3Hi` / `t.qwen3` when switching to fixed English or European Auto with Parakeet available (`TestReconfigureModelsWithPendingPreview`).
+  - Added `optionalOfflineModel` (`offlineMu`-owned) with cancellation rechecks before and after initialization so cancelled previews drop stale inference while preserving loaded recognizers for subsequent sessions (`TestCancelledOptionalModelLoadKeepsRecognizerForNextSession`), reused `Transcriber.offlineAudio` padding slice (`TestPaddedOfflineAudioClearsPreviousSamples`), and reused the whole-clip VAD decision to skip redundant silence decoding.
+- **Benchmarking and observability additions (`dedub-bench`, `resources.go`, `runner.go`, `regression.go`, `schema.go`):**
+  - Added `--launch-pack`, repeatable `--audio`, `--full-audio`, `--allocation-stacks` (`MallocStackLogging=lite` + `malloc_history`), `first_stop_to_final_ms`, `first_model_calls`, and strict gate exclusion for allocation-instrumented resource runs.
+
+### Verified `verified_clean` measurements vs `v0.10.0` (`b861c5a`) on 36 GiB M4 Max (14 CPUs, macOS 26.5.1)
+
+- **English hardware qualification (`20261215T064740Z-b861c5a-qualify-5ad2` -> `20261215T150703Z-b8744c2-qualify-4335`):**
+  - Physical tier: cold start `4,992.5 ms -> 1,701.1 ms` (`-65.9%`), physical footprint `8,908.8 MiB -> 3,276.8 MiB` (`-63.2%`), idle CPU `0.02% -> 0.01%`, EN Norm WER `0.90%`, EN Stop p50 `76.7 ms`.
+  - Simulated compact tier (`simulated_policy`, non-equivalent to physical 8 GiB hardware): `865.5 ms` cold start, `1,536.0 MiB` footprint, `0.01%` idle CPU, `2.70%` EN Norm WER, `374.4 ms` EN Stop p50.
+- **Launch-pack checks (`verified_clean` `b8744c2`):**
+  - English (`579f` -> `1524`, 10 sess): `5,406.3 ms -> 1,634.8 ms`, footprint `8,908.8 -> 3,174.4 MiB` (`postWarmup=+0.00 MiB`, `leakSuspected=false`).
+  - Hindi (`99c5` -> `ecae`, 10 sess): `4,482.0 ms -> 3,469.8 ms` (`-22.6%`), footprint `8,294.4 -> 6,860.8 MiB` (`-17.3%`, `postWarmup=+0.00 MiB`, `leakSuspected=false`).
+  - Hinglish (`30cc` -> `5f21`, 10 sess): `2,793.7 ms -> 2,603.9 ms`, footprint `4,300.8 -> 4,198.4 MiB` (`postWarmup=+0.00 MiB`, `leakSuspected=false`).
+  - Auto `[en, hi]` (`6301` -> `daba`, 10 sess): `4,431.0 ms -> 4,268.7 ms`, footprint `8,294.4 -> 8,089.6 MiB` (`postWarmup=+0.00 MiB`, `leakSuspected=false`).
+  - European Auto `[en, es]` (`6f77` -> `6878`, 24 sess): `5,563.9 ms -> 2,301.9 ms` (`-58.6%`), footprint `8,908.8 -> 3,891.2 MiB` (`-56.3%`, flat `4,198.4 MiB` s1–24, `postWarmup=+0.78 MiB`, `leakSuspected=false`).
+- **Extended Hinglish stability (varied full-audio sessions):**
+  - 400-session soak (`007cda1-resources-8ff4` -> `007cda1-resources-f473`): physical footprint plateaued flat at `9,216.0 MiB` from session 10 through 400 and idle (down `3,174.4 MiB` from `12,390.4 MiB` at session 400 in `8ff4`), `postWarmup=+2.53 MiB` (`6.65 KiB/session`), `sysCPU` `-62.8%`, `leakSuspected=false`.
+  - Clean-source 100-session soak (`20261215T151050Z-b8744c2-resources-0ab7`): flat `9,216.0 MiB` footprint s10–100 and idle, `postWarmup=+2.84 MiB`, `leakSuspected=false`.
+- **Release suite (`20261215T064503Z-b861c5a-release-1c83` -> `20261215T150441Z-b8744c2-release-e9d1`, paired `resources-c251`):**
+  - `117/117` matched evaluations (`COMPARABLE`), `0.00 pp` WER delta (`en` `0.90%`, `hi` `3.77%`, `hinglish` `0.00%`), `0/12` silence false transcriptions, `cancel_probe` PASS.
+  - Core Stop-to-final p50: `en` `108.7 -> 112.9 ms` (`+3.9%`, `cfg-en` `71.4 ms`), `hi` `1,073.7 -> 958.8 ms` (`-10.7%`), `hinglish` `924.6 -> 906.4 ms` (`-2.0%`).
+  - Peak RSS (`childMaxRSS`): `13,805.8 -> 11,397.3 MiB` (`-2,408.5 MiB` / `-17.4%`).
+  - Default Advisory Gate: **PASS** (exit `0`). Strict Release Gate passes `fresh_resource_stability`, `clean_provenance`, accuracy, latency, RSS, CPU, silence, and cancel checks; retains pre-existing `FAIL-007` (`rob-en-hi-switch`) and missing `es`/`pt` coverage (`FAIL-004`).
+- **Quick & paced (`b8744c2`):** `quick-36ec` (`21/21` matched `1504`), paced `quick-ce8c` (`14/14` matched `a61f`, `0.00%` WER).
+- **Tests:** `go test ./...`, `go test -race -count=1 ./...`, `swift test` (`17` tests), `just smoke`, `just eval` (`en` `1.30%`, `hi` `0.00%`, `hinglish` `0.00%`), `just bench-validate`, and focused lifecycle tests (Hinglish Parakeet fallback `44.2 ms` first / `43.7 ms` repeat) all passed.
+
+### Rejected experiments & remaining limitations
+
+- Rejected: `EXP-010` (4 vs 7 threads on M4 Max), `EXP-011` (INT8-only Whisper Small), `EXP-013` (deferring Hinglish Parakeet fallback).
+- Limitations: Physical 8 GiB / 16 GiB Macs, Linux/Windows native builds, interactive desktop insertion latency, and `es`/`pt` audio coverage remain untested; switching from Hindi to English unloads `Qwen3-1.7B` until Hindi is needed again; `FAIL-001`, `FAIL-003`, `FAIL-004`, and `FAIL-007` remain open.
 
 ---
 

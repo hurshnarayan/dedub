@@ -70,7 +70,8 @@ and `GEMINI.md` (with `CLAUDE.md` pointing cleanly to `AGENTS.md`).
   - What changed, when, and how it works now.
   - What model, library, or path was upgraded, replaced, or pulled out.
   - Measured results right now: accuracy (WER/CER, language detection) and latency (ms), plus how it behaved before.
-- Always update `VERSION` and `CHANGELOG.md` together, and update `ARCHITECTURE.md` whenever model routing, cleanup stages, or platform architecture changes.
+- Always update `VERSION`, `CHANGELOG.md`, and `RELEASE_NOTES.md` together on approved releases, and update `ARCHITECTURE.md` whenever model routing, cleanup stages, or platform architecture changes.
+- All changelog maintenance, customer-facing release notes (`RELEASE_NOTES.md`), Semantic Versioning, metric integrity, release recommendation, release readiness, and explicit release authorization rules live in the single authoritative policy at [RELEASE_POLICY.md](RELEASE_POLICY.md). Every agent must follow [RELEASE_POLICY.md](RELEASE_POLICY.md) across all sessions, context resets, and compaction as part of the engineering definition of done.
 
 
 ## 8. Benchmarking and evidence preservation
