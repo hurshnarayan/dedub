@@ -2,24 +2,28 @@
   "schema_version": 1,
   "policy_id": "release-gate-v1",
   "mode": "strict_release_gate",
-  "notes": "Strict release gate policy. Requires clean git provenance, zero critical invariants, zero silence hallucinations, passing cancel-probe, comparable matched baseline deltas, and full language coverage including Spanish and Portuguese fixtures (honestly returns NOT_RUN / INSUFFICIENT_DATA / INCOMPARABLE until satisfied).",
+  "notes": "Strict release gate policy. Requires clean git provenance, zero critical invariants (including missing speech and language routing failures), absolute group error ceiling <= 12.0%, fresh matching-provenance resource stability check, zero silence hallucinations, passing cancel-probe, comparable matched baseline deltas, and full language coverage including Spanish and Portuguese fixtures.",
   "min_samples_for_accuracy_gate": 3,
   "min_samples_for_latency_gate": 3,
   "require_clean_provenance": true,
   "require_cancel_probe": true,
   "require_silence_check": true,
+  "require_fresh_resources": true,
   "critical_invariants": {
     "max_crashes": 0,
     "max_timeouts": 0,
     "max_script_errors": 0,
     "max_meaning_alterations": 0,
-    "max_truncation_warnings": 0
+    "max_truncation_warnings": 0,
+    "max_missing_speech_failures": 0,
+    "max_routing_failures": 0
   },
   "accuracy_gates": {
     "warn_wer_delta_pp": 0.75,
     "fail_wer_delta_pp": 2.0,
     "warn_lid_drop_pp": 1.5,
-    "fail_lid_drop_pp": 4.0
+    "fail_lid_drop_pp": 4.0,
+    "max_group_norm_wer_pct": 12.0
   },
   "latency_gates": {
     "warn_stop_median_rel_delta": 0.12,

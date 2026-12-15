@@ -39,7 +39,8 @@ Read [OVERVIEW.md](OVERVIEW.md) first for the current baseline, open failures, b
 | `just bench-qualify [flags]` | Physical hardware qualification plus optional segregated `simulated-compact-policy` tier |
 | `just bench-query [flags]` | Query `--failures`, `--experiments`, `--coverage`, `--bottlenecks`, or `--worst N` |
 | `just bench-overview` | Regenerate compact `benchmarks/OVERVIEW.md` from authoritative artifacts |
-| `just bench-release [flags]` | Full release pipeline (validate, cancel probe, benchmark, compare, gates, reports, overview) |
+| `just bench-release [flags]` | Full release pipeline (validate, cancel probe, benchmark, fresh resource stability, compare, gates, private local report; tracked writes require `--publish-summary` / `--publish-reports`) |
+| `just bench-publish-reports [flags]` | Publish sanitized tracked reports (`benchmarks/releases/`, `benchmarks/reports/`, `OVERVIEW.md`) cleanly after inference runs finish |
 | `just bench-public-report` | Regenerate allowlisted `benchmarks/reports/public/dedub-<version>-report.{json,md}` |
 | `just bench-import-stabilization` | Import v0.10.0 stabilization JSONL evidence into `benchmarks/local/imported/` |
 | `just bench <subcommand> [flags]` | Direct access to all `dedub-bench` subcommands and flags |
@@ -116,9 +117,12 @@ Generic runner, aggregator, comparator, resource profiler, and report code avoid
 ### Running a release evaluation
 
 1. Plan without inference: `just bench-release --dry-run`
-2. Execute controlled release suite (`--level release --reps 3 --publish-summary --baseline <id>`):
-   `just bench-release --baseline <verified-baseline-id> --publish-summary`
-3. Release gates (`benchmarks/policies/release.json`) require `verified_clean` Git provenance, passing `cancel-probe`, `>=1` clean silence check (`0` hallucinations), zero critical defects, matched baseline comparability, and required language coverage (`en`, `hi`, `hinglish`, `es`, `pt`). Missing coverage returns **`NOT_RUN` (exit `5`)**; incompatible baselines return **`INCOMPARABLE` (exit `4`)**; insufficient counts return **`INSUFFICIENT_DATA` (exit `3`)**.
+2. Execute controlled release suite on clean committed source (keeps tracked files clean so provenance stays `verified_clean`):
+   `just bench-release --baseline <verified-baseline-id> --level release --reps 3`
+   This validates datasets, runs `cancel-probe`, executes the benchmark suite, runs a fresh paired `RunResourceStability` check on the exact same candidate binary, evaluates `default.json` and `release.json` gates, and writes the private internal report to `benchmarks/local/runs/<cand-id>/release-report.md`.
+3. Optionally publish sanitized tracked artifacts after all clean inference runs finish:
+   `just bench-publish-reports --candidate <cand-id> --baseline <base-id> --resources <res-id> --publish-summary`
+4. Release gates (`benchmarks/policies/release.json`) require `verified_clean` Git provenance, passing `cancel-probe`, `>=1` clean silence check (`0` hallucinations), zero critical defects (`crashes`, `timeouts`, `script_errors`, `meaning_alterations`, `token_truncations`, `missing_speech_failures`, `language_routing_failures`), `abs_group_error_ceiling <= 12.0%`, a fresh `verified_clean` matching `binary_sha256` resource stability report, matched baseline comparability, and required language coverage (`en`, `hi`, `hinglish`, `es`, `pt`). Passing an external resource run via `--resources <run-id>` enforces matching binary SHA-256 provenance (`INCOMPARABLE` otherwise). Missing coverage returns **`NOT_RUN` (exit `5`)**; incompatible baselines or resource provenance mismatches return **`INCOMPARABLE` (exit `4`)**; insufficient counts return **`INSUFFICIENT_DATA` (exit `3`)**.
 
 ### Local / CI Runner Exit Codes (`dedub-bench regressions`)
 

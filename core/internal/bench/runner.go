@@ -1070,6 +1070,8 @@ func runSingleItem(ctx context.Context, c *coreClient, opts RunOptions, run *Run
 	}
 	det := eval.CompareDetailedWithOptions(refText, out.FinalText, scoreOpts)
 	rec.Scores = &det
+	rec.TokenizationUnit = det.TokenizationUnit
+	rec.ErrorMetricLabel = det.ErrorMetricLabel
 	if out.RawText != "" {
 		rawDet := eval.CompareDetailedWithOptions(refText, out.RawText, scoreOpts)
 		rec.RawScores = &rawDet

@@ -39,6 +39,7 @@ type groupAccum struct {
 	normEdits   eval.EditCounts
 	legacyEdits eval.EditCounts
 	rawEdits    eval.EditCounts
+	tokUnits    map[string]struct{}
 	stopMS      []float64
 	wallMS      []float64
 	wallRTFs    []float64
@@ -54,6 +55,7 @@ func newGroupAccum(k groupKey, bucket string) *groupAccum {
 		key:         k,
 		bucket:      bucket,
 		uniqueAudio: make(map[string]struct{}),
+		tokUnits:    make(map[string]struct{}),
 	}
 }
 
@@ -92,8 +94,18 @@ func (a *groupAccum) add(r ResultRecord) {
 		addEditCounts(&a.strictEdits, r.Scores.Strict.EditCounts)
 		addEditCounts(&a.normEdits, r.Scores.Normalized.EditCounts)
 		addEditCounts(&a.legacyEdits, r.Scores.Legacy.EditCounts)
-		if r.Scores.Normalized.RefWords > 0 && r.Scores.Normalized.WordEdits == 0 {
-			a.exactMatch++
+		if r.Scores.Normalized.RefWords > 0 {
+			u := r.TokenizationUnit
+			if u == "" {
+				u = r.Scores.TokenizationUnit
+			}
+			if u == "" {
+				u = "whitespace"
+			}
+			a.tokUnits[u] = struct{}{}
+			if r.Scores.Normalized.WordEdits == 0 {
+				a.exactMatch++
+			}
 		}
 	}
 	if r.RawScores != nil {
@@ -149,6 +161,7 @@ func (a *groupAccum) finalizeGroup() SanitizedGroupSummary {
 		v := a.normEdits.WER()
 		g.NormalizedWER = &v
 	}
+	g.TokenizationUnit, g.ErrorMetricLabel = summarizeTokenizationUnits(a.tokUnits)
 	if a.normEdits.RefChars > 0 {
 		v := a.normEdits.CER()
 		g.NormalizedCER = &v
@@ -193,6 +206,7 @@ func (a *groupAccum) finalizeDuration() SanitizedDurationSummary {
 		RefWordsTotal:    gs.RefWordsTotal,
 		NormalizedWER:    gs.NormalizedWER,
 		NormalizedCER:    gs.NormalizedCER,
+		ErrorMetricLabel: gs.ErrorMetricLabel,
 		StopMedianMS:     gs.StopToFinalLatency.MedianMS,
 		MeanWallRTF:      gs.MeanWallRTF,
 	}
@@ -424,6 +438,26 @@ func mean(vals []float64) float64 {
 	return sum / float64(len(vals))
 }
 
+func summarizeTokenizationUnits(units map[string]struct{}) (unit, label string) {
+	if len(units) == 0 {
+		return "whitespace", "WER"
+	}
+	if len(units) > 1 {
+		return "mixed_cluster_and_word", "MixedER"
+	}
+	for u := range units {
+		switch u {
+		case "character_cluster":
+			return "character_cluster", "CCER"
+		case "mixed_cluster_and_word":
+			return "mixed_cluster_and_word", "MixedER"
+		default:
+			return "whitespace", "WER"
+		}
+	}
+	return "whitespace", "WER"
+}
+
 func round2(v float64) float64 { return math.Round(v*100) / 100 }
 func round4(v float64) float64 { return math.Round(v*10000) / 10000 }
 
@@ -439,7 +473,7 @@ func WriteSummaryCSV(path string, summary *SanitizedRunSummary) error {
 	_ = w.Write([]string{
 		"run_id", "version", "git_commit", "config_id", "language", "pacing",
 		"evaluations", "unique_audio", "ok_count", "failed_count",
-		"ref_words", "norm_wer_pct", "norm_cer_pct", "strict_wer_pct", "legacy_wer_pct",
+		"ref_words", "error_metric_label", "tokenization_unit", "norm_wer_pct", "norm_cer_pct", "strict_wer_pct", "legacy_wer_pct",
 		"lid_correct", "lid_tested", "stop_median_ms", "stop_mean_ms", "wall_median_ms",
 		"mean_wall_rtf", "mean_stop_ratio", "sampled_peak_rss_mib",
 	})
@@ -468,6 +502,8 @@ func WriteSummaryCSV(path string, summary *SanitizedRunSummary) error {
 			strconv.Itoa(g.OKCount),
 			strconv.Itoa(g.FailedCount),
 			strconv.Itoa(g.RefWordsTotal),
+			g.ErrorMetricLabel,
+			g.TokenizationUnit,
 			fmtOptPct(g.NormalizedWER),
 			fmtOptPct(g.NormalizedCER),
 			fmtOptPct(g.StrictWER),

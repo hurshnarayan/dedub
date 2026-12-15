@@ -60,6 +60,8 @@ func main() {
 		err = cmdInternalReport(repoRoot, localRoot, args)
 	case "release":
 		err = cmdRelease(repoRoot, localRoot, args)
+	case "publish-reports":
+		err = cmdPublishReports(repoRoot, localRoot, args)
 	case "register-dataset":
 		err = cmdRegisterDataset(repoRoot, localRoot, args)
 	case "cancel-probe":
@@ -95,7 +97,8 @@ Subcommands:
   report <run-id>       Regenerate summary.json/summary.csv (and optional release summary)
   internal-report       Generate sanitized internal release Markdown report
   public-report         Generate allowlisted public JSON/Markdown report
-  release               Execute controlled release evaluation pipeline and reports
+  release               Execute controlled release evaluation pipeline (private artifacts by default)
+  publish-reports       Publish sanitized tracked reports (releases/reports/OVERVIEW) cleanly after benchmarking
   register-dataset      Register an external JSONL manifest without copying media into Git
   cancel-probe          Verify start -> audio -> cancel -> start -> silence emits zero leak
   import-historical     Import v0.9.0 / v0.9.1 aggregate summaries (labeled aggregate-only)
@@ -485,6 +488,7 @@ func cmdImportStab(repoRoot, localRoot string, args []string) error {
 func cmdRegressions(repoRoot, localRoot string, args []string) int {
 	fs := flag.NewFlagSet("regressions", flag.ExitOnError)
 	policyPath := fs.String("policy", bench.DefaultPolicyPath(repoRoot), "regression policy JSON path")
+	resourcesID := fs.String("resources", "", "optional matching resource stability run_id under local/resources/")
 	strictWarn := fs.Bool("strict-warnings", false, "exit 2 on WARNING")
 	allowLimited := fs.Bool("allow-limited-comparability", false, "evaluate deltas under WARNING when runs have LIMITED_COMPARABILITY")
 	justification := fs.String("justification", "", "written justification required with --allow-limited-comparability")
@@ -510,10 +514,25 @@ func cmdRegressions(repoRoot, localRoot string, args []string) int {
 		fmt.Fprintf(os.Stderr, "load candidate: %v\n", err)
 		return 1
 	}
+	var resRep *bench.ResourceStabilityReport
+	if *resourcesID != "" {
+		raw, rErr := os.ReadFile(filepath.Join(localRoot, "resources", *resourcesID, "resources.json"))
+		if rErr != nil {
+			fmt.Fprintf(os.Stderr, "load resources %s: %v\n", *resourcesID, rErr)
+			return 1
+		}
+		var rr bench.ResourceStabilityReport
+		if jErr := json.Unmarshal(raw, &rr); jErr != nil {
+			fmt.Fprintf(os.Stderr, "parse resources %s: %v\n", *resourcesID, jErr)
+			return 1
+		}
+		resRep = &rr
+	}
 	rep := bench.EvaluateRegressionsWithOptions(pol, baseRun, baseRes, candRun, candRes, bench.RegressionOptions{
 		StrictWarnings:            *strictWarn,
 		AllowLimitedComparability: *allowLimited,
 		Justification:             *justification,
+		ResourceReport:            resRep,
 	})
 	var out string
 	if *asJSON {
@@ -859,25 +878,33 @@ func cmdRelease(repoRoot, localRoot string, args []string) error {
 	level := fs.String("level", "release", "benchmark level (quick, regression, full, release)")
 	reps := fs.Int("reps", 3, "repetitions per recording")
 	warmup := fs.Int("warmup", 1, "warm-up clips per configuration")
+	resMode := fs.String("resource-mode", "en", "mode for fresh paired resource stability run")
+	resSessions := fs.Int("resource-sessions", 10, "session count for fresh paired resource stability run")
+	skipRes := fs.Bool("skip-resources", false, "skip fresh paired resource stability run (release gate will report NOT_RUN)")
 	trace := fs.Bool("trace", false, "capture per-chunk traces.jsonl")
 	dryRun := fs.Bool("dry-run", false, "plan release workflow without running inference")
-	publish := fs.Bool("publish-summary", false, "export candidate summary to benchmarks/releases/")
+	publishSummary := fs.Bool("publish-summary", false, "export candidate summary to tracked benchmarks/releases/ after evaluation")
+	publishReports := fs.Bool("publish-reports", false, "publish tracked internal/public reports & OVERVIEW.md after evaluation")
 	asJSON := fs.Bool("json", false, "output JSON")
 	_ = fs.Parse(args)
 
 	res, err := bench.RunReleaseWorkflow(bench.ReleaseOptions{
-		RepoRoot:       repoRoot,
-		LocalRoot:      localRoot,
-		BinaryPath:     *binPath,
-		ModelsDir:      *modelsDir,
-		PacksDir:       *packsDir,
-		BaselineRunID:  *baseID,
-		Level:          *level,
-		Repetitions:    *reps,
-		WarmupClips:    *warmup,
-		TraceEnabled:   *trace,
-		DryRun:         *dryRun,
-		PublishSummary: *publish,
+		RepoRoot:         repoRoot,
+		LocalRoot:        localRoot,
+		BinaryPath:       *binPath,
+		ModelsDir:        *modelsDir,
+		PacksDir:         *packsDir,
+		BaselineRunID:    *baseID,
+		Level:            *level,
+		Repetitions:      *reps,
+		WarmupClips:      *warmup,
+		ResourceMode:     *resMode,
+		ResourceSessions: *resSessions,
+		SkipResources:    *skipRes,
+		TraceEnabled:     *trace,
+		DryRun:           *dryRun,
+		PublishSummary:   *publishSummary,
+		PublishReports:   *publishReports,
 	})
 	if err != nil {
 		return err
@@ -887,18 +914,69 @@ func cmdRelease(repoRoot, localRoot string, args []string) error {
 		fmt.Println(string(b))
 		return nil
 	}
-	fmt.Printf("Release Workflow (dry_run=%v): valid=%v planned=%d baseline=%s candidate=%s\n",
-		res.DryRun, res.ValidationValid, res.PlannedTasks, res.BaselineRunID, res.CandidateRunID)
+	fmt.Printf("Release Workflow (dry_run=%v infra=%s): valid=%v planned=%d baseline=%s candidate=%s resources=%s (bin_match=%v)\n",
+		res.DryRun, res.InfraStatus, res.ValidationValid, res.PlannedTasks, res.BaselineRunID, res.CandidateRunID, res.ResourceRunID, res.ResourceBinaryMatched)
 	if res.CandidateRunID != "" {
-		fmt.Printf("  Default Gate: %s (exit %d) | Release Gate: %s (exit %d)\n",
+		fmt.Printf("  Default Gate: %s (exit %d) | Production Release Gate: %s (exit %d)\n",
 			res.DefaultGateStatus, res.DefaultExitCode, res.ReleaseGateStatus, res.ReleaseExitCode)
+		if res.LocalReport != "" {
+			fmt.Printf("  Local Report (private): %s\n", res.LocalReport)
+		}
 		if res.InternalReport != "" {
-			fmt.Printf("  Internal Report: %s\n", res.InternalReport)
+			fmt.Printf("  Internal Report (published): %s\n", res.InternalReport)
 		}
 		if res.PublicReports != nil {
-			fmt.Printf("  Public Reports: %s, %s\n", res.PublicReports.JSONPath, res.PublicReports.MarkdownPath)
+			fmt.Printf("  Public Reports (published): %s, %s\n", res.PublicReports.JSONPath, res.PublicReports.MarkdownPath)
 		}
 	}
+	return nil
+}
+
+func cmdPublishReports(repoRoot, localRoot string, args []string) error {
+	fs := flag.NewFlagSet("publish-reports", flag.ExitOnError)
+	baseID := fs.String("baseline", "", "baseline run ID")
+	candID := fs.String("candidate", "", "candidate run ID (required)")
+	resID := fs.String("resources", "", "optional paired resource stability run_id")
+	publishSummary := fs.Bool("publish-summary", false, "also export sanitized candidate summary to benchmarks/releases/")
+	_ = fs.Parse(args)
+	if *candID == "" {
+		return fmt.Errorf("--candidate <run-id> required")
+	}
+	candRun, _, err := bench.LoadRunAndResults(localRoot, *candID)
+	if err != nil {
+		return err
+	}
+	if *publishSummary && candRun.Status == bench.StatusCompleted {
+		if _, err := bench.ExportSanitizedSummaryFromFile(repoRoot, candRun, candRun.ArtifactPaths.Results); err != nil {
+			return err
+		}
+	}
+	var regOpts bench.RegressionOptions
+	if *resID != "" {
+		raw, rErr := os.ReadFile(filepath.Join(localRoot, "resources", *resID, "resources.json"))
+		if rErr != nil {
+			return fmt.Errorf("load resources %s: %w", *resID, rErr)
+		}
+		var rr bench.ResourceStabilityReport
+		if jErr := json.Unmarshal(raw, &rr); jErr != nil {
+			return fmt.Errorf("parse resources %s: %w", *resID, jErr)
+		}
+		regOpts.ResourceReport = &rr
+	}
+	intPath, err := bench.GenerateInternalReleaseReportTo(repoRoot, localRoot, *baseID, *candID, "", regOpts)
+	if err != nil {
+		return err
+	}
+	pubPaths, err := bench.GeneratePublicReport(repoRoot, localRoot)
+	if err != nil {
+		return err
+	}
+	ovPath, err := bench.GenerateOverview(repoRoot, localRoot)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Published sanitized reports:\n  - Internal: %s\n  - Public:   %s, %s\n  - Overview: %s\n",
+		intPath, pubPaths.JSONPath, pubPaths.MarkdownPath, ovPath)
 	return nil
 }
 
@@ -925,8 +1003,12 @@ func printRunSummary(s *bench.SanitizedRunSummary) {
 		if g.LIDTested > 0 {
 			lid = fmt.Sprintf(" LID=%d/%d", g.LIDCorrect, g.LIDTested)
 		}
-		fmt.Printf("  - %s [%s/%s] n=%d (unique=%d): NormWER=%s NormCER=%s StopP50=%.1fms WallP50=%.1fms WallRTF=%.3f%s\n",
+		metricLabel := g.ErrorMetricLabel
+		if metricLabel == "" {
+			metricLabel = "WER"
+		}
+		fmt.Printf("  - %s [%s/%s] n=%d (unique=%d): Norm%s=%s NormCER=%s StopP50=%.1fms WallP50=%.1fms WallRTF=%.3f%s\n",
 			g.ConfigID, g.Language, g.Pacing, g.Evaluations, g.UniqueAudioCount,
-			wer, cer, g.StopToFinalLatency.MedianMS, g.WallLatency.MedianMS, g.MeanWallRTF, lid)
+			metricLabel, wer, cer, g.StopToFinalLatency.MedianMS, g.WallLatency.MedianMS, g.MeanWallRTF, lid)
 	}
 }

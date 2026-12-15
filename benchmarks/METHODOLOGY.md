@@ -16,13 +16,20 @@ This document is the single authoritative specification for Dedub's benchmarking
 - An executable's SHA-256 checksum is always recorded alongside build-time metadata (`version`, `git_commit`, `git_dirty`, `build_time`, `build_config`).
 - Never attribute a binary to the current working tree's Git commit merely because it was invoked from that directory. If the binary does not carry verifiable build-time Git provenance, label it explicitly (`unverified_source` or `external_binary`).
 
-## 3. Scoring Methodology (`scoring-v2`)
+## 3. Scoring Methodology (`scoring-v2.1`)
 
 Canonical scoring lives in `core/internal/eval/scoring.go` and computes three independent views for every transcript pair:
 
 1. **Strict (NFC):** Unicode NFC normalization, whitespace collapsed to single ASCII spaces; case and all punctuation preserved.
 2. **Normalized (NFC):** Unicode NFC normalization, lowercased; preserves letters, digits, Unicode combining marks (`unicode.IsMark`), symbols (`unicode.IsSymbol`), `#@%`, ZWNJ (`\u200c`), ZWJ (`\u200d`), intra-word punctuation (`'`, `’`, `-`, `‐`, `‑`, `.`, `_`, `/`), and intra-number separators (`,`, `:`, `٫`, `٬`). Other punctuation maps to spaces.
 3. **Legacy:** Pre-stabilization ASCII-oriented tokenization (treats combining marks as separators). Kept strictly for historical comparison against pre-v0.10.0 numbers.
+
+### Tokenization Units & Error Metric Labels (`scoring-v2.1`)
+
+- **`whitespace` (`WER`):** Space-delimited word tokenization. Mathematically identical to `scoring-v2` on whitespace scripts; historical `scoring-v2` baselines remain `COMPARABLE` with `scoring-v2.1` runs when all evaluated pairs use `whitespace`.
+- **`character_cluster` (`CCER`):** Base-character plus combining-mark cluster segmentation (`auto_script` for non-space-delimited scripts: Han, Hiragana, Katakana, Thai, Lao, Khmer, Myanmar, or explicit `char_cluster`). Reported explicitly as **`CCER` (Character-Cluster Error Rate)** and never presented as conventional `WER`.
+- **`mixed_cluster_and_word` (`MixedER`):** Recordings mixing space-delimited words and unspaced script clusters. Reported explicitly as **`MixedER`**.
+- **Comparability rule:** Comparisons between `scoring-v2` and non-`whitespace` `scoring-v2.1` results, or pairs whose `tokenization_unit` differs between baseline and candidate, are flagged **`INCOMPARABLE`**.
 
 ### Rules and Conventions
 
@@ -59,7 +66,7 @@ Canonical scoring lives in `core/internal/eval/scoring.go` and computes three in
 - Matched comparisons require identical `recording_id`, `audio_sha256`, `reference_sha256`, `scoring_version`, `pacing`, `hardware_class`, and comparable `instrumentation_level`. Newly added recordings are reported separately from the matched subset.
 - Private audio, transcripts, alignment positions, filenames, local paths, and machine identifiers stay strictly inside gitignored `benchmarks/local/` (or `.testvoices/`) and never enter tracked files or public reports. Public exports use typed allowlisted Go structures only and are verified by `VerifyReportPrivacy`.
 
-## 8. Regression Gates, Statistical Tests & Language Extensibility (`scoring-v2` + `methodology-v1`)
+## 8. Regression Gates, Statistical Tests & Language Extensibility (`scoring-v2.1` + `methodology-v1`)
 
 - **Repetition deduplication:** Before paired statistical testing, repeated `(recording_id, config_id)` and duplicate `audio_sha256` evaluations collapse into single independent paired units so repetitions never inflate statistical sample size `n`.
 - **Paired confidence intervals & significance tests:** When independent `n >= 20`, comparisons compute deterministic 1,000-resample paired bootstrap 95% confidence intervals on WER delta (percentage points) and Stop-to-final relative latency delta. Exact two-sided McNemar binomial tests run when discordant exact-match flips `>= 6`. Below those counts, tests are omitted cleanly and marked `insufficient_data`.

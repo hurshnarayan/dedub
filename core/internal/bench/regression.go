@@ -39,19 +39,23 @@ type RegressionPolicy struct {
 	RequireCleanProvenance     bool                               `json:"require_clean_provenance,omitempty"`
 	RequireCancelProbe         bool                               `json:"require_cancel_probe,omitempty"`
 	RequireSilenceCheck        bool                               `json:"require_silence_check,omitempty"`
+	RequireFreshResources      bool                               `json:"require_fresh_resources,omitempty"`
 	LanguageOverrides          map[string]LanguagePolicyOverride `json:"language_overrides,omitempty"`
 	CriticalInvariants         struct {
-		MaxCrashes            int `json:"max_crashes"`
-		MaxTimeouts           int `json:"max_timeouts"`
-		MaxScriptErrors       int `json:"max_script_errors"`
-		MaxMeaningAlterations int `json:"max_meaning_alterations"`
-		MaxTruncationWarnings int `json:"max_truncation_warnings"`
+		MaxCrashes               int  `json:"max_crashes"`
+		MaxTimeouts              int  `json:"max_timeouts"`
+		MaxScriptErrors          int  `json:"max_script_errors"`
+		MaxMeaningAlterations    int  `json:"max_meaning_alterations"`
+		MaxTruncationWarnings    int  `json:"max_truncation_warnings"`
+		MaxMissingSpeechFailures *int `json:"max_missing_speech_failures,omitempty"`
+		MaxRoutingFailures       *int `json:"max_routing_failures,omitempty"`
 	} `json:"critical_invariants"`
 	AccuracyGates struct {
-		WarnWERDeltaPP float64 `json:"warn_wer_delta_pp"`
-		FailWERDeltaPP float64 `json:"fail_wer_delta_pp"`
-		WarnLIDDropPP  float64 `json:"warn_lid_drop_pp"`
-		FailLIDDropPP  float64 `json:"fail_lid_drop_pp"`
+		WarnWERDeltaPP     float64  `json:"warn_wer_delta_pp"`
+		FailWERDeltaPP     float64  `json:"fail_wer_delta_pp"`
+		WarnLIDDropPP      float64  `json:"warn_lid_drop_pp"`
+		FailLIDDropPP      float64  `json:"fail_lid_drop_pp"`
+		MaxGroupNormWERPct *float64 `json:"max_group_norm_wer_pct,omitempty"`
 	} `json:"accuracy_gates"`
 	LatencyGates struct {
 		WarnStopMedianRelDelta float64 `json:"warn_stop_median_rel_delta"`
@@ -80,6 +84,7 @@ type RegressionOptions struct {
 	StrictWarnings            bool
 	AllowLimitedComparability bool
 	Justification             string
+	ResourceReport            *ResourceStabilityReport
 }
 
 type RegressionReport struct {
@@ -117,16 +122,20 @@ func EvaluateRegressions(pol *RegressionPolicy, baseRun *RunRecord, baseRes []Re
 // unverified binary) return INCOMPARABLE (exit 4) rather than unconditional PASS.
 func EvaluateRegressionsWithOptions(pol *RegressionPolicy, baseRun *RunRecord, baseRes []ResultRecord, candRun *RunRecord, candRes []ResultRecord, opts RegressionOptions) *RegressionReport {
 	strictWarnings := opts.StrictWarnings
+	baseID := ""
+	if baseRun != nil {
+		baseID = baseRun.RunID
+	}
 	rep := &RegressionReport{
 		SchemaVersion:  SchemaVersion,
 		PolicyID:       pol.PolicyID,
-		BaselineRunID:  baseRun.RunID,
+		BaselineRunID:  baseID,
 		CandidateRunID: candRun.RunID,
 		OverallStatus:  GatePass,
 	}
 
-	var crashes, timeouts, scriptErrs, meaningAlts, truncs, silTested, silFalse int
-	var crashIDs, timeoutIDs, scriptIDs, meaningIDs, truncIDs, silIDs []string
+	var crashes, timeouts, scriptErrs, meaningAlts, truncs, missingSpeech, routingFails, silTested, silFalse int
+	var crashIDs, timeoutIDs, scriptIDs, meaningIDs, truncIDs, missingSpeechIDs, routingIDs, silIDs []string
 	langCounts := make(map[string]int)
 	var candCPU []float64
 	var baseCPU []float64
@@ -168,6 +177,12 @@ func EvaluateRegressionsWithOptions(pol *RegressionPolicy, baseRun *RunRecord, b
 			case "token_truncation":
 				truncs++
 				truncIDs = append(truncIDs, r.RecordingID)
+			case "missing_beginning", "missing_ending":
+				missingSpeech++
+				missingSpeechIDs = append(missingSpeechIDs, r.RecordingID+":"+f.Category)
+			case "language_routing_failure":
+				routingFails++
+				routingIDs = append(routingIDs, r.RecordingID)
 			}
 		}
 	}
@@ -195,6 +210,89 @@ func EvaluateRegressionsWithOptions(pol *RegressionPolicy, baseRun *RunRecord, b
 	addCritical("script_errors", scriptErrs, pol.CriticalInvariants.MaxScriptErrors, scriptIDs)
 	addCritical("meaning_alterations", meaningAlts, pol.CriticalInvariants.MaxMeaningAlterations, meaningIDs)
 	addCritical("token_truncations", truncs, pol.CriticalInvariants.MaxTruncationWarnings, truncIDs)
+	if pol.CriticalInvariants.MaxMissingSpeechFailures != nil {
+		addCritical("missing_speech_failures", missingSpeech, *pol.CriticalInvariants.MaxMissingSpeechFailures, missingSpeechIDs)
+	}
+	if pol.CriticalInvariants.MaxRoutingFailures != nil {
+		addCritical("language_routing_failures", routingFails, *pol.CriticalInvariants.MaxRoutingFailures, routingIDs)
+	}
+
+	if pol.AccuracyGates.MaxGroupNormWERPct != nil && len(candRes) > 0 {
+		maxPct := *pol.AccuracyGates.MaxGroupNormWERPct
+		candSum := AggregateRun(candRun, candRes)
+		var offending []string
+		worstPct := -1.0
+		worstDesc := "none"
+		for _, g := range candSum.Groups {
+			if g.NormalizedWER == nil {
+				continue
+			}
+			pct := *g.NormalizedWER * 100.0
+			label := g.ErrorMetricLabel
+			if label == "" {
+				label = "WER"
+			}
+			if pct > worstPct {
+				worstPct = pct
+				worstDesc = fmt.Sprintf("%s/%s %.2f%% Norm %s", g.ConfigID, g.Language, pct, label)
+			}
+			if pct > maxPct {
+				offending = append(offending, fmt.Sprintf("%s/%s=%.2f%% (%s)", g.ConfigID, g.Language, pct, label))
+				rep.Gates = append(rep.Gates, GateResult{
+					Gate:     "abs_group_error_ceiling",
+					Scope:    fmt.Sprintf("%s/%s", g.ConfigID, g.Language),
+					Status:   GateFail,
+					Observed: fmt.Sprintf("%.2f%% Norm %s", pct, label),
+					Limit:    fmt.Sprintf("<= %.2f%%", maxPct),
+				})
+			}
+		}
+		if len(offending) == 0 && worstPct >= 0 {
+			rep.Gates = append(rep.Gates, GateResult{
+				Gate:     "abs_group_error_ceiling",
+				Status:   GatePass,
+				Observed: worstDesc,
+				Limit:    fmt.Sprintf("<= %.2f%%", maxPct),
+			})
+		}
+	}
+
+	if pol.RequireFreshResources {
+		switch {
+		case opts.ResourceReport == nil:
+			rep.Gates = append(rep.Gates, GateResult{
+				Gate:     "fresh_resource_stability",
+				Status:   GateNotRun,
+				Observed: "missing",
+				Limit:    "fresh stability check with matching verified_clean binary SHA-256",
+				Details:  []string{"run via release workflow or pass --resources <resource-run-id>"},
+			})
+		case candRun.Provenance.BinarySHA256 == "" || opts.ResourceReport.BinarySHA256 == "" ||
+			opts.ResourceReport.BinarySHA256 != candRun.Provenance.BinarySHA256 ||
+			opts.ResourceReport.ProvenanceStatus != "verified_clean":
+			rep.Gates = append(rep.Gates, GateResult{
+				Gate:     "fresh_resource_stability",
+				Status:   GateIncomparable,
+				Observed: fmt.Sprintf("res_sha=%s res_prov=%s cand_sha=%s", opts.ResourceReport.BinarySHA256, opts.ResourceReport.ProvenanceStatus, candRun.Provenance.BinarySHA256),
+				Limit:    "matching verified_clean binary_sha256",
+				Details:  []string{"historical or dirty resource report cannot satisfy release provenance requirement"},
+			})
+		case opts.ResourceReport.LeakSuspected:
+			rep.Gates = append(rep.Gates, GateResult{
+				Gate:     "fresh_resource_stability",
+				Status:   GateFail,
+				Observed: fmt.Sprintf("%s post_warmup=%+.2fMiB leak_suspected=true", opts.ResourceReport.RunID, opts.ResourceReport.PostWarmupGrowthMiB),
+				Limit:    "leak_suspected == false",
+			})
+		default:
+			rep.Gates = append(rep.Gates, GateResult{
+				Gate:     "fresh_resource_stability",
+				Status:   GatePass,
+				Observed: fmt.Sprintf("%s (%s/%d sess) post_warmup=%+.2fMiB idleCPU=%.2f%%", opts.ResourceReport.RunID, opts.ResourceReport.Mode, opts.ResourceReport.SessionsCompleted, opts.ResourceReport.PostWarmupGrowthMiB, opts.ResourceReport.IdleCPUPct),
+				Limit:    "matching clean binary SHA-256, leak_suspected == false",
+			})
+		}
+	}
 
 	if silFalse > 0 {
 		rep.Gates = append(rep.Gates, GateResult{
@@ -278,156 +376,165 @@ func EvaluateRegressionsWithOptions(pol *RegressionPolicy, baseRun *RunRecord, b
 		}
 	}
 
-	cmp := CompareRuns(baseRun, baseRes, candRun, candRes)
 	runDeltaGates := false
-	switch cmp.Comparability {
-	case Incomparable:
+	if baseRun == nil || baseRun.RunID == "" {
 		rep.Gates = append(rep.Gates, GateResult{
-			Gate:     "comparability",
-			Status:   GateIncomparable,
-			Observed: string(cmp.Comparability),
-			Details:  cmp.ComparabilityReasons,
+			Gate:     "baseline_comparison",
+			Status:   GateNotRun,
+			Observed: "no baseline run",
+			Limit:    "comparable baseline required",
 		})
-	case LimitedComparability:
-		if opts.AllowLimitedComparability && strings.TrimSpace(opts.Justification) != "" {
-			rep.Gates = append(rep.Gates, GateResult{
-				Gate:     "comparability",
-				Status:   GateWarning,
-				Observed: fmt.Sprintf("%s (waived: %s)", cmp.Comparability, strings.TrimSpace(opts.Justification)),
-				Details:  cmp.ComparabilityReasons,
-			})
-			runDeltaGates = true
-		} else {
-			details := append([]string(nil), cmp.ComparabilityReasons...)
-			details = append(details, "pass --allow-limited-comparability --justification \"...\" to inspect deltas under WARNING")
+	} else {
+		cmp := CompareRuns(baseRun, baseRes, candRun, candRes)
+		switch cmp.Comparability {
+		case Incomparable:
 			rep.Gates = append(rep.Gates, GateResult{
 				Gate:     "comparability",
 				Status:   GateIncomparable,
 				Observed: string(cmp.Comparability),
-				Details:  details,
+				Details:  cmp.ComparabilityReasons,
 			})
-		}
-	default:
-		runDeltaGates = true
-	}
-	if runDeltaGates {
-		if len(cmp.Languages) == 0 {
-			rep.Gates = append(rep.Gates, GateResult{
-				Gate:     "scored_language_comparisons",
-				Status:   GateInsufficientData,
-				Observed: "0",
-				Limit:    ">= 1 language",
-			})
-		}
-		for _, lc := range cmp.Languages {
-			minAcc := pol.MinSamplesForAccuracyGate
-			minLat := pol.MinSamplesForLatencyGate
-			warnWER := pol.AccuracyGates.WarnWERDeltaPP
-			failWER := pol.AccuracyGates.FailWERDeltaPP
-			warnStop := pol.LatencyGates.WarnStopMedianRelDelta
-			failStop := pol.LatencyGates.FailStopMedianRelDelta
-			if ov, ok := pol.LanguageOverrides[lc.Language]; ok {
-				if ov.MinSamplesAccuracy != nil {
-					minAcc = *ov.MinSamplesAccuracy
-				}
-				if ov.MinSamplesLatency != nil {
-					minLat = *ov.MinSamplesLatency
-				}
-				if ov.WarnWERDeltaPP != nil {
-					warnWER = *ov.WarnWERDeltaPP
-				}
-				if ov.FailWERDeltaPP != nil {
-					failWER = *ov.FailWERDeltaPP
-				}
-				if ov.WarnStopMedianRelDelta != nil {
-					warnStop = *ov.WarnStopMedianRelDelta
-				}
-				if ov.FailStopMedianRelDelta != nil {
-					failStop = *ov.FailStopMedianRelDelta
-				}
-			}
-			if lc.MatchedRecordings < minAcc {
+		case LimitedComparability:
+			if opts.AllowLimitedComparability && strings.TrimSpace(opts.Justification) != "" {
 				rep.Gates = append(rep.Gates, GateResult{
-					Gate:     "wer_delta_pp",
-					Scope:    lc.Language,
+					Gate:     "comparability",
+					Status:   GateWarning,
+					Observed: fmt.Sprintf("%s (waived: %s)", cmp.Comparability, strings.TrimSpace(opts.Justification)),
+					Details:  cmp.ComparabilityReasons,
+				})
+				runDeltaGates = true
+			} else {
+				details := append([]string(nil), cmp.ComparabilityReasons...)
+				details = append(details, "pass --allow-limited-comparability --justification \"...\" to inspect deltas under WARNING")
+				rep.Gates = append(rep.Gates, GateResult{
+					Gate:     "comparability",
+					Status:   GateIncomparable,
+					Observed: string(cmp.Comparability),
+					Details:  details,
+				})
+			}
+		default:
+			runDeltaGates = true
+		}
+		if runDeltaGates {
+			if len(cmp.Languages) == 0 {
+				rep.Gates = append(rep.Gates, GateResult{
+					Gate:     "scored_language_comparisons",
 					Status:   GateInsufficientData,
-					Observed: fmt.Sprintf("matched=%d", lc.MatchedRecordings),
-					Limit:    fmt.Sprintf("min=%d", minAcc),
+					Observed: "0",
+					Limit:    ">= 1 language",
 				})
-				continue
 			}
-			if lc.WERDeltaPP != nil {
-				st := GatePass
-				dpp := *lc.WERDeltaPP
-				if dpp >= failWER {
-					st = GateFail
-				} else if dpp >= warnWER {
-					st = GateWarning
+			for _, lc := range cmp.Languages {
+				minAcc := pol.MinSamplesForAccuracyGate
+				minLat := pol.MinSamplesForLatencyGate
+				warnWER := pol.AccuracyGates.WarnWERDeltaPP
+				failWER := pol.AccuracyGates.FailWERDeltaPP
+				warnStop := pol.LatencyGates.WarnStopMedianRelDelta
+				failStop := pol.LatencyGates.FailStopMedianRelDelta
+				if ov, ok := pol.LanguageOverrides[lc.Language]; ok {
+					if ov.MinSamplesAccuracy != nil {
+						minAcc = *ov.MinSamplesAccuracy
+					}
+					if ov.MinSamplesLatency != nil {
+						minLat = *ov.MinSamplesLatency
+					}
+					if ov.WarnWERDeltaPP != nil {
+						warnWER = *ov.WarnWERDeltaPP
+					}
+					if ov.FailWERDeltaPP != nil {
+						failWER = *ov.FailWERDeltaPP
+					}
+					if ov.WarnStopMedianRelDelta != nil {
+						warnStop = *ov.WarnStopMedianRelDelta
+					}
+					if ov.FailStopMedianRelDelta != nil {
+						failStop = *ov.FailStopMedianRelDelta
+					}
 				}
-				rep.Gates = append(rep.Gates, GateResult{
-					Gate:     "wer_delta_pp",
-					Scope:    lc.Language,
-					Status:   st,
-					Observed: fmt.Sprintf("%+.2f pp", dpp),
-					Limit:    fmt.Sprintf("warn < +%.2f pp, fail < +%.2f pp", warnWER, failWER),
-				})
-			}
-			if lc.MatchedRecordings < minLat {
-				rep.Gates = append(rep.Gates, GateResult{
-					Gate:     "stop_median_rel_delta",
-					Scope:    lc.Language,
-					Status:   GateInsufficientData,
-					Observed: fmt.Sprintf("matched=%d", lc.MatchedRecordings),
-					Limit:    fmt.Sprintf("min=%d", minLat),
-				})
-			} else if lc.StopMedianRelDelta != nil {
-				st := GatePass
-				rel := *lc.StopMedianRelDelta
-				if rel >= failStop {
-					st = GateFail
-				} else if rel >= warnStop {
-					st = GateWarning
+				if lc.MatchedRecordings < minAcc {
+					rep.Gates = append(rep.Gates, GateResult{
+						Gate:     "wer_delta_pp",
+						Scope:    lc.Language,
+						Status:   GateInsufficientData,
+						Observed: fmt.Sprintf("matched=%d", lc.MatchedRecordings),
+						Limit:    fmt.Sprintf("min=%d", minAcc),
+					})
+					continue
 				}
-				rep.Gates = append(rep.Gates, GateResult{
-					Gate:     "stop_median_rel_delta",
-					Scope:    lc.Language,
-					Status:   st,
-					Observed: fmt.Sprintf("%+.1f%%", rel*100),
-					Limit:    fmt.Sprintf("warn < +%.0f%%, fail < +%.0f%%", warnStop*100, failStop*100),
-				})
+				if lc.WERDeltaPP != nil {
+					st := GatePass
+					dpp := *lc.WERDeltaPP
+					if dpp >= failWER {
+						st = GateFail
+					} else if dpp >= warnWER {
+						st = GateWarning
+					}
+					rep.Gates = append(rep.Gates, GateResult{
+						Gate:     "wer_delta_pp",
+						Scope:    lc.Language,
+						Status:   st,
+						Observed: fmt.Sprintf("%+.2f pp", dpp),
+						Limit:    fmt.Sprintf("warn < +%.2f pp, fail < +%.2f pp", warnWER, failWER),
+					})
+				}
+				if lc.MatchedRecordings < minLat {
+					rep.Gates = append(rep.Gates, GateResult{
+						Gate:     "stop_median_rel_delta",
+						Scope:    lc.Language,
+						Status:   GateInsufficientData,
+						Observed: fmt.Sprintf("matched=%d", lc.MatchedRecordings),
+						Limit:    fmt.Sprintf("min=%d", minLat),
+					})
+				} else if lc.StopMedianRelDelta != nil {
+					st := GatePass
+					rel := *lc.StopMedianRelDelta
+					if rel >= failStop {
+						st = GateFail
+					} else if rel >= warnStop {
+						st = GateWarning
+					}
+					rep.Gates = append(rep.Gates, GateResult{
+						Gate:     "stop_median_rel_delta",
+						Scope:    lc.Language,
+						Status:   st,
+						Observed: fmt.Sprintf("%+.1f%%", rel*100),
+						Limit:    fmt.Sprintf("warn < +%.0f%%, fail < +%.0f%%", warnStop*100, failStop*100),
+					})
+				}
 			}
-		}
 
-		// Resource gates: ChildMaxRSS and CPU utilization.
-		if baseRun.ChildMaxRSSBytes > 0 && candRun.ChildMaxRSSBytes > 0 {
-			dMiB := float64(candRun.ChildMaxRSSBytes-baseRun.ChildMaxRSSBytes) / (1024.0 * 1024.0)
-			st := GatePass
-			if dMiB >= pol.ResourceGates.FailChildMaxRSSDeltaMiB {
-				st = GateFail
-			} else if dMiB >= pol.ResourceGates.WarnChildMaxRSSDeltaMiB {
-				st = GateWarning
+			// Resource gates: ChildMaxRSS and CPU utilization.
+			if baseRun.ChildMaxRSSBytes > 0 && candRun.ChildMaxRSSBytes > 0 {
+				dMiB := float64(candRun.ChildMaxRSSBytes-baseRun.ChildMaxRSSBytes) / (1024.0 * 1024.0)
+				st := GatePass
+				if dMiB >= pol.ResourceGates.FailChildMaxRSSDeltaMiB {
+					st = GateFail
+				} else if dMiB >= pol.ResourceGates.WarnChildMaxRSSDeltaMiB {
+					st = GateWarning
+				}
+				rep.Gates = append(rep.Gates, GateResult{
+					Gate:     "child_max_rss_delta_mib",
+					Status:   st,
+					Observed: fmt.Sprintf("%+.1f MiB", dMiB),
+					Limit:    fmt.Sprintf("warn < +%.0f MiB, fail < +%.0f MiB", pol.ResourceGates.WarnChildMaxRSSDeltaMiB, pol.ResourceGates.FailChildMaxRSSDeltaMiB),
+				})
 			}
-			rep.Gates = append(rep.Gates, GateResult{
-				Gate:     "child_max_rss_delta_mib",
-				Status:   st,
-				Observed: fmt.Sprintf("%+.1f MiB", dMiB),
-				Limit:    fmt.Sprintf("warn < +%.0f MiB, fail < +%.0f MiB", pol.ResourceGates.WarnChildMaxRSSDeltaMiB, pol.ResourceGates.FailChildMaxRSSDeltaMiB),
-			})
-		}
-		if len(baseCPU) > 0 && len(candCPU) > 0 {
-			dCPU := mean(candCPU) - mean(baseCPU)
-			st := GatePass
-			if dCPU >= pol.ResourceGates.FailCPUUtilDeltaPct {
-				st = GateFail
-			} else if dCPU >= pol.ResourceGates.WarnCPUUtilDeltaPct {
-				st = GateWarning
+			if len(baseCPU) > 0 && len(candCPU) > 0 {
+				dCPU := mean(candCPU) - mean(baseCPU)
+				st := GatePass
+				if dCPU >= pol.ResourceGates.FailCPUUtilDeltaPct {
+					st = GateFail
+				} else if dCPU >= pol.ResourceGates.WarnCPUUtilDeltaPct {
+					st = GateWarning
+				}
+				rep.Gates = append(rep.Gates, GateResult{
+					Gate:     "cpu_util_delta_pct",
+					Status:   st,
+					Observed: fmt.Sprintf("%+.1f%%", dCPU),
+					Limit:    fmt.Sprintf("warn < +%.0f%%, fail < +%.0f%%", pol.ResourceGates.WarnCPUUtilDeltaPct, pol.ResourceGates.FailCPUUtilDeltaPct),
+				})
 			}
-			rep.Gates = append(rep.Gates, GateResult{
-				Gate:     "cpu_util_delta_pct",
-				Status:   st,
-				Observed: fmt.Sprintf("%+.1f%%", dCPU),
-				Limit:    fmt.Sprintf("warn < +%.0f%%, fail < +%.0f%%", pol.ResourceGates.WarnCPUUtilDeltaPct, pol.ResourceGates.FailCPUUtilDeltaPct),
-			})
 		}
 	}
 

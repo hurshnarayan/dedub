@@ -69,13 +69,16 @@ type ReferenceCoverage struct {
 	InsertedCount      int      `json:"inserted_count"`
 }
 
-// DetailedScores holds decomposed counts for all three scoring methodologies
-// plus Normalized reference coverage alignment.
+// DetailedScores holds decomposed counts for all three scoring methodologies,
+// Normalized reference coverage alignment, and explicit tokenization/metric labels
+// so character-cluster error rates (CCER) are never presented as conventional WER.
 type DetailedScores struct {
-	Strict     DetailedEditCounts `json:"strict"`
-	Normalized DetailedEditCounts `json:"normalized"`
-	Legacy     DetailedEditCounts `json:"legacy"`
-	Coverage   ReferenceCoverage  `json:"coverage"`
+	Strict           DetailedEditCounts `json:"strict"`
+	Normalized       DetailedEditCounts `json:"normalized"`
+	Legacy           DetailedEditCounts `json:"legacy"`
+	Coverage         ReferenceCoverage  `json:"coverage"`
+	TokenizationUnit string             `json:"tokenization_unit"`  // "whitespace", "character_cluster", "mixed_cluster_and_word"
+	ErrorMetricLabel string             `json:"error_metric_label"` // "WER", "CCER", "MixedER"
 }
 
 // ScoreOptions customizes script-aware tokenization and normalization for
@@ -120,11 +123,45 @@ func CompareDetailedWithOptions(reference, hypothesis string, opts ScoreOptions)
 	normCounts, cov := countDetailedEditsOpts(normRef, normHyp, opts)
 	strictCounts, _ := countDetailedEditsOpts(ref, hyp, opts)
 	legacyCounts, _ := countDetailedEditsOpts(legacyText(reference), legacyText(hypothesis), opts)
+	unit, label := classifyTokenization(normRef, normHyp, opts)
 	return DetailedScores{
-		Strict:     strictCounts,
-		Normalized: normCounts,
-		Legacy:     legacyCounts,
-		Coverage:   cov,
+		Strict:           strictCounts,
+		Normalized:       normCounts,
+		Legacy:           legacyCounts,
+		Coverage:         cov,
+		TokenizationUnit: unit,
+		ErrorMetricLabel: label,
+	}
+}
+
+func classifyTokenization(normRef, normHyp string, opts ScoreOptions) (unit, label string) {
+	strategy := strings.ToLower(strings.TrimSpace(opts.TokenizationStrategy))
+	switch strategy {
+	case "whitespace":
+		return "whitespace", "WER"
+	case "char_cluster":
+		return "character_cluster", "CCER"
+	}
+	var hasUnspaced, hasSpaced bool
+	for _, s := range []string{normRef, normHyp} {
+		for _, r := range s {
+			if unicode.IsSpace(r) {
+				continue
+			}
+			if isUnspacedScriptRune(r) {
+				hasUnspaced = true
+			} else if unicode.IsLetter(r) || unicode.IsDigit(r) {
+				hasSpaced = true
+			}
+		}
+	}
+	switch {
+	case hasUnspaced && hasSpaced:
+		return "mixed_cluster_and_word", "MixedER"
+	case hasUnspaced:
+		return "character_cluster", "CCER"
+	default:
+		return "whitespace", "WER"
 	}
 }
 

@@ -1,8 +1,8 @@
 # dedub — development rules
 
 These rules apply to every AI agent working on this project, across all apps,
-services, and components. They are kept identical in `Agents.md`, `Qwen.md`,
-and `Gemini.md`.
+services, and components. They are kept identical in `AGENTS.md`, `QWEN.md`,
+and `GEMINI.md` (with `CLAUDE.md` pointing cleanly to `AGENTS.md`).
 
 ## 1. Tooling
 
@@ -19,8 +19,8 @@ and `Gemini.md`.
 - Maintain **`progress.md`** at the project root at all times.
 - Update it after every completed step and before starting the next — never
   wait until the end of a feature or session.
-- On resume (including after `/clear` or a context reset), read `Agents.md`,
-  `Qwen.md`, `Gemini.md`, and `progress.md` first. Never rely on chat history
+- On resume (including after `/clear` or a context reset), read `AGENTS.md`,
+  `QWEN.md`, `GEMINI.md`, `CLAUDE.md`, and `progress.md` first. Never rely on chat history
   alone.
 - `progress.md` must always track: completed steps, the current step (status
   + implementation details), the next step, and blockers/pending decisions.

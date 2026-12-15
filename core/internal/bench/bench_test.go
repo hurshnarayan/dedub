@@ -997,3 +997,196 @@ func TestPublicAndInternalReportsAndPrivacy(t *testing.T) {
 		t.Fatal("internal report leaked private transcript")
 	}
 }
+
+func TestScoringVersionV21AndMetricLabelCompatibility(t *testing.T) {
+	base := &RunRecord{
+		RunID:          "base-v2",
+		ScoringVersion: "scoring-v2",
+		Hardware:       HardwareSnapshot{HardwareID: "mac16_9-high-36gb"},
+		ExecutionPolicy: ExecutionPolicy{Pacing: "unpaced", InstrumentationLevel: "off"},
+	}
+	candWhitespace := &RunRecord{
+		RunID:          "cand-v21-ws",
+		ScoringVersion: ScoringVersion,
+		Hardware:       HardwareSnapshot{HardwareID: "mac16_9-high-36gb"},
+		ExecutionPolicy: ExecutionPolicy{Pacing: "unpaced", InstrumentationLevel: "off"},
+	}
+	detBase := eval.CompareDetailedWithOptions("hello world test one", "hello word test one", eval.ScoreOptions{Language: "en"})
+	detCandWS := eval.CompareDetailedWithOptions("hello world test one", "hello world test one", eval.ScoreOptions{Language: "en"})
+	detCandCCER := eval.CompareDetailedWithOptions("今日は天気", "今日天気", eval.ScoreOptions{Language: "ja"})
+
+	rBase := []ResultRecord{{
+		RunID: base.RunID, RecordingID: "rec-en-1", ConfigID: "en-parakeet", ExpectedLanguage: "en",
+		Status: "ok", TokenizationUnit: detBase.TokenizationUnit, ErrorMetricLabel: detBase.ErrorMetricLabel,
+		Scores: &detBase,
+	}}
+	rCandWS := []ResultRecord{{
+		RunID: candWhitespace.RunID, RecordingID: "rec-en-1", ConfigID: "en-parakeet", ExpectedLanguage: "en",
+		Status: "ok", TokenizationUnit: detCandWS.TokenizationUnit, ErrorMetricLabel: detCandWS.ErrorMetricLabel,
+		Scores: &detCandWS,
+	}}
+	compOK := CompareRuns(base, rBase, candWhitespace, rCandWS)
+	if compOK.Comparability != Comparable {
+		t.Fatalf("expected scoring-v2 <-> scoring-v2.1 whitespace to be COMPARABLE, got %s blockers=%v", compOK.Comparability, compOK.ComparabilityReasons)
+	}
+	if len(compOK.Languages) != 1 || compOK.Languages[0].ErrorMetricLabel != "WER" {
+		t.Fatalf("unexpected Languages: %+v", compOK.Languages)
+	}
+
+	// Non-whitespace scoring-v2.1 (e.g. character_cluster / CCER) must NOT be comparable with scoring-v2 or whitespace pairs.
+	rCandCCER := []ResultRecord{{
+		RunID: candWhitespace.RunID, RecordingID: "rec-en-1", ConfigID: "en-parakeet", ExpectedLanguage: "ja",
+		Status: "ok", TokenizationUnit: detCandCCER.TokenizationUnit, ErrorMetricLabel: detCandCCER.ErrorMetricLabel,
+		Scores: &detCandCCER,
+	}}
+	compIncompatible := CompareRuns(base, rBase, candWhitespace, rCandCCER)
+	if compIncompatible.Comparability != Incomparable {
+		t.Fatalf("expected scoring-v2 vs scoring-v2.1 character_cluster / mixed units to be INCOMPARABLE, got %s", compIncompatible.Comparability)
+	}
+
+	// Aggregation must propagate CCER and MixedER labels cleanly.
+	sumCCER := AggregateRun(candWhitespace, rCandCCER)
+	if len(sumCCER.Groups) != 1 || sumCCER.Groups[0].ErrorMetricLabel != "CCER" || sumCCER.Groups[0].TokenizationUnit != "character_cluster" {
+		t.Fatalf("expected CCER group label, got %+v", sumCCER.Groups)
+	}
+}
+
+func TestQualifyHardwarePersistence(t *testing.T) {
+	localRoot := filepath.Join(t.TempDir(), "local")
+	rep := &QualificationReport{
+		SchemaVersion:   SchemaVersion,
+		QualificationID: "20261215T000000Z-abc1234-qualify-0001",
+		AppVersion:      "v0.10.0",
+		ProvenanceStatus: "verified_clean",
+	}
+	if err := saveQualificationReport(localRoot, rep.QualificationID, rep); err != nil {
+		t.Fatalf("saveQualificationReport failed on missing parent dir: %v", err)
+	}
+	if rep.ArtifactPath == "" {
+		t.Fatal("expected ArtifactPath to be set")
+	}
+	raw, err := os.ReadFile(rep.ArtifactPath)
+	if err != nil {
+		t.Fatalf("qualification file unreadable: %v", err)
+	}
+	var decoded QualificationReport
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal saved qualification: %v", err)
+	}
+	if decoded.QualificationID != rep.QualificationID || decoded.ArtifactPath != rep.ArtifactPath {
+		t.Fatalf("unexpected decoded qualification: %+v", decoded)
+	}
+	latest := findLatestQualification(localRoot)
+	if latest == nil || latest.QualificationID != rep.QualificationID {
+		t.Fatalf("findLatestQualification did not find persisted report: %+v", latest)
+	}
+
+	// Verify write/mkdir errors are propagated instead of silently ignored.
+	badRoot := filepath.Join(t.TempDir(), "blocked-file")
+	if err := os.WriteFile(badRoot, []byte("not-a-dir"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveQualificationReport(badRoot, rep.QualificationID, rep); err == nil {
+		t.Fatal("expected error when localRoot is a regular file, got nil")
+	}
+}
+
+func TestReleaseGateDetectsExistingDefectsAndStaleResources(t *testing.T) {
+	relPol, err := LoadRegressionPolicy(filepath.Join("..", "..", "..", "benchmarks", "policies", "release.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseRun := &RunRecord{
+		RunID: "base-r1", ScoringVersion: ScoringVersion,
+		Provenance:      ProvenanceInfo{ProvenanceStatus: "verified_clean", BinarySHA256: "sha-clean-1"},
+		Hardware:        HardwareSnapshot{HardwareID: "mac16_9-high-36gb"},
+		ExecutionPolicy: ExecutionPolicy{Pacing: "unpaced", InstrumentationLevel: "off"},
+		CancelProbe:     &CancelProbeResult{Passed: true},
+	}
+	candRun := &RunRecord{
+		RunID: "cand-r2", ScoringVersion: ScoringVersion,
+		Provenance:      ProvenanceInfo{ProvenanceStatus: "verified_clean", BinarySHA256: "sha-clean-1"},
+		Hardware:        HardwareSnapshot{HardwareID: "mac16_9-high-36gb"},
+		ExecutionPolicy: ExecutionPolicy{Pacing: "unpaced", InstrumentationLevel: "off"},
+		CancelProbe:     &CancelProbeResult{Passed: true},
+	}
+
+	// Candidate reproduces identical (baseline == candidate) missing-opening-speech and 100% WER defect.
+	badScores := eval.CompareDetailedWithOptions("one two three", "", eval.ScoreOptions{Language: "hinglish"})
+	lidFalse := false
+	resDefective := []ResultRecord{{
+		RunID: candRun.RunID, RecordingID: "rec-hinglish-fail", ConfigID: "auto-en-hi",
+		ExpectedLanguage: "hinglish", DetectedLanguage: "en", LIDCorrect: &lidFalse,
+		Status: "ok", TokenizationUnit: badScores.TokenizationUnit, ErrorMetricLabel: badScores.ErrorMetricLabel,
+		Scores: &badScores,
+	}}
+	// Identical baseline -> delta is 0.00 pp, yet release gate MUST FAIL on missing speech, routing failure, and >12% WER ceiling!
+	staleResRep := &ResourceStabilityReport{
+		RunID: "old-res", BinarySHA256: "sha-old-other", ProvenanceStatus: "verified_clean",
+	}
+	repFail := EvaluateRegressionsWithOptions(relPol, baseRun, resDefective, candRun, resDefective, RegressionOptions{
+		ResourceReport: staleResRep,
+	})
+	if repFail.OverallStatus != GateFail {
+		t.Fatalf("expected FAIL when existing missing speech / routing / 100%% WER present, got %s (exit=%d)", repFail.OverallStatus, repFail.ExitCode)
+	}
+	sawGate := func(name string, want GateStatus) bool {
+		for _, g := range repFail.Gates {
+			if g.Gate == name && g.Status == want {
+				return true
+			}
+		}
+		return false
+	}
+	if !sawGate("missing_speech_failures", GateFail) {
+		t.Fatalf("expected missing_speech_failures=FAIL, gates=%+v", repFail.Gates)
+	}
+	if !sawGate("language_routing_failures", GateFail) {
+		t.Fatalf("expected language_routing_failures=FAIL, gates=%+v", repFail.Gates)
+	}
+	if !sawGate("abs_group_error_ceiling", GateFail) {
+		t.Fatalf("expected abs_group_error_ceiling=FAIL, gates=%+v", repFail.Gates)
+	}
+	if !sawGate("fresh_resource_stability", GateIncomparable) {
+		t.Fatalf("expected mismatched binary SHA-256 resource report to trigger fresh_resource_stability=INCOMPARABLE, gates=%+v", repFail.Gates)
+	}
+
+	// When ResourceReport is nil, fresh_resource_stability must return NOT_RUN (never silently pass).
+	cleanScores := eval.CompareDetailedWithOptions("hello world test", "hello world test", eval.ScoreOptions{Language: "en"})
+	lidTrue := true
+	var cleanRes []ResultRecord
+	for _, lang := range []string{"en", "hi", "hinglish", "es", "pt"} {
+		for i := 0; i < 3; i++ {
+			cleanRes = append(cleanRes, ResultRecord{
+				RunID: candRun.RunID, RecordingID: fmt.Sprintf("rec-%s-%d", lang, i),
+				ConfigID: "cfg-" + lang, ExpectedLanguage: lang, DetectedLanguage: lang, LIDCorrect: &lidTrue,
+				Status: "ok", TokenizationUnit: cleanScores.TokenizationUnit, ErrorMetricLabel: cleanScores.ErrorMetricLabel,
+				Scores: &cleanScores,
+			})
+		}
+	}
+	silFalse := false
+	zeroSil := eval.CompareDetailedWithOptions("", "", eval.ScoreOptions{Language: "en"})
+	cleanRes = append(cleanRes, ResultRecord{
+		RunID: candRun.RunID, RecordingID: "rec-silence", ConfigID: "cfg-en", ExpectedLanguage: "en",
+		Status: "ok", FalseTranscription: &silFalse, TokenizationUnit: zeroSil.TokenizationUnit,
+		ErrorMetricLabel: zeroSil.ErrorMetricLabel, Scores: &zeroSil,
+	})
+	repNoRes := EvaluateRegressionsWithOptions(relPol, baseRun, cleanRes, candRun, cleanRes, RegressionOptions{})
+	if repNoRes.OverallStatus != GateNotRun {
+		t.Fatalf("expected NOT_RUN without fresh resources, got %s gates=%+v", repNoRes.OverallStatus, repNoRes.Gates)
+	}
+
+	// Matching verified_clean ResourceReport -> all gates PASS!
+	matchingResRep := &ResourceStabilityReport{
+		RunID: "res-match", BinarySHA256: "sha-clean-1", ProvenanceStatus: "verified_clean",
+		Mode: "en", SessionsCompleted: 10, PostWarmupGrowthMiB: 0.5, IdleCPUPct: 0.0,
+	}
+	repPass := EvaluateRegressionsWithOptions(relPol, baseRun, cleanRes, candRun, cleanRes, RegressionOptions{
+		ResourceReport: matchingResRep,
+	})
+	if repPass.OverallStatus != GatePass {
+		t.Fatalf("expected PASS with clean metrics & matching resource stability, got %s gates=%+v", repPass.OverallStatus, repPass.Gates)
+	}
+}
+

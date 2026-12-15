@@ -128,9 +128,13 @@ bench-quick: core
 bench-full *args: core
 	cd core && go run -ldflags "{{LDFLAGS}}" ./cmd/dedub-bench run --level full "$@"
 
-# Run controlled release benchmark workflow, regression gates, and reports
+# Run controlled release benchmark workflow & fresh resource stability (keeps tracked docs clean unless --publish-reports is passed)
 bench-release *args: core
 	cd core && go run -ldflags "{{LDFLAGS}}" ./cmd/dedub-bench release "$@"
+
+# Publish tracked sanitized release/public/overview reports after clean benchmark runs finish
+bench-publish-reports *args:
+	cd core && go run -ldflags "{{LDFLAGS}}" ./cmd/dedub-bench publish-reports "$@"
 
 # Generate allowlisted public-facing JSON and Markdown benchmark reports
 bench-public-report:

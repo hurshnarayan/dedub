@@ -204,19 +204,32 @@ func TestCompareDetailedMatchesCompare(t *testing.T) {
 }
 
 func TestScriptAwareNonSpaceTokenization(t *testing.T) {
-	// Japanese mixed with Latin: 1 mismatch in unspaced Tokyo/Osaka phrase is 1/6 edits, not 1/1.
+	// Conventional English/Hindi remain whitespace WER.
+	en := CompareDetailed("hello world", "hello there")
+	if en.TokenizationUnit != "whitespace" || en.ErrorMetricLabel != "WER" {
+		t.Fatalf("expected whitespace/WER for English, got %s/%s", en.TokenizationUnit, en.ErrorMetricLabel)
+	}
+	// Pure Japanese uses character_cluster / CCER (explicitly distinguished from WER).
+	pureJP := CompareDetailed("東京で話す", "大阪で話す")
+	if pureJP.TokenizationUnit != "character_cluster" || pureJP.ErrorMetricLabel != "CCER" {
+		t.Fatalf("expected character_cluster/CCER for pure Japanese, got %s/%s", pureJP.TokenizationUnit, pureJP.ErrorMetricLabel)
+	}
+	// Japanese mixed with Latin labels mixed_cluster_and_word / MixedER.
 	jp := CompareDetailed("東京でhelloを話", "大阪でhelloを話")
 	if jp.Normalized.RefWords != 6 || jp.Normalized.WordEdits != 2 {
 		t.Fatalf("expected 2/6 edits for Japanese mixed utterance, got %+v", jp.Normalized)
+	}
+	if jp.TokenizationUnit != "mixed_cluster_and_word" || jp.ErrorMetricLabel != "MixedER" {
+		t.Fatalf("expected mixed_cluster_and_word/MixedER for mixed utterance, got %s/%s", jp.TokenizationUnit, jp.ErrorMetricLabel)
 	}
 	// Thai combining tone/vowel marks remain attached to their base character.
 	thTok := TokenizeForWER("สวัสดีครับ", "auto_script")
 	if len(thTok) != 7 {
 		t.Fatalf("expected 7 Thai base+mark clusters, got %d (%v)", len(thTok), thTok)
 	}
-	// Explicit whitespace strategy preserves space-only token behavior.
+	// Explicit whitespace strategy preserves space-only token behavior and labels WER.
 	ws := CompareDetailedWithOptions("東京で話す", "大阪で話す", ScoreOptions{TokenizationStrategy: "whitespace"})
-	if ws.Normalized.RefWords != 1 || ws.Normalized.WordEdits != 1 {
-		t.Fatalf("expected 1/1 under explicit whitespace strategy, got %+v", ws.Normalized)
+	if ws.Normalized.RefWords != 1 || ws.Normalized.WordEdits != 1 || ws.ErrorMetricLabel != "WER" {
+		t.Fatalf("expected 1/1 WER under explicit whitespace strategy, got %+v unit=%s", ws.Normalized, ws.ErrorMetricLabel)
 	}
 }

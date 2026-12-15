@@ -433,6 +433,7 @@ func RunResourceStability(opts ResourceOptions) (*ResourceStabilityReport, error
 		AppVersion:                prov.AppVersion,
 		GitCommit:                 prov.GitCommit,
 		ProvenanceStatus:          prov.ProvenanceStatus,
+		BinarySHA256:              prov.BinarySHA256,
 		Hardware:                  hw,
 		Mode:                      opts.Mode,
 		QualityMode:               opts.QualityMode,
@@ -463,7 +464,9 @@ func RunResourceStability(opts ResourceOptions) (*ResourceStabilityReport, error
 		Notes: opts.Notes,
 	}
 
-	_ = WriteJSONAtomic(filepath.Join(runDir, "resources.json"), rep)
+	if err := WriteJSONAtomic(filepath.Join(runDir, "resources.json"), rep); err != nil {
+		return nil, fmt.Errorf("write resources.json: %w", err)
+	}
 	return rep, nil
 }
 
@@ -804,11 +807,24 @@ func QualifyHardware(opts QualifyOptions) (*QualificationReport, error) {
 		rep.Tiers = append(rep.Tiers, tr)
 	}
 
-	outPath := filepath.Join(opts.LocalRoot, "qualifications", qualID+".json")
-	if err := WriteJSONAtomic(outPath, rep); err == nil {
-		rep.ArtifactPath = outPath
+	if err := saveQualificationReport(opts.LocalRoot, qualID, rep); err != nil {
+		return nil, err
 	}
 	return rep, nil
+}
+
+func saveQualificationReport(localRoot, qualID string, rep *QualificationReport) error {
+	qualDir := filepath.Join(localRoot, "qualifications")
+	if err := os.MkdirAll(qualDir, 0755); err != nil {
+		return fmt.Errorf("create qualifications dir: %w", err)
+	}
+	outPath := filepath.Join(qualDir, qualID+".json")
+	rep.ArtifactPath = outPath
+	if err := WriteJSONAtomic(outPath, rep); err != nil {
+		rep.ArtifactPath = ""
+		return fmt.Errorf("write qualification report %s: %w", outPath, err)
+	}
+	return nil
 }
 
 func (c ResourceCheckpoint) vmmapStatus() string {

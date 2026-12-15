@@ -34,6 +34,7 @@ type PairedSignificance struct {
 
 type LanguageComparison struct {
 	Language              string              `json:"language"`
+	ErrorMetricLabel      string              `json:"error_metric_label,omitempty"`
 	MatchedRecordings     int                 `json:"matched_recordings"`
 	IndependentRecordings int                 `json:"independent_recordings"`
 	BaseNormWER           *float64            `json:"base_norm_wer"`
@@ -91,9 +92,9 @@ func CompareRuns(baseRun *RunRecord, baseRes []ResultRecord, candRun *RunRecord,
 		Comparability:  Comparable,
 	}
 
-	if baseRun.ScoringVersion != candRun.ScoringVersion {
+	if ok, reason := scoringVersionsCompatible(baseRun.ScoringVersion, candRun.ScoringVersion, baseRes, candRes); !ok {
 		rep.Comparability = Incomparable
-		rep.ComparabilityReasons = append(rep.ComparabilityReasons, fmt.Sprintf("scoring version mismatch (%s vs %s)", baseRun.ScoringVersion, candRun.ScoringVersion))
+		rep.ComparabilityReasons = append(rep.ComparabilityReasons, reason)
 	}
 	if baseRun.ExecutionPolicy.Pacing != candRun.ExecutionPolicy.Pacing {
 		rep.Comparability = Incomparable
@@ -192,6 +193,12 @@ func CompareRuns(baseRun *RunRecord, baseRes []ResultRecord, candRun *RunRecord,
 		if lang == "" {
 			lang = p.cand.RequestedLanguage
 		}
+		bu := effectiveTokenUnit(p.base)
+		cu := effectiveTokenUnit(p.cand)
+		if bu != cu {
+			rep.Comparability = Incomparable
+			rep.ComparabilityReasons = append(rep.ComparabilityReasons, fmt.Sprintf("tokenization unit mismatch on %s (%s vs %s)", p.cand.RecordingID, bu, cu))
+		}
 		byLang[lang] = append(byLang[lang], p)
 		bEd := p.base.Scores.Normalized.WordEdits
 		cEd := p.cand.Scores.Normalized.WordEdits
@@ -218,11 +225,13 @@ func CompareRuns(baseRun *RunRecord, baseRes []ResultRecord, candRun *RunRecord,
 		pairs := byLang[l]
 		var bEd, cEd eval.EditCounts
 		var bStops, cStops []float64
+		tokUnits := make(map[string]struct{})
 		lc := LanguageComparison{
 			Language:          l,
 			MatchedRecordings: len(pairs),
 		}
 		for _, p := range pairs {
+			tokUnits[effectiveTokenUnit(p.cand)] = struct{}{}
 			addEditCounts(&bEd, p.base.Scores.Normalized.EditCounts)
 			addEditCounts(&cEd, p.cand.Scores.Normalized.EditCounts)
 			bStops = append(bStops, p.base.Latency.StopToFinalMS)
@@ -263,6 +272,7 @@ func CompareRuns(baseRun *RunRecord, baseRes []ResultRecord, candRun *RunRecord,
 			rel := round4((lc.CandStopMedianMS - lc.BaseStopMedianMS) / lc.BaseStopMedianMS)
 			lc.StopMedianRelDelta = &rel
 		}
+		_, lc.ErrorMetricLabel = summarizeTokenizationUnits(tokUnits)
 		unitPairs := collapseRepeatedPairs(pairs)
 		lc.IndependentRecordings = len(unitPairs)
 		lc.Statistical = computePairedSignificance(unitPairs)
@@ -295,8 +305,8 @@ func FormatComparisonMarkdown(rep *ComparisonReport) string {
 		rep.MatchedCount, rep.BaselineUnmatchedCount, rep.CandidateUnmatchedCount)
 	fmt.Fprintf(&b, "- Failure count delta: %+d\n\n", rep.FailureDelta)
 
-	b.WriteString("| Language | Matched (Indep) | Base Norm WER | Cand Norm WER | Delta (pp) | 95% CI / McNemar p | Improved / Regressed / Same | Base Stop p50 | Cand Stop p50 |\n")
-	b.WriteString("|---|---:|---:|---:|---:|---|---|---:|---:|\n")
+	b.WriteString("| Language | Metric | Matched (Indep) | Base Norm | Cand Norm | Delta (pp) | 95% CI / McNemar p | Improved / Regressed / Same | Base Stop p50 | Cand Stop p50 |\n")
+	b.WriteString("|---|---|---:|---:|---:|---:|---|---|---:|---:|\n")
 	fmtPct := func(p *float64) string {
 		if p == nil {
 			return "n/a"
@@ -310,6 +320,10 @@ func FormatComparisonMarkdown(rep *ComparisonReport) string {
 		return fmt.Sprintf("%+.2f pp", *p)
 	}
 	for _, l := range rep.Languages {
+		metric := l.ErrorMetricLabel
+		if metric == "" {
+			metric = "WER"
+		}
 		statStr := fmt.Sprintf("n=%d (<20)", l.IndependentRecordings)
 		if l.Statistical != nil {
 			if l.Statistical.WERDeltaPP95Low != nil && l.Statistical.WERDeltaPP95High != nil {
@@ -319,8 +333,8 @@ func FormatComparisonMarkdown(rep *ComparisonReport) string {
 				statStr += fmt.Sprintf(" (p=%.4f)", *l.Statistical.McNemarExactPValue)
 			}
 		}
-		fmt.Fprintf(&b, "| %s | %d (%d) | %s | %s | %s | %s | %d / %d / %d | %.1f ms | %.1f ms |\n",
-			l.Language, l.MatchedRecordings, l.IndependentRecordings,
+		fmt.Fprintf(&b, "| %s | %s | %d (%d) | %s | %s | %s | %s | %d / %d / %d | %.1f ms | %.1f ms |\n",
+			l.Language, metric, l.MatchedRecordings, l.IndependentRecordings,
 			fmtPct(l.BaseNormWER), fmtPct(l.CandNormWER),
 			fmtSignedPP(l.WERDeltaPP), statStr,
 			l.ImprovedCount, l.RegressedCount, l.UnchangedCount,
@@ -328,6 +342,40 @@ func FormatComparisonMarkdown(rep *ComparisonReport) string {
 		)
 	}
 	return b.String()
+}
+
+func effectiveTokenUnit(r ResultRecord) string {
+	if r.TokenizationUnit != "" {
+		return r.TokenizationUnit
+	}
+	if r.Scores != nil && r.Scores.TokenizationUnit != "" {
+		return r.Scores.TokenizationUnit
+	}
+	return "whitespace"
+}
+
+func allWhitespaceResults(res []ResultRecord) bool {
+	for _, r := range res {
+		if r.Status == "ok" && effectiveTokenUnit(r) != "whitespace" {
+			return false
+		}
+	}
+	return true
+}
+
+func scoringVersionsCompatible(baseVer, candVer string, baseRes, candRes []ResultRecord) (bool, string) {
+	if baseVer == candVer {
+		return true, ""
+	}
+	// scoring-v2 and scoring-v2.1 produce mathematically identical edit counts on
+	// whitespace-tokenized languages; non-whitespace cluster scoring cannot mix.
+	if (baseVer == "scoring-v2" && candVer == "scoring-v2.1") || (baseVer == "scoring-v2.1" && candVer == "scoring-v2") {
+		if allWhitespaceResults(baseRes) && allWhitespaceResults(candRes) {
+			return true, ""
+		}
+		return false, fmt.Sprintf("scoring version mismatch (%s vs %s) across non-whitespace tokenization", baseVer, candVer)
+	}
+	return false, fmt.Sprintf("scoring version mismatch (%s vs %s)", baseVer, candVer)
 }
 
 type collapsedUnit struct {

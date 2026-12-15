@@ -1,7 +1,7 @@
 # Dedub Engineering & Benchmark Overview (Auto-Generated)
 
-Generated: 2026-12-15T05:37:50Z | Methodology: `methodology-v1` | Scoring: `scoring-v2`
-Latest Baseline Run: `20261214T232526Z-ef4b5da-quick-3145` (app `v0.10.0`, commit `ef4b5da`, provenance `verified_dirty`, hardware `mac16_9-high-36gb`)
+Generated: 2026-12-15T06:36:41Z | Methodology: `methodology-v1` | Scoring: `scoring-v2.1`
+Latest Baseline Run: `20261215T055620Z-bcd9bff-release-b3ff` (app `v0.10.0`, commit `bcd9bff`, provenance `verified_clean`, hardware `mac16_9-high-36gb`)
 
 ## 1. Active Production Models & Storage Footprint
 
@@ -16,20 +16,20 @@ Latest Baseline Run: `20261214T232526Z-ef4b5da-quick-3145` (app `v0.10.0`, commi
 
 ## 2. Latest Measured Accuracy, Latency & Resource Summary
 
-- Cold start: `5002.2 ms` | Initial RSS: `9257.7 MiB` | Child OS Peak RSS: `11515.8 MiB`
-- Core binary: `5.25 MiB` | Models on disk: `6.13 GiB`
+- Cold start: `4950.0 ms` | Initial RSS: `9269.8 MiB` | Child OS Peak RSS: `13651.9 MiB`
+- Core binary: `5.26 MiB` | Models on disk: `6.13 GiB`
 
-| Config | Lang | Eval (Unique) | Norm WER | Norm CER | Stop p50 | Wall p50 | Wall RTF | Mean CPU % |
-|---|---|---:|---:|---:|---:|---:|---:|---:|
-| `cfg-auto-en_hi-auto-unpaced` | en | 18 (6) | 0.00% | 0.00% | 234.0 ms | 236.2 ms | 0.131 | 709.5% |
-| `cfg-auto-en_hi-auto-unpaced` | hi | 9 (3) | 0.00% | 0.00% | 808.2 ms | 810.5 ms | 0.387 | 684.8% |
-| `cfg-en-auto-unpaced` | en | 9 (3) | 1.30% | 0.23% | 153.5 ms | 259.4 ms | 0.044 | 909.4% |
-| `cfg-hi-auto-unpaced` | hi | 6 (2) | 0.00% | 0.00% | 829.3 ms | 833.2 ms | 0.252 | 686.3% |
-| `cfg-hinglish-auto-unpaced` | hinglish | 6 (2) | 0.00% | 0.00% | 831.1 ms | 832.5 ms | 0.588 | 655.7% |
+| Config | Lang | Metric | Eval (Unique) | Norm Error | Norm CER | Stop p50 | Wall p50 | Wall RTF | Mean CPU % |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|
+| `cfg-auto-en_hi-auto-unpaced` | en | WER | 33 (11) | 0.90% | 0.16% | 381.4 ms | 384.7 ms | 0.099 | 594.3% |
+| `cfg-auto-en_hi-auto-unpaced` | hi | WER | 21 (5) | 7.55% | 6.41% | 880.6 ms | 883.3 ms | 0.330 | 684.3% |
+| `cfg-en-auto-unpaced` | en | WER | 33 (11) | 0.90% | 0.16% | 75.3 ms | 95.8 ms | 0.041 | 875.4% |
+| `cfg-hi-auto-unpaced` | hi | WER | 21 (5) | 0.00% | 0.00% | 1171.8 ms | 1176.6 ms | 0.255 | 674.5% |
+| `cfg-hinglish-auto-unpaced` | hinglish | WER | 9 (3) | 0.00% | 0.00% | 948.7 ms | 950.2 ms | 0.482 | 638.2% |
 
 ## 3. Repeated-Session Memory Stability
 
-- Run `20261214T234558Z-2cc51b3-resources-87c2` (`en`, `auto` quality, `10` sessions): Warmup growth `+80.17 MiB`, Post-warmup growth `+0.00 MiB` (`0.00 KiB/session`), Idle delta `+0.00 MiB`, Leak suspected: `false`
+- Run `20261215T063611Z-bcd9bff-resources-25c9` (`en`, `auto` quality, `10` sessions): Warmup growth `+52.36 MiB`, Post-warmup growth `+0.00 MiB` (`0.00 KiB/session`), Idle delta `+0.00 MiB`, Leak suspected: `false`
 
 ## 4. Open Failures & Coverage Gaps
 

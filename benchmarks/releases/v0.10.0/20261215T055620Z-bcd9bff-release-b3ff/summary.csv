@@ -1,0 +1,6 @@
+run_id,version,git_commit,config_id,language,pacing,evaluations,unique_audio,ok_count,failed_count,ref_words,norm_wer_pct,norm_cer_pct,strict_wer_pct,legacy_wer_pct,lid_correct,lid_tested,stop_median_ms,stop_mean_ms,wall_median_ms,mean_wall_rtf,mean_stop_ratio,sampled_peak_rss_mib
+20261215T055620Z-bcd9bff-release-b3ff,v0.10.0,bcd9bffff1efcc1267d32dcb25ddb4d919f795e9,cfg-auto-en_hi-auto-unpaced,en,unpaced,33,11,33,0,333,0.90,0.16,69.37,0.90,27,27,381.35,359.64,384.68,0.0990,0.0980,10768.64
+20261215T055620Z-bcd9bff-release-b3ff,v0.10.0,bcd9bffff1efcc1267d32dcb25ddb4d919f795e9,cfg-auto-en_hi-auto-unpaced,hi,unpaced,21,5,21,0,477,7.55,6.41,20.13,7.83,18,21,880.64,2127.82,883.30,0.3298,0.3286,10715.58
+20261215T055620Z-bcd9bff-release-b3ff,v0.10.0,bcd9bffff1efcc1267d32dcb25ddb4d919f795e9,cfg-en-auto-unpaced,en,unpaced,33,11,33,0,333,0.90,0.16,69.37,0.90,0,0,75.32,141.62,95.81,0.0405,0.0291,10985.52
+20261215T055620Z-bcd9bff-release-b3ff,v0.10.0,bcd9bffff1efcc1267d32dcb25ddb4d919f795e9,cfg-hi-auto-unpaced,hi,unpaced,21,5,21,0,477,0.00,0.00,12.58,0.00,0,0,1171.81,2111.55,1176.63,0.2553,0.2541,12194.48
+20261215T055620Z-bcd9bff-release-b3ff,v0.10.0,bcd9bffff1efcc1267d32dcb25ddb4d919f795e9,cfg-hinglish-auto-unpaced,hinglish,unpaced,9,3,9,0,186,0.00,0.00,82.26,0.00,0,0,948.69,1626.86,950.24,0.4824,0.4813,13591.14

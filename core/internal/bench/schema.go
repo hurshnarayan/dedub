@@ -12,7 +12,7 @@ import (
 const (
 	SchemaVersion      = 1
 	RunnerVersion      = "bench-v1.0.0"
-	ScoringVersion     = "scoring-v2"
+	ScoringVersion     = "scoring-v2.1"
 	MethodologyVersion = "methodology-v1"
 )
 
@@ -201,6 +201,7 @@ type ResourceStabilityReport struct {
 	AppVersion                string               `json:"app_version"`
 	GitCommit                 string               `json:"git_commit"`
 	ProvenanceStatus          string               `json:"provenance_status"`
+	BinarySHA256              string               `json:"binary_sha256,omitempty"`
 	Hardware                  HardwareSnapshot     `json:"hardware"`
 	Mode                      string               `json:"mode"`
 	QualityMode               string               `json:"quality_mode"`
@@ -357,6 +358,8 @@ type ResultRecord struct {
 	Scores              *eval.DetailedScores `json:"scores,omitempty"`
 	NormalizedWER       *float64             `json:"normalized_wer"`
 	NormalizedCER       *float64             `json:"normalized_cer"`
+	TokenizationUnit    string               `json:"tokenization_unit,omitempty"`
+	ErrorMetricLabel    string               `json:"error_metric_label,omitempty"`
 	FalseTranscription  *bool                `json:"false_transcription,omitempty"`
 	HallucinatedWords   int                  `json:"hallucinated_words,omitempty"`
 	HallucinatedChars   int                  `json:"hallucinated_chars,omitempty"`
@@ -397,6 +400,8 @@ type SanitizedGroupSummary struct {
 	StrictCER                  *float64            `json:"strict_cer"`
 	NormalizedWER              *float64            `json:"normalized_wer"`
 	NormalizedCER              *float64            `json:"normalized_cer"`
+	TokenizationUnit           string              `json:"tokenization_unit,omitempty"`
+	ErrorMetricLabel           string              `json:"error_metric_label,omitempty"`
 	LegacyWER                  *float64            `json:"legacy_wer"`
 	LegacyCER                  *float64            `json:"legacy_cer"`
 	RawNormalizedWER           *float64            `json:"raw_normalized_wer,omitempty"`
@@ -485,6 +490,7 @@ type SanitizedDurationSummary struct {
 	RefWordsTotal    int      `json:"ref_words_total"`
 	NormalizedWER    *float64 `json:"normalized_wer"`
 	NormalizedCER    *float64 `json:"normalized_cer"`
+	ErrorMetricLabel string   `json:"error_metric_label,omitempty"`
 	StopMedianMS     float64  `json:"stop_median_ms"`
 	MeanWallRTF      float64  `json:"mean_wall_rtf"`
 }

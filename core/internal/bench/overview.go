@@ -71,10 +71,14 @@ func GenerateOverview(repoRoot, localRoot string) (string, error) {
 			fmt.Fprintf(&b, "- Core binary: `%.2f MiB` | Models on disk: `%.2f GiB`\n",
 				float64(latestRun.Storage.BinarySizeBytes)/(1024*1024), float64(latestRun.Storage.ModelsTotalBytes)/(1024*1024*1024))
 		}
-		b.WriteString("\n| Config | Lang | Eval (Unique) | Norm WER | Norm CER | Stop p50 | Wall p50 | Wall RTF | Mean CPU % |\n")
-		b.WriteString("|---|---|---:|---:|---:|---:|---:|---:|---:|\n")
+		b.WriteString("\n| Config | Lang | Metric | Eval (Unique) | Norm Error | Norm CER | Stop p50 | Wall p50 | Wall RTF | Mean CPU % |\n")
+		b.WriteString("|---|---|---|---:|---:|---:|---:|---:|---:|---:|\n")
 		for _, g := range latestRun.Groups {
 			wer, cer, cpu := "n/a", "n/a", "n/a"
+			metricLabel := g.ErrorMetricLabel
+			if metricLabel == "" {
+				metricLabel = "WER"
+			}
 			if g.NormalizedWER != nil {
 				wer = fmt.Sprintf("%.2f%%", *g.NormalizedWER*100)
 			}
@@ -84,8 +88,8 @@ func GenerateOverview(repoRoot, localRoot string) (string, error) {
 			if g.MeanCPUUtilPct != nil {
 				cpu = fmt.Sprintf("%.1f%%", *g.MeanCPUUtilPct)
 			}
-			fmt.Fprintf(&b, "| `%s` | %s | %d (%d) | %s | %s | %.1f ms | %.1f ms | %.3f | %s |\n",
-				g.ConfigID, g.Language, g.Evaluations, g.UniqueAudioCount, wer, cer,
+			fmt.Fprintf(&b, "| `%s` | %s | %s | %d (%d) | %s | %s | %.1f ms | %.1f ms | %.3f | %s |\n",
+				g.ConfigID, g.Language, metricLabel, g.Evaluations, g.UniqueAudioCount, wer, cer,
 				g.StopToFinalLatency.MedianMS, g.WallLatency.MedianMS, g.MeanWallRTF, cpu)
 		}
 		b.WriteString("\n")

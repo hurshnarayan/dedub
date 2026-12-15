@@ -244,18 +244,22 @@ func formatPublicReportMarkdown(rep *PublicReport) string {
 	fmt.Fprintf(&b, "- **Privacy guarantee:** %s\n\n", rep.PrivacyGuarantee)
 
 	b.WriteString("## 1. Measured Accuracy & Latency (Core Stop-to-Final)\n\n")
-	b.WriteString("| Configuration | Language | Pacing | Evals (Unique) | Norm WER | Norm CER | Core Stop p50 | Wall RTF |\n")
-	b.WriteString("|---|---|---|---:|---:|---:|---:|---:|\n")
+	b.WriteString("| Configuration | Language | Pacing | Metric | Evals (Unique) | Norm Error | Norm CER | Core Stop p50 | Wall RTF |\n")
+	b.WriteString("|---|---|---|---|---:|---:|---:|---:|---:|\n")
 	for _, g := range rep.MeasuredGroups {
 		wer, cer := "n/a", "n/a"
+		metricLabel := g.ErrorMetricLabel
+		if metricLabel == "" {
+			metricLabel = "WER"
+		}
 		if g.NormalizedWER != nil {
 			wer = fmt.Sprintf("%.2f%%", *g.NormalizedWER*100)
 		}
 		if g.NormalizedCER != nil {
 			cer = fmt.Sprintf("%.2f%%", *g.NormalizedCER*100)
 		}
-		fmt.Fprintf(&b, "| `%s` | %s | %s | %d (%d) | %s | %s | %.1f ms | %.3f |\n",
-			g.ConfigID, g.Language, g.Pacing, g.Evaluations, g.UniqueAudioCount,
+		fmt.Fprintf(&b, "| `%s` | %s | %s | %s | %d (%d) | %s | %s | %.1f ms | %.3f |\n",
+			g.ConfigID, g.Language, g.Pacing, metricLabel, g.Evaluations, g.UniqueAudioCount,
 			wer, cer, g.StopToFinalLatency.MedianMS, g.MeanWallRTF)
 	}
 	b.WriteString("\n## 2. Resource Efficiency & Footprint\n\n")
@@ -297,6 +301,13 @@ func formatPublicReportMarkdown(rep *PublicReport) string {
 // GenerateInternalReleaseReport creates a sanitized Markdown internal
 // engineering release report under benchmarks/reports/internal/.
 func GenerateInternalReleaseReport(repoRoot, localRoot, baseRunID, candRunID string) (string, error) {
+	return GenerateInternalReleaseReportTo(repoRoot, localRoot, baseRunID, candRunID, "", RegressionOptions{})
+}
+
+// GenerateInternalReleaseReportTo renders an internal engineering & release
+// report to outPath (or benchmarks/reports/internal/release-<ver>-<candID>.md
+// when outPath is empty) using explicit regression evaluation options.
+func GenerateInternalReleaseReportTo(repoRoot, localRoot, baseRunID, candRunID, outPath string, regOpts RegressionOptions) (string, error) {
 	if candRunID == "" {
 		latest := findLatestSanitizedExecution(repoRoot)
 		if latest == nil {
@@ -325,55 +336,74 @@ func GenerateInternalReleaseReport(repoRoot, localRoot, baseRunID, candRunID str
 		candRun.ExecutionPolicy.Pacing, candRun.ExecutionPolicy.InstrumentationLevel, candRun.ExecutionPolicy.Repetitions)
 
 	b.WriteString("## 1. Candidate Summary & Duration Buckets\n\n")
-	b.WriteString("| Config | Language | Evals (Unique) | Norm WER | Norm CER | Stop p50 | Wall p50 | Wall RTF |\n")
-	b.WriteString("|---|---|---:|---:|---:|---:|---:|---:|\n")
+	b.WriteString("| Config | Language | Metric | Evals (Unique) | Norm Error | Norm CER | Stop p50 | Wall p50 | Wall RTF |\n")
+	b.WriteString("|---|---|---|---:|---:|---:|---:|---:|---:|\n")
 	for _, g := range candSummary.Groups {
 		wer, cer := "n/a", "n/a"
+		metricLabel := g.ErrorMetricLabel
+		if metricLabel == "" {
+			metricLabel = "WER"
+		}
 		if g.NormalizedWER != nil {
 			wer = fmt.Sprintf("%.2f%%", *g.NormalizedWER*100)
 		}
 		if g.NormalizedCER != nil {
 			cer = fmt.Sprintf("%.2f%%", *g.NormalizedCER*100)
 		}
-		fmt.Fprintf(&b, "| `%s` | %s | %d (%d) | %s | %s | %.1f ms | %.1f ms | %.3f |\n",
-			g.ConfigID, g.Language, g.Evaluations, g.UniqueAudioCount, wer, cer,
+		fmt.Fprintf(&b, "| `%s` | %s | %s | %d (%d) | %s | %s | %.1f ms | %.1f ms | %.3f |\n",
+			g.ConfigID, g.Language, metricLabel, g.Evaluations, g.UniqueAudioCount, wer, cer,
 			g.StopToFinalLatency.MedianMS, g.WallLatency.MedianMS, g.MeanWallRTF)
 	}
 	if len(candSummary.DurationBuckets) > 0 {
-		b.WriteString("\n| Duration Bucket | Evals (Unique) | Norm WER | Norm CER | Stop p50 | Wall RTF |\n")
-		b.WriteString("|---|---:|---:|---:|---:|---:|\n")
+		b.WriteString("\n| Duration Bucket | Metric | Evals (Unique) | Norm Error | Norm CER | Stop p50 | Wall RTF |\n")
+		b.WriteString("|---|---|---:|---:|---:|---:|---:|\n")
 		for _, db := range candSummary.DurationBuckets {
 			wer, cer := "n/a", "n/a"
+			metricLabel := db.ErrorMetricLabel
+			if metricLabel == "" {
+				metricLabel = "WER"
+			}
 			if db.NormalizedWER != nil {
 				wer = fmt.Sprintf("%.2f%%", *db.NormalizedWER*100)
 			}
 			if db.NormalizedCER != nil {
 				cer = fmt.Sprintf("%.2f%%", *db.NormalizedCER*100)
 			}
-			fmt.Fprintf(&b, "| `%s` | %d (%d) | %s | %s | %.1f ms | %.3f |\n",
-				db.Bucket, db.Evaluations, db.UniqueAudioCount, wer, cer, db.StopMedianMS, db.MeanWallRTF)
+			fmt.Fprintf(&b, "| `%s` | %s | %d (%d) | %s | %s | %.1f ms | %.3f |\n",
+				db.Bucket, metricLabel, db.Evaluations, db.UniqueAudioCount, wer, cer, db.StopMedianMS, db.MeanWallRTF)
 		}
 	}
 
-	if baseRunID != "" && baseRunID != candRunID {
-		if baseRun, baseRes, bErr := LoadRunAndResults(localRoot, baseRunID); bErr == nil {
-			b.WriteString("\n## 2. Paired Comparison & Regression Gate Evaluations\n\n")
+	if baseRunID != candRunID {
+		var baseRun *RunRecord
+		var baseRes []ResultRecord
+		var hasBase bool
+		if baseRunID != "" {
+			if br, bres, bErr := LoadRunAndResults(localRoot, baseRunID); bErr == nil {
+				baseRun, baseRes, hasBase = br, bres, true
+			}
+		}
+		b.WriteString("\n## 2. Paired Comparison & Regression Gate Evaluations\n\n")
+		if hasBase {
 			cmp := CompareRuns(baseRun, baseRes, candRun, candRes)
 			b.WriteString(FormatComparisonMarkdown(cmp))
 			b.WriteString("\n")
-			for _, pFile := range []string{"default.json", "release.json"} {
-				if pol, pErr := LoadRegressionPolicy(filepath.Join(repoRoot, "benchmarks", "policies", pFile)); pErr == nil {
-					reg := EvaluateRegressionsWithOptions(pol, baseRun, baseRes, candRun, candRes, RegressionOptions{})
-					b.WriteString(FormatRegressionMarkdown(reg))
-					b.WriteString("\n")
-				}
+		}
+		for _, pFile := range []string{"default.json", "release.json"} {
+			if pol, pErr := LoadRegressionPolicy(filepath.Join(repoRoot, "benchmarks", "policies", pFile)); pErr == nil {
+				reg := EvaluateRegressionsWithOptions(pol, baseRun, baseRes, candRun, candRes, regOpts)
+				b.WriteString(FormatRegressionMarkdown(reg))
+				b.WriteString("\n")
 			}
 		}
 	}
 
 	b.WriteString("## 3. Resource, Qualification & Desktop Probe Status\n\n")
-	if resRep := findLatestResourceReport(localRoot); resRep != nil {
-		fmt.Fprintf(&b, "- Latest physical stability run `%s` (`%s`, `%d` sessions): idle CPU `%.2f%%`, post-warmup `%+.2f MiB`, leak suspected `%v`\n",
+	if resRep := regOpts.ResourceReport; resRep != nil {
+		fmt.Fprintf(&b, "- Attached fresh stability run `%s` (`%s`, `%d` sessions, sha256=`%s`): idle CPU `%.2f%%`, post-warmup `%+.2f MiB`, leak suspected `%v`\n",
+			resRep.RunID, resRep.Mode, resRep.SessionsCompleted, shortSHA(resRep.BinarySHA256), resRep.IdleCPUPct, resRep.PostWarmupGrowthMiB, resRep.LeakSuspected)
+	} else if resRep := findLatestResourceReport(localRoot); resRep != nil {
+		fmt.Fprintf(&b, "- Latest local stability run `%s` (`%s`, `%d` sessions, unverified-pairing): idle CPU `%.2f%%`, post-warmup `%+.2f MiB`, leak suspected `%v`\n",
 			resRep.RunID, resRep.Mode, resRep.SessionsCompleted, resRep.IdleCPUPct, resRep.PostWarmupGrowthMiB, resRep.LeakSuspected)
 	}
 	if qual := findLatestQualification(localRoot); qual != nil {
@@ -403,11 +433,13 @@ func GenerateInternalReleaseReport(repoRoot, localRoot, baseRunID, candRunID str
 	if err := VerifyReportPrivacy(outStr); err != nil {
 		return "", err
 	}
-	outDir := filepath.Join(repoRoot, "benchmarks", "reports", "internal")
-	if err := os.MkdirAll(outDir, 0755); err != nil {
+	if outPath == "" {
+		outDir := filepath.Join(repoRoot, "benchmarks", "reports", "internal")
+		outPath = filepath.Join(outDir, fmt.Sprintf("release-%s-%s.md", ver, candRun.RunID))
+	}
+	if err := os.MkdirAll(filepath.Dir(outPath), 0755); err != nil {
 		return "", err
 	}
-	outPath := filepath.Join(outDir, fmt.Sprintf("release-%s-%s.md", ver, candRun.RunID))
 	if err := os.WriteFile(outPath, []byte(outStr), 0644); err != nil {
 		return "", err
 	}
@@ -415,45 +447,61 @@ func GenerateInternalReleaseReport(repoRoot, localRoot, baseRunID, candRunID str
 }
 
 type ReleaseOptions struct {
-	RepoRoot       string
-	LocalRoot      string
-	BinaryPath     string
-	ModelsDir      string
-	PacksDir       string
-	BaselineRunID  string
-	Level          string
-	Repetitions    int
-	WarmupClips    int
-	TraceEnabled   bool
-	DryRun         bool
-	PublishSummary bool
+	RepoRoot         string
+	LocalRoot        string
+	BinaryPath       string
+	ModelsDir        string
+	PacksDir         string
+	BaselineRunID    string
+	Level            string
+	Repetitions      int
+	WarmupClips      int
+	ResourceMode     string
+	ResourceSessions int
+	SkipResources    bool
+	TraceEnabled     bool
+	DryRun           bool
+	PublishSummary   bool
+	PublishReports   bool
 }
 
 type ReleaseWorkflowResult struct {
-	DryRun            bool                `json:"dry_run"`
-	ValidationValid   bool                `json:"validation_valid"`
-	PlannedTasks      int                 `json:"planned_tasks,omitempty"`
-	BaselineRunID     string              `json:"baseline_run_id,omitempty"`
-	CandidateRunID    string              `json:"candidate_run_id,omitempty"`
-	CancelProbePassed *bool               `json:"cancel_probe_passed,omitempty"`
-	DefaultGateStatus GateStatus          `json:"default_gate_status,omitempty"`
-	DefaultExitCode   int                 `json:"default_exit_code,omitempty"`
-	ReleaseGateStatus GateStatus          `json:"release_gate_status,omitempty"`
-	ReleaseExitCode   int                 `json:"release_exit_code,omitempty"`
-	InternalReport    string              `json:"internal_report,omitempty"`
-	PublicReports     *PublicReportPaths  `json:"public_reports,omitempty"`
-	OverviewPath      string              `json:"overview_path,omitempty"`
+	DryRun                bool               `json:"dry_run"`
+	InfraStatus           string             `json:"infra_status"`
+	ValidationValid       bool               `json:"validation_valid"`
+	PlannedTasks          int                `json:"planned_tasks,omitempty"`
+	BaselineRunID         string             `json:"baseline_run_id,omitempty"`
+	CandidateRunID        string             `json:"candidate_run_id,omitempty"`
+	ResourceRunID         string             `json:"resource_run_id,omitempty"`
+	ResourceBinaryMatched bool               `json:"resource_binary_matched,omitempty"`
+	CancelProbePassed     *bool              `json:"cancel_probe_passed,omitempty"`
+	DefaultGateStatus     GateStatus         `json:"default_gate_status,omitempty"`
+	DefaultExitCode       int                `json:"default_exit_code,omitempty"`
+	ReleaseGateStatus     GateStatus         `json:"release_gate_status,omitempty"`
+	ReleaseExitCode       int                `json:"release_exit_code,omitempty"`
+	LocalReport           string             `json:"local_report,omitempty"`
+	InternalReport        string             `json:"internal_report,omitempty"`
+	PublicReports         *PublicReportPaths `json:"public_reports,omitempty"`
+	OverviewPath          string             `json:"overview_path,omitempty"`
 }
 
 // RunReleaseWorkflow executes the full controlled release evaluation pipeline
-// (validate -> cancel-probe -> benchmark -> compare -> default & release gates ->
-// sanitized internal & public reports -> OVERVIEW.md), supporting DryRun planning.
+// (validate -> cancel-probe -> benchmark -> fresh resource stability -> compare ->
+// default & release gates -> private local release report; tracked publication
+// occurs only when PublishSummary / PublishReports is explicitly enabled so clean
+// build provenance is never invalidated mid-run).
 func RunReleaseWorkflow(opts ReleaseOptions) (*ReleaseWorkflowResult, error) {
 	if opts.Level == "" {
 		opts.Level = "quick"
 	}
 	if opts.Repetitions <= 0 {
 		opts.Repetitions = 3
+	}
+	if opts.ResourceSessions <= 0 {
+		opts.ResourceSessions = 10
+	}
+	if opts.ResourceMode == "" {
+		opts.ResourceMode = "en"
 	}
 	valRep, err := ValidateDatasetsWithRoot(opts.RepoRoot, opts.LocalRoot, "", "")
 	if err != nil {
@@ -495,6 +543,7 @@ func RunReleaseWorkflow(opts ReleaseOptions) (*ReleaseWorkflowResult, error) {
 	if opts.DryRun {
 		return &ReleaseWorkflowResult{
 			DryRun:          true,
+			InfraStatus:     "PLANNED",
 			ValidationValid: valRep.Valid,
 			PlannedTasks:    plan.TotalTasks,
 			BaselineRunID:   baseID,
@@ -505,11 +554,9 @@ func RunReleaseWorkflow(opts ReleaseOptions) (*ReleaseWorkflowResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	if opts.PublishSummary && run.Status == StatusCompleted {
-		_, _ = ExportSanitizedSummaryFromFile(opts.RepoRoot, run, run.ArtifactPaths.Results)
-	}
 
 	res := &ReleaseWorkflowResult{
+		InfraStatus:     "COMPLETED",
 		ValidationValid: true,
 		PlannedTasks:    plan.TotalTasks,
 		BaselineRunID:   baseID,
@@ -520,30 +567,71 @@ func RunReleaseWorkflow(opts ReleaseOptions) (*ReleaseWorkflowResult, error) {
 		res.CancelProbePassed = &p
 	}
 
-	candRes, _, _, _ := RecoverResultsJSONL(run.ArtifactPaths.Results)
-	if baseID != "" {
-		if baseRun, baseRes, bErr := LoadRunAndResults(opts.LocalRoot, baseID); bErr == nil {
-			if pol, pErr := LoadRegressionPolicy(filepath.Join(opts.RepoRoot, "benchmarks", "policies", "default.json")); pErr == nil {
-				g := EvaluateRegressionsWithOptions(pol, baseRun, baseRes, run, candRes, RegressionOptions{})
-				res.DefaultGateStatus = g.OverallStatus
-				res.DefaultExitCode = g.ExitCode
-			}
-			if relPol, pErr := LoadRegressionPolicy(filepath.Join(opts.RepoRoot, "benchmarks", "policies", "release.json")); pErr == nil {
-				rg := EvaluateRegressionsWithOptions(relPol, baseRun, baseRes, run, candRes, RegressionOptions{})
-				res.ReleaseGateStatus = rg.OverallStatus
-				res.ReleaseExitCode = rg.ExitCode
-			}
+	// Execute fresh repeated-session resource stability check using the exact same
+	// candidate binary before any tracked files can be written.
+	var freshResRep *ResourceStabilityReport
+	if !opts.SkipResources {
+		if rRep, rErr := RunResourceStability(ResourceOptions{
+			RepoRoot:    opts.RepoRoot,
+			LocalRoot:   opts.LocalRoot,
+			BinaryPath:  opts.BinaryPath,
+			ModelsDir:   opts.ModelsDir,
+			PacksDir:    opts.PacksDir,
+			Mode:        opts.ResourceMode,
+			QualityMode: "auto",
+			Sessions:    opts.ResourceSessions,
+			WarmupCount: 2,
+			IdleSeconds: 1,
+			RunVMMAP:    true,
+			Notes:       "release workflow paired stability run for " + run.RunID,
+		}); rErr == nil {
+			freshResRep = rRep
+			res.ResourceRunID = rRep.RunID
+			res.ResourceBinaryMatched = rRep.BinarySHA256 != "" &&
+				rRep.BinarySHA256 == run.Provenance.BinarySHA256 &&
+				rRep.ProvenanceStatus == "verified_clean"
 		}
 	}
 
-	if intPath, iErr := GenerateInternalReleaseReport(opts.RepoRoot, opts.LocalRoot, baseID, run.RunID); iErr == nil {
-		res.InternalReport = intPath
+	candRes, _, _, _ := RecoverResultsJSONL(run.ArtifactPaths.Results)
+	var baseRun *RunRecord
+	var baseRes []ResultRecord
+	if baseID != "" && baseID != run.RunID {
+		if br, bres, bErr := LoadRunAndResults(opts.LocalRoot, baseID); bErr == nil {
+			baseRun, baseRes = br, bres
+		}
 	}
-	if pub, pErr := GeneratePublicReport(opts.RepoRoot, opts.LocalRoot); pErr == nil {
-		res.PublicReports = pub
+	regOpts := RegressionOptions{ResourceReport: freshResRep}
+	if pol, pErr := LoadRegressionPolicy(filepath.Join(opts.RepoRoot, "benchmarks", "policies", "default.json")); pErr == nil {
+		g := EvaluateRegressionsWithOptions(pol, baseRun, baseRes, run, candRes, regOpts)
+		res.DefaultGateStatus = g.OverallStatus
+		res.DefaultExitCode = g.ExitCode
 	}
-	if ov, oErr := GenerateOverview(opts.RepoRoot, opts.LocalRoot); oErr == nil {
-		res.OverviewPath = ov
+	if relPol, pErr := LoadRegressionPolicy(filepath.Join(opts.RepoRoot, "benchmarks", "policies", "release.json")); pErr == nil {
+		rg := EvaluateRegressionsWithOptions(relPol, baseRun, baseRes, run, candRes, regOpts)
+		res.ReleaseGateStatus = rg.OverallStatus
+		res.ReleaseExitCode = rg.ExitCode
+	}
+
+	localReportPath := filepath.Join(opts.LocalRoot, "runs", run.RunID, "release-report.md")
+	if lrPath, lrErr := GenerateInternalReleaseReportTo(opts.RepoRoot, opts.LocalRoot, baseID, run.RunID, localReportPath, regOpts); lrErr == nil {
+		res.LocalReport = lrPath
+	}
+
+	// Tracked exports remain cleanly separated unless publication is explicitly requested.
+	if opts.PublishSummary && run.Status == StatusCompleted {
+		_, _ = ExportSanitizedSummaryFromFile(opts.RepoRoot, run, run.ArtifactPaths.Results)
+	}
+	if opts.PublishReports {
+		if intPath, iErr := GenerateInternalReleaseReportTo(opts.RepoRoot, opts.LocalRoot, baseID, run.RunID, "", regOpts); iErr == nil {
+			res.InternalReport = intPath
+		}
+		if pub, pErr := GeneratePublicReport(opts.RepoRoot, opts.LocalRoot); pErr == nil {
+			res.PublicReports = pub
+		}
+		if ov, oErr := GenerateOverview(opts.RepoRoot, opts.LocalRoot); oErr == nil {
+			res.OverviewPath = ov
+		}
 	}
 	return res, nil
 }
