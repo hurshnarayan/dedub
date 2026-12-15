@@ -160,6 +160,10 @@ bench-regressions base cand:
 bench-resources *args: core
 	cd core && go run -ldflags "{{LDFLAGS}}" ./cmd/dedub-bench resources "$@"
 
+# Run physical and simulated-policy hardware qualification check
+bench-qualify *args: core
+	cd core && go run -ldflags "{{LDFLAGS}}" ./cmd/dedub-bench qualify "$@"
+
 # Run targeted engineering queries (--failures, --experiments, --bottlenecks, --worst)
 bench-query *args:
 	cd core && go run -ldflags "{{LDFLAGS}}" ./cmd/dedub-bench query "$@"

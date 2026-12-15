@@ -63,6 +63,12 @@ type GateResult struct {
 	Details  []string   `json:"details,omitempty"`
 }
 
+type RegressionOptions struct {
+	StrictWarnings            bool
+	AllowLimitedComparability bool
+	Justification             string
+}
+
 type RegressionReport struct {
 	SchemaVersion  int          `json:"schema_version"`
 	PolicyID       string       `json:"policy_id"`
@@ -88,6 +94,16 @@ func LoadRegressionPolicy(path string) (*RegressionPolicy, error) {
 // EvaluateRegressions checks candidate critical invariants, accuracy/latency/resource
 // deltas against a matched baseline, and required language coverage.
 func EvaluateRegressions(pol *RegressionPolicy, baseRun *RunRecord, baseRes []ResultRecord, candRun *RunRecord, candRes []ResultRecord, strictWarnings bool) *RegressionReport {
+	return EvaluateRegressionsWithOptions(pol, baseRun, baseRes, candRun, candRes, RegressionOptions{
+		StrictWarnings: strictWarnings,
+	})
+}
+
+// EvaluateRegressionsWithOptions enforces strict comparability: both INCOMPARABLE
+// and un-waived LIMITED_COMPARABILITY (e.g. instrumentation level mismatch or
+// unverified binary) return INCOMPARABLE (exit 4) rather than unconditional PASS.
+func EvaluateRegressionsWithOptions(pol *RegressionPolicy, baseRun *RunRecord, baseRes []ResultRecord, candRun *RunRecord, candRes []ResultRecord, opts RegressionOptions) *RegressionReport {
+	strictWarnings := opts.StrictWarnings
 	rep := &RegressionReport{
 		SchemaVersion:  SchemaVersion,
 		PolicyID:       pol.PolicyID,
@@ -182,14 +198,38 @@ func EvaluateRegressions(pol *RegressionPolicy, baseRun *RunRecord, baseRes []Re
 	}
 
 	cmp := CompareRuns(baseRun, baseRes, candRun, candRes)
-	if cmp.Comparability == Incomparable {
+	runDeltaGates := false
+	switch cmp.Comparability {
+	case Incomparable:
 		rep.Gates = append(rep.Gates, GateResult{
 			Gate:     "comparability",
 			Status:   GateIncomparable,
 			Observed: string(cmp.Comparability),
 			Details:  cmp.ComparabilityReasons,
 		})
-	} else {
+	case LimitedComparability:
+		if opts.AllowLimitedComparability && strings.TrimSpace(opts.Justification) != "" {
+			rep.Gates = append(rep.Gates, GateResult{
+				Gate:     "comparability",
+				Status:   GateWarning,
+				Observed: fmt.Sprintf("%s (waived: %s)", cmp.Comparability, strings.TrimSpace(opts.Justification)),
+				Details:  cmp.ComparabilityReasons,
+			})
+			runDeltaGates = true
+		} else {
+			details := append([]string(nil), cmp.ComparabilityReasons...)
+			details = append(details, "pass --allow-limited-comparability --justification \"...\" to inspect deltas under WARNING")
+			rep.Gates = append(rep.Gates, GateResult{
+				Gate:     "comparability",
+				Status:   GateIncomparable,
+				Observed: string(cmp.Comparability),
+				Details:  details,
+			})
+		}
+	default:
+		runDeltaGates = true
+	}
+	if runDeltaGates {
 		for _, lc := range cmp.Languages {
 			if lc.MatchedRecordings < pol.MinSamplesForAccuracyGate {
 				rep.Gates = append(rep.Gates, GateResult{
@@ -317,6 +357,11 @@ func FormatRegressionMarkdown(rep *RegressionReport) string {
 			scope = "all"
 		}
 		fmt.Fprintf(&b, "| %s | %s | **%s** | %s | %s |\n", g.Gate, scope, g.Status, g.Observed, g.Limit)
+	}
+	for _, g := range rep.Gates {
+		if len(g.Details) > 0 && g.Status != GatePass {
+			fmt.Fprintf(&b, "\n- **%s** details: %s\n", g.Gate, strings.Join(g.Details, "; "))
+		}
 	}
 	return b.String()
 }

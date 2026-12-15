@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // DatasetRegistryEntry describes one registered dataset version in registry.csv.
@@ -137,16 +138,16 @@ func loadRegistryCSV(path string) ([]DatasetRegistryEntry, error) {
 	return out, nil
 }
 
-// LoadManifest reads a JSONL dataset manifest line-by-line (constant memory).
-func LoadManifest(absPath string) ([]DatasetItem, error) {
+// StreamManifest scans a JSONL dataset manifest line-by-line with O(1) memory,
+// invoking fn for every parsed DatasetItem until EOF or error.
+func StreamManifest(absPath string, fn func(DatasetItem) error) error {
 	f, err := os.Open(absPath)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer f.Close()
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	var items []DatasetItem
 	lineNum := 0
 	for sc.Scan() {
 		lineNum++
@@ -156,19 +157,56 @@ func LoadManifest(absPath string) ([]DatasetItem, error) {
 		}
 		var item DatasetItem
 		if err := json.Unmarshal([]byte(line), &item); err != nil {
-			return nil, fmt.Errorf("%s:%d: %w", absPath, lineNum, err)
+			return fmt.Errorf("%s:%d: %w", absPath, lineNum, err)
 		}
-		items = append(items, item)
+		if err := fn(item); err != nil {
+			return err
+		}
 	}
-	if err := sc.Err(); err != nil {
+	return sc.Err()
+}
+
+// LoadManifest reads a JSONL dataset manifest line-by-line.
+func LoadManifest(absPath string) ([]DatasetItem, error) {
+	var items []DatasetItem
+	if err := StreamManifest(absPath, func(item DatasetItem) error {
+		items = append(items, item)
+		return nil
+	}); err != nil {
 		return nil, err
 	}
 	return items, nil
 }
 
+// DurationBucketFor maps audio duration in seconds into standardized evaluation buckets.
+func DurationBucketFor(durationS float64) string {
+	switch {
+	case durationS < 1.0:
+		return "lt_1s"
+	case durationS < 5.0:
+		return "1_5s"
+	case durationS < 15.0:
+		return "5_15s"
+	case durationS < 30.0:
+		return "15_30s"
+	case durationS < 60.0:
+		return "30_60s"
+	case durationS < 120.0:
+		return "60_120s"
+	default:
+		return "ge_120s"
+	}
+}
+
 // ResolveDatasetPath resolves a manifest-relative path under repoRoot or
 // DEDUB_DATASET_ROOT when configured.
 func ResolveDatasetPath(repoRoot, relPath string) string {
+	return ResolveDatasetPathWithRoot(repoRoot, "", relPath)
+}
+
+// ResolveDatasetPathWithRoot resolves a relative dataset path under repoRoot,
+// explicitRoot, or DEDUB_DATASET_ROOT without copying external datasets into the repository.
+func ResolveDatasetPathWithRoot(repoRoot, explicitRoot, relPath string) string {
 	if filepath.IsAbs(relPath) {
 		return relPath
 	}
@@ -176,8 +214,14 @@ func ResolveDatasetPath(repoRoot, relPath string) string {
 	if _, err := os.Stat(candidate); err == nil {
 		return candidate
 	}
-	if root := strings.TrimSpace(os.Getenv("DEDUB_DATASET_ROOT")); root != "" {
-		alt := filepath.Join(root, relPath)
+	if explicit := strings.TrimSpace(explicitRoot); explicit != "" {
+		alt := filepath.Join(explicit, relPath)
+		if _, err := os.Stat(alt); err == nil {
+			return alt
+		}
+	}
+	if envRoot := strings.TrimSpace(os.Getenv("DEDUB_DATASET_ROOT")); envRoot != "" {
+		alt := filepath.Join(envRoot, relPath)
 		if _, err := os.Stat(alt); err == nil {
 			return alt
 		}
@@ -187,8 +231,13 @@ func ResolveDatasetPath(repoRoot, relPath string) string {
 
 // ResolveItemReference reads the authoritative reference transcript for item.
 func ResolveItemReference(repoRoot string, item DatasetItem) (string, error) {
+	return ResolveItemReferenceWithRoot(repoRoot, "", item)
+}
+
+// ResolveItemReferenceWithRoot reads the authoritative reference transcript using explicitRoot fallback.
+func ResolveItemReferenceWithRoot(repoRoot, explicitRoot string, item DatasetItem) (string, error) {
 	if item.ReferenceRelPath != "" {
-		p := ResolveDatasetPath(repoRoot, item.ReferenceRelPath)
+		p := ResolveDatasetPathWithRoot(repoRoot, explicitRoot, item.ReferenceRelPath)
 		raw, err := os.ReadFile(p)
 		if err != nil {
 			return "", err
@@ -201,6 +250,12 @@ func ResolveItemReference(repoRoot string, item DatasetItem) (string, error) {
 // ValidateDatasets verifies manifest checksums, audio/reference files and
 // SHA-256 hashes, duplicate recordings, and held-out partition leakage.
 func ValidateDatasets(repoRoot, localRoot string, datasetFilter string) (*ValidationReport, error) {
+	return ValidateDatasetsWithRoot(repoRoot, localRoot, "", datasetFilter)
+}
+
+// ValidateDatasetsWithRoot validates datasets while resolving relative paths
+// against repoRoot, datasetRoot, or DEDUB_DATASET_ROOT using streaming manifest scans.
+func ValidateDatasetsWithRoot(repoRoot, localRoot, datasetRoot, datasetFilter string) (*ValidationReport, error) {
 	entries, err := LoadRegistries(repoRoot, localRoot)
 	if err != nil {
 		return nil, err
@@ -216,7 +271,7 @@ func ValidateDatasets(repoRoot, localRoot string, datasetFilter string) (*Valida
 			continue
 		}
 		rep.DatasetsChecked++
-		manifestAbs := ResolveDatasetPath(repoRoot, entry.ManifestPath)
+		manifestAbs := ResolveDatasetPathWithRoot(repoRoot, datasetRoot, entry.ManifestPath)
 		manifestSum, err := FileSHA256(manifestAbs)
 		if err != nil {
 			rep.Valid = false
@@ -227,21 +282,14 @@ func ValidateDatasets(repoRoot, localRoot string, datasetFilter string) (*Valida
 			rep.Valid = false
 			rep.Errors = append(rep.Errors, fmt.Sprintf("dataset %s: manifest SHA256 mismatch (registry=%s actual=%s)", entry.DatasetID, entry.ManifestSHA256, manifestSum))
 		}
-		items, err := LoadManifest(manifestAbs)
-		if err != nil {
-			rep.Valid = false
-			rep.Errors = append(rep.Errors, fmt.Sprintf("dataset %s: parse manifest: %v", entry.DatasetID, err))
-			continue
-		}
-		if entry.RecordingCount > 0 && len(items) != entry.RecordingCount {
-			rep.Warnings = append(rep.Warnings, fmt.Sprintf("dataset %s: registry recording_count=%d, manifest has %d", entry.DatasetID, entry.RecordingCount, len(items)))
-		}
-		for _, item := range items {
+		itemCount := 0
+		err = StreamManifest(manifestAbs, func(item DatasetItem) error {
+			itemCount++
 			rep.RecordingsChecked++
 			if item.RecordingID == "" || item.AudioRelPath == "" || item.Language == "" {
 				rep.Valid = false
 				rep.Errors = append(rep.Errors, fmt.Sprintf("dataset %s: incomplete item %+v", entry.DatasetID, item.RecordingID))
-				continue
+				return nil
 			}
 			key := item.DatasetID + ":" + item.RecordingID
 			if prev, dup := seenRecIDs[key]; dup {
@@ -250,7 +298,7 @@ func ValidateDatasets(repoRoot, localRoot string, datasetFilter string) (*Valida
 			}
 			seenRecIDs[key] = entry.ManifestPath
 
-			audioAbs := ResolveDatasetPath(repoRoot, item.AudioRelPath)
+			audioAbs := ResolveDatasetPathWithRoot(repoRoot, datasetRoot, item.AudioRelPath)
 			aSum, err := FileSHA256(audioAbs)
 			if err != nil {
 				rep.Valid = false
@@ -261,7 +309,7 @@ func ValidateDatasets(repoRoot, localRoot string, datasetFilter string) (*Valida
 			}
 
 			if item.ReferenceRelPath != "" {
-				refAbs := ResolveDatasetPath(repoRoot, item.ReferenceRelPath)
+				refAbs := ResolveDatasetPathWithRoot(repoRoot, datasetRoot, item.ReferenceRelPath)
 				rSum, err := FileSHA256(refAbs)
 				if err != nil {
 					rep.Valid = false
@@ -273,15 +321,32 @@ func ValidateDatasets(repoRoot, localRoot string, datasetFilter string) (*Valida
 			}
 
 			if item.AudioSHA256 != "" {
-				byAudioSHA[item.AudioSHA256] = append(byAudioSHA[item.AudioSHA256], item)
+				byAudioSHA[item.AudioSHA256] = append(byAudioSHA[item.AudioSHA256], DatasetItem{
+					DatasetID:   item.DatasetID,
+					RecordingID: item.RecordingID,
+					Partition:   item.Partition,
+				})
 			}
 			tKey := item.SourceTextSHA256
 			if tKey == "" {
 				tKey = item.ReferenceSHA256
 			}
 			if tKey != "" {
-				byTextSHA[tKey] = append(byTextSHA[tKey], item)
+				byTextSHA[tKey] = append(byTextSHA[tKey], DatasetItem{
+					DatasetID:   item.DatasetID,
+					RecordingID: item.RecordingID,
+					Partition:   item.Partition,
+				})
 			}
+			return nil
+		})
+		if err != nil {
+			rep.Valid = false
+			rep.Errors = append(rep.Errors, fmt.Sprintf("dataset %s: parse manifest: %v", entry.DatasetID, err))
+			continue
+		}
+		if entry.RecordingCount > 0 && itemCount != entry.RecordingCount {
+			rep.Warnings = append(rep.Warnings, fmt.Sprintf("dataset %s: registry recording_count=%d, manifest has %d", entry.DatasetID, entry.RecordingCount, itemCount))
 		}
 	}
 
@@ -297,6 +362,111 @@ func ValidateDatasets(repoRoot, localRoot string, datasetFilter string) (*Valida
 		rep.Warnings = append(rep.Warnings, fmt.Sprintf("detected %d shared audio_sha256 duplicate groups across fixtures (tracked in UniqueAudioCount)", len(rep.DuplicateAudio)))
 	}
 	return rep, nil
+}
+
+// RegisterDatasetOptions configures registering an external or local JSONL manifest
+// into benchmarks/local/datasets/registry.csv without copying media into Git.
+type RegisterDatasetOptions struct {
+	RepoRoot     string
+	LocalRoot    string
+	DatasetRoot  string
+	DatasetID    string
+	Revision     string
+	Partition    string
+	Visibility   string
+	ManifestPath string
+	Notes        string
+}
+
+// RegisterExternalDataset computes manifest SHA-256 and count via streaming, verifies
+// item files against datasetRoot/repoRoot, and upserts the private registry entry.
+func RegisterExternalDataset(opts RegisterDatasetOptions) (*DatasetRegistryEntry, error) {
+	if opts.DatasetID == "" || opts.ManifestPath == "" {
+		return nil, fmt.Errorf("dataset_id and manifest_path are required")
+	}
+	if opts.Revision == "" {
+		opts.Revision = "v1"
+	}
+	if opts.Partition == "" {
+		opts.Partition = "dev"
+	}
+	if opts.Visibility == "" {
+		opts.Visibility = "private"
+	}
+	manifestAbs := ResolveDatasetPathWithRoot(opts.RepoRoot, opts.DatasetRoot, opts.ManifestPath)
+	manifestSum, err := FileSHA256(manifestAbs)
+	if err != nil {
+		return nil, fmt.Errorf("stat/hash manifest %s: %w", manifestAbs, err)
+	}
+	count := 0
+	if err := StreamManifest(manifestAbs, func(item DatasetItem) error {
+		count++
+		if item.RecordingID == "" || item.AudioRelPath == "" || item.Language == "" {
+			return fmt.Errorf("manifest item %d missing recording_id/audio_relpath/language", count)
+		}
+		audioAbs := ResolveDatasetPathWithRoot(opts.RepoRoot, opts.DatasetRoot, item.AudioRelPath)
+		if _, err := os.Stat(audioAbs); err != nil {
+			return fmt.Errorf("recording %s audio missing (%s): %w", item.RecordingID, audioAbs, err)
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+
+	regPath := filepath.Join(opts.LocalRoot, "datasets", "registry.csv")
+	if err := os.MkdirAll(filepath.Dir(regPath), 0755); err != nil {
+		return nil, err
+	}
+	var rows [][]string
+	if f, err := os.Open(regPath); err == nil {
+		r := csv.NewReader(f)
+		rows, _ = r.ReadAll()
+		_ = f.Close()
+	}
+	header := []string{"dataset_id", "revision", "partition", "visibility", "manifest_path", "manifest_sha256", "recording_count", "created_at", "notes"}
+	if len(rows) == 0 {
+		rows = append(rows, header)
+	}
+	entry := DatasetRegistryEntry{
+		DatasetID:      opts.DatasetID,
+		Revision:       opts.Revision,
+		Partition:      opts.Partition,
+		Visibility:     opts.Visibility,
+		ManifestPath:   opts.ManifestPath,
+		ManifestSHA256: manifestSum,
+		RecordingCount: count,
+		CreatedAt:      time.Now().UTC().Format(time.RFC3339),
+		Notes:          opts.Notes,
+	}
+	row := []string{
+		entry.DatasetID, entry.Revision, entry.Partition, entry.Visibility,
+		entry.ManifestPath, entry.ManifestSHA256, strconv.Itoa(entry.RecordingCount),
+		entry.CreatedAt, entry.Notes,
+	}
+	replaced := false
+	for i := 1; i < len(rows); i++ {
+		if len(rows[i]) >= 2 && rows[i][0] == entry.DatasetID && rows[i][1] == entry.Revision {
+			rows[i] = row
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		rows = append(rows, row)
+	}
+	f, err := os.Create(regPath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	w := csv.NewWriter(f)
+	if err := w.WriteAll(rows); err != nil {
+		return nil, err
+	}
+	if err := w.Error(); err != nil {
+		return nil, err
+	}
+	return &entry, nil
 }
 
 func inspectDuplicateMap(m map[string][]DatasetItem, kind string, leakages []string) ([]DuplicateGroup, []string) {

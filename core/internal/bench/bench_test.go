@@ -2,6 +2,7 @@ package bench
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -306,5 +307,304 @@ DefaultMallocZone_0x104abc000       9.2G       9.1G       8.6G         0K    261
 	failRep := EvaluateRegressions(pol, baseRun, baseRes, &candRun, candResFail, false)
 	if failRep.OverallStatus != GateFail || failRep.ExitCode != 1 {
 		t.Fatalf("expected FAIL (exit 1), got %s (exit %d)", failRep.OverallStatus, failRep.ExitCode)
+	}
+}
+
+func TestStreamingScalingAndSharding(t *testing.T) {
+	extRoot := t.TempDir()
+	localRoot := t.TempDir()
+	fakeRepo := t.TempDir()
+	// Empty tracked registry so LoadRegistries succeeds cleanly.
+	regDir := filepath.Join(fakeRepo, "benchmarks", "datasets")
+	if err := os.MkdirAll(regDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(regDir, "registry.csv"), []byte("dataset_id,revision,partition,visibility,manifest_path,manifest_sha256,recording_count,created_at,notes\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	audioRel := filepath.Join("audio", "sample.wav")
+	audioAbs := filepath.Join(extRoot, audioRel)
+	if err := os.MkdirAll(filepath.Dir(audioAbs), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(audioAbs, []byte("RIFFfakewavdata"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	const total = 2500
+	manifestPath := filepath.Join(extRoot, "ext2500.jsonl")
+	var mf strings.Builder
+	for i := 0; i < total; i++ {
+		origin := "human"
+		dur := 4.0
+		if i%2 == 1 {
+			origin = "synthetic"
+			dur = 18.0
+		}
+		item := DatasetItem{
+			SchemaVersion:          1,
+			RecordingID:            fmt.Sprintf("ext-%04d", i),
+			DatasetID:              "ext-scale",
+			DatasetRevision:        "v1",
+			Partition:              "dev",
+			Visibility:             "private",
+			AudioRelPath:           audioRel,
+			AudioSHA256:            fmt.Sprintf("sha-%04d", i),
+			DurationS:              dur,
+			Language:               "en",
+			ExpectedOutputLanguage: "en",
+			Origin:                 origin,
+			ReferenceText:          "hello world",
+		}
+		b, _ := json.Marshal(item)
+		mf.Write(b)
+		mf.WriteByte('\n')
+	}
+	if err := os.WriteFile(manifestPath, []byte(mf.String()), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	entry, err := RegisterExternalDataset(RegisterDatasetOptions{
+		RepoRoot:     fakeRepo,
+		LocalRoot:    localRoot,
+		DatasetRoot:  extRoot,
+		DatasetID:    "ext-scale",
+		Revision:     "v1",
+		Partition:    "dev",
+		Visibility:   "private",
+		ManifestPath: "ext2500.jsonl",
+	})
+	if err != nil {
+		t.Fatalf("RegisterExternalDataset: %v", err)
+	}
+	if entry.RecordingCount != total {
+		t.Fatalf("expected RecordingCount=%d, got %d", total, entry.RecordingCount)
+	}
+
+	// Verify 4-way sharding covers all 2,500 items disjointly + seed determinism.
+	seen := make(map[string]struct{}, total)
+	for s := 1; s <= 4; s++ {
+		plan, _, _, err := BuildPlan(RunOptions{
+			RepoRoot:       fakeRepo,
+			LocalRoot:      localRoot,
+			DatasetRoot:    extRoot,
+			DatasetID:      "ext-scale",
+			Level:          "full",
+			LanguageFilter: "en",
+			ShardIndex:     s,
+			ShardTotal:     4,
+			Seed:           12345,
+		})
+		if err != nil {
+			t.Fatalf("shard %d/4 BuildPlan: %v", s, err)
+		}
+		for _, task := range plan.Tasks {
+			if _, dup := seen[task.Item.RecordingID]; dup {
+				t.Fatalf("duplicate item %s across shards", task.Item.RecordingID)
+			}
+			seen[task.Item.RecordingID] = struct{}{}
+		}
+	}
+	if len(seen) != total {
+		t.Fatalf("4 shards covered %d/%d items", len(seen), total)
+	}
+
+	// Verify duration_bucket + origin + limit filters.
+	planFiltered, _, _, err := BuildPlan(RunOptions{
+		RepoRoot:       fakeRepo,
+		LocalRoot:      localRoot,
+		DatasetRoot:    extRoot,
+		DatasetID:      "ext-scale",
+		Level:          "full",
+		LanguageFilter: "en",
+		DurationBucket: "15_30s",
+		OriginFilter:   "synthetic",
+		Limit:          10,
+	})
+	if err != nil {
+		t.Fatalf("filtered BuildPlan: %v", err)
+	}
+	if len(planFiltered.Tasks) != 10 {
+		t.Fatalf("expected 10 limited tasks, got %d", len(planFiltered.Tasks))
+	}
+
+	// Verify streaming JSONL recovery, checkpointing, and streaming aggregation match slice aggregation.
+	runDir := filepath.Join(localRoot, "runs", "scale-run")
+	if err := os.MkdirAll(runDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	resPath := filepath.Join(runDir, "results.jsonl")
+	var rf strings.Builder
+	var sliceRes []ResultRecord
+	sc := eval.CompareDetailed("hello world", "hello world")
+	for i := 0; i < total; i++ {
+		dur := 4.0
+		if i%2 == 1 {
+			dur = 18.0
+		}
+		rec := ResultRecord{
+			SchemaVersion:    1,
+			RunID:            "scale-run",
+			RecordingID:      fmt.Sprintf("ext-%04d", i),
+			DatasetID:        "ext-scale",
+			ConfigID:         "cfg-en-auto-unpaced",
+			Repetition:       1,
+			Status:           "ok",
+			Pacing:           "unpaced",
+			DurationS:        dur,
+			RequestedLanguage: "en",
+			ExpectedLanguage: "en",
+			AudioSHA256:      fmt.Sprintf("sha-%04d", i),
+			Scores:           &sc,
+			Latency:          LatencyMetrics{StopToFinalMS: 120, WallMS: 240},
+		}
+		sliceRes = append(sliceRes, rec)
+		b, _ := json.Marshal(rec)
+		rf.Write(b)
+		rf.WriteByte('\n')
+	}
+	// Append partial corrupt line to confirm streaming quarantine.
+	rf.WriteString("{\"recording_id\":\"partial\"")
+	if err := os.WriteFile(resPath, []byte(rf.String()), 0644); err != nil {
+		t.Fatal(err)
+	}
+	completed, trunc, err := ReconcileCheckpointFromFile(runDir, "scale-run", resPath)
+	if err != nil {
+		t.Fatalf("ReconcileCheckpointFromFile: %v", err)
+	}
+	if len(completed) != total || trunc == 0 {
+		t.Fatalf("expected %d completed keys and trunc>0, got %d trunc=%d", total, len(completed), trunc)
+	}
+	run := &RunRecord{SchemaVersion: 1, RunID: "scale-run", ScoringVersion: ScoringVersion}
+	sumSlice := AggregateRun(run, sliceRes)
+	sumStream, err := AggregateRunFromFile(run, resPath)
+	if err != nil {
+		t.Fatalf("AggregateRunFromFile: %v", err)
+	}
+	if sumStream.TotalEvaluations != sumSlice.TotalEvaluations || sumStream.UniqueAudioCount != total {
+		t.Fatalf("streaming summary mismatch: stream=%d/%d slice=%d", sumStream.TotalEvaluations, sumStream.UniqueAudioCount, sumSlice.TotalEvaluations)
+	}
+	if len(sumStream.DurationBuckets) != 2 {
+		t.Fatalf("expected 2 duration buckets (1_5s, 15_30s), got %d", len(sumStream.DurationBuckets))
+	}
+}
+
+func TestPairedStatsAndStrictComparability(t *testing.T) {
+	// 1. Repeated evaluations must collapse into independent units so n is not inflated.
+	baseRun := &RunRecord{
+		SchemaVersion: 1, RunID: "b", ScoringVersion: ScoringVersion,
+		Hardware:        HardwareSnapshot{HardwareID: "mac16_9-high-36gb", Kind: "physical"},
+		ExecutionPolicy: ExecutionPolicy{Pacing: "unpaced", InstrumentationLevel: "metrics"},
+	}
+	candRun := *baseRun
+	candRun.RunID = "c"
+
+	var repBase, repCand []ResultRecord
+	good := eval.CompareDetailed("alpha beta gamma", "alpha beta gamma")
+	bad := eval.CompareDetailed("alpha beta gamma", "alpha delta gamma")
+	for rep := 1; rep <= 3; rep++ {
+		for i := 0; i < 8; i++ {
+			id := fmt.Sprintf("u-%d", i)
+			sha := fmt.Sprintf("sha-%d", i)
+			repBase = append(repBase, ResultRecord{
+				SchemaVersion: 1, RunID: "b", RecordingID: id, ConfigID: "cfg-en", Repetition: rep,
+				Status: "ok", Pacing: "unpaced", ExpectedLanguage: "en", AudioSHA256: sha,
+				Scores: &bad, Latency: LatencyMetrics{StopToFinalMS: 200},
+			})
+			repCand = append(repCand, ResultRecord{
+				SchemaVersion: 1, RunID: "c", RecordingID: id, ConfigID: "cfg-en", Repetition: rep,
+				Status: "ok", Pacing: "unpaced", ExpectedLanguage: "en", AudioSHA256: sha,
+				Scores: &good, Latency: LatencyMetrics{StopToFinalMS: 100},
+			})
+		}
+	}
+	cmpRep := CompareRuns(baseRun, repBase, &candRun, repCand)
+	if len(cmpRep.Languages) != 1 || cmpRep.Languages[0].MatchedRecordings != 24 || cmpRep.Languages[0].IndependentRecordings != 8 {
+		t.Fatalf("expected 24 matched collapsing to 8 independent units, got %+v", cmpRep.Languages)
+	}
+	if cmpRep.Languages[0].Statistical == nil || cmpRep.Languages[0].Statistical.WERDeltaPP95Low != nil {
+		t.Fatalf("expected bootstrap CI omitted for independent n=8 < 20, got %+v", cmpRep.Languages[0].Statistical)
+	}
+
+	// 2. >=25 independent units with 10 McNemar improvements yields significant improvement CI & p<0.05.
+	var bigBase, bigCand []ResultRecord
+	for i := 0; i < 25; i++ {
+		id := fmt.Sprintf("ind-%02d", i)
+		sha := fmt.Sprintf("ind-sha-%02d", i)
+		bSc := good
+		cSc := good
+		if i < 10 {
+			bSc = bad
+		}
+		bigBase = append(bigBase, ResultRecord{
+			SchemaVersion: 1, RunID: "b", RecordingID: id, ConfigID: "cfg-en", Repetition: 1,
+			Status: "ok", Pacing: "unpaced", ExpectedLanguage: "en", AudioSHA256: sha,
+			Scores: &bSc, Latency: LatencyMetrics{StopToFinalMS: 220},
+		})
+		bigCand = append(bigCand, ResultRecord{
+			SchemaVersion: 1, RunID: "c", RecordingID: id, ConfigID: "cfg-en", Repetition: 1,
+			Status: "ok", Pacing: "unpaced", ExpectedLanguage: "en", AudioSHA256: sha,
+			Scores: &cSc, Latency: LatencyMetrics{StopToFinalMS: 120},
+		})
+	}
+	cmpBig := CompareRuns(baseRun, bigBase, &candRun, bigCand)
+	sig := cmpBig.Languages[0].Statistical
+	if sig == nil || sig.WERDeltaPP95Low == nil || sig.WERDeltaPP95High == nil || *sig.WERDeltaPP95High >= 0 {
+		t.Fatalf("expected negative WER 95%% CI upper bound for clear improvement, got %+v", sig)
+	}
+	if sig.McNemarExactPValue == nil || *sig.McNemarExactPValue >= 0.01 {
+		t.Fatalf("expected McNemar exact p < 0.01 for 10 vs 0 flips, got %+v", sig)
+	}
+	if sig.Status != "significant_improvement" {
+		t.Fatalf("expected significant_improvement status, got %q", sig.Status)
+	}
+
+	// 3. Instrumentation mismatch -> LIMITED_COMPARABILITY -> regression gate blocked (INCOMPARABLE) unless waived (WARNING).
+	repoRoot := filepath.Clean(filepath.Join("..", "..", ".."))
+	pol, err := LoadRegressionPolicy(DefaultPolicyPath(repoRoot))
+	if err != nil {
+		t.Fatal(err)
+	}
+	candTrace := candRun
+	candTrace.ExecutionPolicy.InstrumentationLevel = "trace"
+	baseNone := *baseRun
+	baseNone.ExecutionPolicy.InstrumentationLevel = "none"
+
+	blocked := EvaluateRegressionsWithOptions(pol, &baseNone, bigBase, &candTrace, bigCand, RegressionOptions{})
+	if blocked.OverallStatus != GateIncomparable || blocked.ExitCode != 4 {
+		t.Fatalf("expected unwaived instrumentation mismatch to return INCOMPARABLE (exit 4), got %s (exit %d)", blocked.OverallStatus, blocked.ExitCode)
+	}
+
+	waived := EvaluateRegressionsWithOptions(pol, &baseNone, bigBase, &candTrace, bigCand, RegressionOptions{
+		AllowLimitedComparability: true,
+		Justification:             "checking trace vs baseline accuracy only",
+	})
+	if waived.OverallStatus == GatePass {
+		t.Fatalf("waived LIMITED_COMPARABILITY must never yield unconditional PASS, got PASS")
+	}
+	if waived.OverallStatus != GateWarning && waived.OverallStatus != GateNotRun && waived.OverallStatus != GateInsufficientData {
+		t.Fatalf("unexpected waived status %s", waived.OverallStatus)
+	}
+}
+
+func TestDesktopProbeParsing(t *testing.T) {
+	dir := t.TempDir()
+	// Missing log reports unavailable honestly.
+	unavail := InspectDesktopProbe(dir, "")
+	if unavail.EventsStatus != "unavailable" {
+		t.Fatalf("expected unavailable when no log exists, got %q", unavail.EventsStatus)
+	}
+	logPath := filepath.Join(dir, "desktop_events.jsonl")
+	line := `{"schemaVersion":1,"sessionID":"s1","timestamp":"2026-12-15T00:00:00Z","requestedLanguage":"auto","detectedLanguage":"en","wordCount":5,"stopDrainMS":80.0,"coreStopToFinalMS":150.0,"appleCleanerUsed":false,"appleCleanupMS":0,"insertionDispatchMS":120.0,"stopToDispatchMS":350.0,"delivery":"confirmed","insertionConfirmed":true,"stopToConfirmMS":380.0}` + "\n"
+	if err := os.WriteFile(logPath, []byte(line), 0644); err != nil {
+		t.Fatal(err)
+	}
+	meas := InspectDesktopProbe(dir, logPath)
+	if meas.EventsStatus != "measured" || meas.Sessions != 1 || meas.ConfirmedCount != 1 {
+		t.Fatalf("unexpected desktop probe result: %+v", meas)
+	}
+	if meas.StopToDispatch.MedianMS != 350.0 || meas.StopToConfirm.MedianMS != 380.0 {
+		t.Fatalf("unexpected desktop latencies: dispatch=%v confirm=%v", meas.StopToDispatch.MedianMS, meas.StopToConfirm.MedianMS)
 	}
 }

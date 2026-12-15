@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"syscall"
 	"time"
 )
@@ -110,29 +111,61 @@ func WriteJSONAtomic(path string, v any) error {
 	return os.Rename(tmp, path)
 }
 
-// RecoverResultsJSONL reads results.jsonl, quarantines and truncates any partial
-// trailing bytes left by an ungraceful crash/SIGKILL, and deduplicates records
-// by (recording_id, config_id, repetition).
-func RecoverResultsJSONL(resultsPath string) (records []ResultRecord, truncatedBytes int64, corruptTail []byte, err error) {
-	f, err := os.OpenFile(resultsPath, os.O_RDWR|os.O_CREATE, 0644)
+// StreamRecoverResultsJSONL scans results.jsonl in O(1) memory, quarantines and
+// truncates any partial trailing bytes left by an ungraceful crash/SIGKILL,
+// deduplicates records by (recording_id, config_id, repetition), and streams each
+// valid unique ResultRecord to onRecord (if non-nil).
+func StreamRecoverResultsJSONL(resultsPath string, onRecord func(ResultRecord) error) (truncatedBytes int64, corruptTail []byte, count int, err error) {
+	return streamResultsJSONL(resultsPath, true, onRecord)
+}
+
+// StreamReadResultsJSONL scans results.jsonl in O(1) memory without modifying the
+// file on disk, skipping incomplete/corrupt trailing bytes and deduplicating keys.
+func StreamReadResultsJSONL(resultsPath string, onRecord func(ResultRecord) error) (int, error) {
+	_, _, count, err := streamResultsJSONL(resultsPath, false, onRecord)
+	return count, err
+}
+
+func streamResultsJSONL(resultsPath string, repair bool, onRecord func(ResultRecord) error) (truncatedBytes int64, corruptTail []byte, count int, err error) {
+	flags := os.O_RDONLY
+	if repair {
+		flags = os.O_RDWR | os.O_CREATE
+	}
+	f, err := os.OpenFile(resultsPath, flags, 0644)
 	if err != nil {
-		return nil, 0, nil, err
+		if !repair && os.IsNotExist(err) {
+			return 0, nil, 0, nil
+		}
+		return 0, nil, 0, err
 	}
 	defer f.Close()
 
 	st, err := f.Stat()
 	if err != nil {
-		return nil, 0, nil, err
+		return 0, nil, 0, err
 	}
 	fileSize := st.Size()
 	if fileSize == 0 {
-		return nil, 0, nil, nil
+		return 0, nil, 0, nil
 	}
 
 	reader := bufio.NewReader(f)
 	var offset int64
 	lastValidOffset := int64(0)
 	seen := make(map[string]struct{})
+
+	emit := func(rec ResultRecord) error {
+		key := ResultKey(rec.RecordingID, rec.ConfigID, rec.Repetition)
+		if _, dup := seen[key]; dup {
+			return nil
+		}
+		seen[key] = struct{}{}
+		count++
+		if onRecord != nil {
+			return onRecord(rec)
+		}
+		return nil
+	}
 
 	for {
 		lineBytes, readErr := reader.ReadBytes('\n')
@@ -146,16 +179,15 @@ func RecoverResultsJSONL(resultsPath string) (records []ResultRecord, truncatedB
 			if len(trimmed) > 0 {
 				var probe ResultRecord
 				if uErr := json.Unmarshal(trimmed, &probe); uErr == nil && probe.RecordingID != "" {
-					key := ResultKey(probe.RecordingID, probe.ConfigID, probe.Repetition)
-					if _, dup := seen[key]; !dup {
-						seen[key] = struct{}{}
-						records = append(records, probe)
+					if eErr := emit(probe); eErr != nil {
+						return 0, nil, count, eErr
 					}
 					lastValidOffset = offset + int64(len(lineBytes))
-					// Append missing newline so subsequent appends stay valid.
-					_, _ = f.Seek(0, io.SeekEnd)
-					_, _ = f.Write([]byte("\n"))
-					lastValidOffset++
+					if repair {
+						_, _ = f.Seek(0, io.SeekEnd)
+						_, _ = f.Write([]byte("\n"))
+						lastValidOffset++
+					}
 				} else {
 					corruptTail = append([]byte(nil), lineBytes...)
 				}
@@ -172,17 +204,14 @@ func RecoverResultsJSONL(resultsPath string) (records []ResultRecord, truncatedB
 		}
 		var rec ResultRecord
 		if uErr := json.Unmarshal(trimmed, &rec); uErr != nil || rec.RecordingID == "" {
-			// Corrupt line: truncate from lastValidOffset and quarantine remainder.
 			if _, sErr := f.Seek(lastValidOffset, io.SeekStart); sErr == nil {
 				rem, _ := io.ReadAll(f)
 				corruptTail = rem
 			}
 			break
 		}
-		key := ResultKey(rec.RecordingID, rec.ConfigID, rec.Repetition)
-		if _, dup := seen[key]; !dup {
-			seen[key] = struct{}{}
-			records = append(records, rec)
+		if eErr := emit(rec); eErr != nil {
+			return 0, nil, count, eErr
 		}
 		lastValidOffset = offset
 		if errors.Is(readErr, io.EOF) {
@@ -190,33 +219,40 @@ func RecoverResultsJSONL(resultsPath string) (records []ResultRecord, truncatedB
 		}
 	}
 
-	if len(corruptTail) > 0 || lastValidOffset < fileSize {
+	if repair && (len(corruptTail) > 0 || lastValidOffset < fileSize) {
 		if lastValidOffset < fileSize {
 			truncatedBytes = fileSize - lastValidOffset
 			if len(corruptTail) > 0 {
 				_ = os.WriteFile(resultsPath+".corrupt.tail", corruptTail, 0644)
 			}
 			if tErr := f.Truncate(lastValidOffset); tErr != nil {
-				return nil, 0, nil, tErr
+				return 0, nil, count, tErr
 			}
 			_ = f.Sync()
 		}
 	}
-	return records, truncatedBytes, corruptTail, nil
+	return truncatedBytes, corruptTail, count, nil
 }
 
-// ReconcileCheckpoint rebuilds checkpoint.json from the authoritative recovered
-// results.jsonl slice and returns a lookup set of completed keys.
-func ReconcileCheckpoint(runDir, runID string, records []ResultRecord) (map[string]struct{}, error) {
-	completed := make(map[string]struct{}, len(records))
-	keys := make([]string, 0, len(records))
-	for _, r := range records {
-		k := ResultKey(r.RecordingID, r.ConfigID, r.Repetition)
-		if _, ok := completed[k]; !ok {
-			completed[k] = struct{}{}
-			keys = append(keys, k)
-		}
+// RecoverResultsJSONL reads results.jsonl, quarantines and truncates any partial
+// trailing bytes left by an ungraceful crash/SIGKILL, and deduplicates records
+// by (recording_id, config_id, repetition).
+func RecoverResultsJSONL(resultsPath string) (records []ResultRecord, truncatedBytes int64, corruptTail []byte, err error) {
+	trunc, tail, _, err := StreamRecoverResultsJSONL(resultsPath, func(rec ResultRecord) error {
+		records = append(records, rec)
+		return nil
+	})
+	return records, trunc, tail, err
+}
+
+// WriteCheckpointKeys persists checkpoint.json directly from an in-memory key
+// set without retaining full ResultRecord structs in RAM.
+func WriteCheckpointKeys(runDir, runID string, completed map[string]struct{}) error {
+	keys := make([]string, 0, len(completed))
+	for k := range completed {
+		keys = append(keys, k)
 	}
+	sort.Strings(keys)
 	cp := Checkpoint{
 		SchemaVersion: SchemaVersion,
 		RunID:         runID,
@@ -224,7 +260,34 @@ func ReconcileCheckpoint(runDir, runID string, records []ResultRecord) (map[stri
 		CompletedKeys: keys,
 		CompletedCnt:  len(keys),
 	}
-	if err := WriteJSONAtomic(filepath.Join(runDir, "checkpoint.json"), cp); err != nil {
+	return WriteJSONAtomic(filepath.Join(runDir, "checkpoint.json"), cp)
+}
+
+// ReconcileCheckpointFromFile rebuilds checkpoint.json from results.jsonl in O(1)
+// ResultRecord memory and returns the lookup set of completed keys.
+func ReconcileCheckpointFromFile(runDir, runID, resultsPath string) (completed map[string]struct{}, truncatedBytes int64, err error) {
+	completed = make(map[string]struct{})
+	trunc, _, _, err := StreamRecoverResultsJSONL(resultsPath, func(rec ResultRecord) error {
+		completed[ResultKey(rec.RecordingID, rec.ConfigID, rec.Repetition)] = struct{}{}
+		return nil
+	})
+	if err != nil {
+		return nil, trunc, err
+	}
+	if err := WriteCheckpointKeys(runDir, runID, completed); err != nil {
+		return nil, trunc, err
+	}
+	return completed, trunc, nil
+}
+
+// ReconcileCheckpoint rebuilds checkpoint.json from the authoritative recovered
+// results.jsonl slice and returns a lookup set of completed keys.
+func ReconcileCheckpoint(runDir, runID string, records []ResultRecord) (map[string]struct{}, error) {
+	completed := make(map[string]struct{}, len(records))
+	for _, r := range records {
+		completed[ResultKey(r.RecordingID, r.ConfigID, r.Repetition)] = struct{}{}
+	}
+	if err := WriteCheckpointKeys(runDir, runID, completed); err != nil {
 		return nil, err
 	}
 	return completed, nil

@@ -25,12 +25,13 @@ type ResourceOptions struct {
 	Mode         string // "en", "hi", "hinglish", "auto"
 	AllowedLangs []string
 	QualityMode  string
-	Sessions     int
-	WarmupCount  int
-	IdleSeconds  int
-	AudioRelPath string
-	RunVMMAP     bool
-	Notes        string
+	Sessions        int
+	WarmupCount     int
+	IdleSeconds     int
+	ThreadsOverride int
+	AudioRelPath    string
+	RunVMMAP        bool
+	Notes           string
 }
 
 func MeasureStorageFootprint(repoRoot, localRoot, binPath, modelsDir string) StorageFootprint {
@@ -287,7 +288,12 @@ func RunResourceStability(opts ResourceOptions) (*ResourceStabilityReport, error
 		ModelsDir:  opts.ModelsDir,
 		PacksDir:   opts.PacksDir,
 	}
-	policy := ExecutionPolicy{InstrumentationLevel: "metrics", ChunkMS: 50, TimeoutFloorSec: 45}
+	policy := ExecutionPolicy{
+		InstrumentationLevel: "metrics",
+		ChunkMS:              50,
+		TimeoutFloorSec:      45,
+		ThreadsOverride:      opts.ThreadsOverride,
+	}
 	ctx := context.Background()
 	client, coldMS, _, _, _, err := startCoreClient(ctx, runOpts, policy, opts.QualityMode, stderrF)
 	if err != nil {
@@ -337,7 +343,23 @@ func RunResourceStability(opts ResourceOptions) (*ResourceStabilityReport, error
 	}
 
 	var checkpoints []ResourceCheckpoint
-	checkpoints = append(checkpoints, captureCheckpoint("after_load", 0, opts.RunVMMAP))
+	cpLoad := captureCheckpoint("after_load", 0, opts.RunVMMAP)
+	checkpoints = append(checkpoints, cpLoad)
+
+	// Measure baseline idle CPU during a 2-second quiet period after model load.
+	tIdleStart := time.Now()
+	time.Sleep(2 * time.Second)
+	idleElapsedMS := float64(time.Since(tIdleStart)) / float64(time.Millisecond)
+	cpLoadIdle := captureCheckpoint("after_load_idle_2s", 0, false)
+	checkpoints = append(checkpoints, cpLoadIdle)
+	var idleCPUPct float64
+	if idleElapsedMS > 0 {
+		dCPU := (cpLoadIdle.UserCPUMS - cpLoad.UserCPUMS) + (cpLoadIdle.SysCPUMS - cpLoad.SysCPUMS)
+		if dCPU < 0 {
+			dCPU = 0
+		}
+		idleCPUPct = round2((dCPU / idleElapsedMS) * 100.0)
+	}
 
 	chunkSamples := rate / 20
 	for w := 0; w < opts.WarmupCount; w++ {
@@ -366,8 +388,14 @@ func RunResourceStability(opts ResourceOptions) (*ResourceStabilityReport, error
 	time.Sleep(time.Duration(opts.IdleSeconds) * time.Second)
 	checkpoints = append(checkpoints, captureCheckpoint("after_idle", completed, opts.RunVMMAP))
 
-	// Compute warmup vs post-warmup growth.
+	// Compute warmup vs post-warmup growth (locate after_warmup dynamically).
 	afterWarmIdx := 1
+	for idx, cp := range checkpoints {
+		if cp.Phase == "after_warmup" {
+			afterWarmIdx = idx
+			break
+		}
+	}
 	postBaseIdx := -1
 	lastSessionIdx := -1
 	idleIdx := len(checkpoints) - 1
@@ -407,9 +435,11 @@ func RunResourceStability(opts ResourceOptions) (*ResourceStabilityReport, error
 		Hardware:                  hw,
 		Mode:                      opts.Mode,
 		QualityMode:               opts.QualityMode,
+		ThreadsOverride:           opts.ThreadsOverride,
 		SessionsRequested:         opts.Sessions,
 		SessionsCompleted:         completed,
 		ColdStartMS:               round2(coldMS),
+		IdleCPUPct:                idleCPUPct,
 		Storage:                   storage,
 		Checkpoints:               checkpoints,
 		WarmupGrowthMiB:           warmupGrowthMiB,
@@ -418,20 +448,269 @@ func RunResourceStability(opts ResourceOptions) (*ResourceStabilityReport, error
 		IdleRetentionDeltaMiB:     idleDeltaMiB,
 		LeakSuspected:             leakSuspected,
 		MetricSources: map[string]string{
-			"rss_and_process_tree":   "measured (ps -eo pid,ppid,rss)",
+			"rss_and_process_tree":    "measured (ps -eo pid,ppid,rss)",
 			"cpu_user_sys_and_faults": "measured (dedub-core syscall.Getrusage)",
-			"go_heap_and_gc":         "measured (runtime.ReadMemStats)",
-			"physical_footprint":     fmt.Sprintf("%s (vmmap -summary)", checkpoints[0].vmmapStatus()),
-			"swap_and_pressure":      "measured (sysctl vm.swapusage & kern.memorystatus_vm_pressure_level)",
-			"storage_footprint":      "measured (filesystem walk)",
-			"gpu_ane_utilization":    "unavailable (requires privileged powermetrics; dedub-core uses cpu provider)",
-			"energy_watts":           "unavailable (requires privileged powermetrics)",
-			"desktop_app_tree":       "unavailable (standalone dedub-core benchmark without Dedub.app)",
+			"idle_cpu":                "measured (2s quiet wait PingStats Getrusage)",
+			"go_heap_and_gc":          "measured (runtime.ReadMemStats)",
+			"physical_footprint":      fmt.Sprintf("%s (vmmap -summary)", checkpoints[0].vmmapStatus()),
+			"swap_and_pressure":       "measured (sysctl vm.swapusage & kern.memorystatus_vm_pressure_level)",
+			"storage_footprint":       "measured (filesystem walk)",
+			"gpu_ane_utilization":     "unavailable (requires privileged powermetrics; dedub-core uses cpu provider)",
+			"energy_watts":            "unavailable (requires privileged powermetrics)",
+			"desktop_app_tree":        desktopTreeSourceNote(),
 		},
 		Notes: opts.Notes,
 	}
 
 	_ = WriteJSONAtomic(filepath.Join(runDir, "resources.json"), rep)
+	return rep, nil
+}
+
+// RunMultiModeResourceSuite runs RunResourceStability sequentially across en,
+// hi, hinglish, and auto modes when Mode is "all", or delegates to single-mode.
+func RunMultiModeResourceSuite(opts ResourceOptions) ([]*ResourceStabilityReport, error) {
+	if !strings.EqualFold(opts.Mode, "all") {
+		r, err := RunResourceStability(opts)
+		if err != nil {
+			return nil, err
+		}
+		return []*ResourceStabilityReport{r}, nil
+	}
+	modes := []struct {
+		mode, audio string
+		allowed     []string
+	}{
+		{"en", "tests/en/0.wav", nil},
+		{"hi", "tests/hi/dictation-01.wav", nil},
+		{"hinglish", "tests/hinglish/code-switch-01.wav", nil},
+		{"auto", "tests/auto/01_en_us_dinner.wav", []string{"en", "hi"}},
+	}
+	out := make([]*ResourceStabilityReport, 0, len(modes))
+	for _, m := range modes {
+		sub := opts
+		sub.Mode = m.mode
+		sub.AllowedLangs = m.allowed
+		sub.AudioRelPath = m.audio
+		r, err := RunResourceStability(sub)
+		if err != nil {
+			return out, fmt.Errorf("mode %s: %w", m.mode, err)
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+// DetectDesktopProcessTree inspects running macOS processes via ps (without
+// elevated privileges) to measure Dedub.app + dedub-core RSS if active.
+func DetectDesktopProcessTree() DesktopProcessTreeSnapshot {
+	out, err := exec.Command("ps", "-eo", "pid=,ppid=,rss=,comm=").Output()
+	if err != nil {
+		return DesktopProcessTreeSnapshot{Status: "unavailable", Note: "ps failed: " + err.Error()}
+	}
+	var deskPID, corePID int
+	rssByPID := make(map[int]int64)
+	children := make(map[int][]int)
+	for _, line := range strings.Split(string(out), "\n") {
+		fields := strings.Fields(strings.TrimSpace(line))
+		if len(fields) < 4 {
+			continue
+		}
+		pid, e1 := strconv.Atoi(fields[0])
+		ppid, e2 := strconv.Atoi(fields[1])
+		rss, e3 := strconv.ParseInt(fields[2], 10, 64)
+		comm := strings.Join(fields[3:], " ")
+		if e1 != nil || e2 != nil || e3 != nil {
+			continue
+		}
+		rssByPID[pid] = rss
+		children[ppid] = append(children[ppid], pid)
+		base := filepath.Base(comm)
+		if (base == "Dedub" || base == "DedubApp") && deskPID == 0 {
+			deskPID = pid
+		}
+		if base == "dedub-core" && ppid != 1 && corePID == 0 {
+			corePID = pid
+		}
+	}
+	if deskPID == 0 {
+		return DesktopProcessTreeSnapshot{
+			Status: "unavailable",
+			Note:   "Dedub GUI application process not running in this session",
+		}
+	}
+	var totalKiB int64
+	seen := map[int]bool{deskPID: true}
+	queue := []int{deskPID}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		totalKiB += rssByPID[cur]
+		for _, ch := range children[cur] {
+			if !seen[ch] {
+				seen[ch] = true
+				queue = append(queue, ch)
+			}
+		}
+	}
+	return DesktopProcessTreeSnapshot{
+		Status:            "measured",
+		DesktopPID:        deskPID,
+		CorePID:           corePID,
+		ProcessTreeRSSKiB: totalKiB,
+		ProcessTreeRSSMiB: round2(float64(totalKiB) / 1024.0),
+	}
+}
+
+func desktopTreeSourceNote() string {
+	snap := DetectDesktopProcessTree()
+	if snap.Status == "measured" {
+		return fmt.Sprintf("measured (Dedub pid=%d tree=%.1f MiB)", snap.DesktopPID, snap.ProcessTreeRSSMiB)
+	}
+	return "unavailable (" + snap.Note + ")"
+}
+
+type QualifyOptions struct {
+	RepoRoot                string
+	LocalRoot               string
+	BinaryPath              string
+	ModelsDir               string
+	PacksDir                string
+	IncludeSimulatedCompact bool
+	RunQuickBench           bool
+}
+
+// QualifyHardware runs a hardware qualification pass on the physical host and,
+// when requested, a clearly segregated simulated compact policy pass.
+func QualifyHardware(opts QualifyOptions) (*QualificationReport, error) {
+	prov, err := InspectProvenance(opts.RepoRoot, opts.BinaryPath, false)
+	if err != nil {
+		return nil, err
+	}
+	physHW := DetectHardwareSnapshot(false)
+	storage := MeasureStorageFootprint(opts.RepoRoot, opts.LocalRoot, opts.BinaryPath, opts.ModelsDir)
+	qualID := GenerateRunID(prov.GitCommit, "qualify")
+
+	tiers := []struct {
+		label, quality, warning string
+		sim                     bool
+	}{
+		{
+			label:   fmt.Sprintf("physical-%s", physHW.HardwareID),
+			quality: "auto",
+			sim:     false,
+		},
+	}
+	if opts.IncludeSimulatedCompact {
+		tiers = append(tiers, struct {
+			label, quality, warning string
+			sim                     bool
+		}{
+			label:   "simulated-compact-policy",
+			quality: "compact",
+			sim:     true,
+			warning: fmt.Sprintf("SIMULATED compact model policy executed on physical %d GiB host (%s); NOT equivalent to a physical 8 GiB Mac", physHW.UnifiedRAMGiB, physHW.MachineModel),
+		})
+	}
+
+	rep := &QualificationReport{
+		SchemaVersion:    SchemaVersion,
+		QualificationID:  qualID,
+		Timestamp:        time.Now().UTC().Format(time.RFC3339),
+		AppVersion:       prov.AppVersion,
+		GitCommit:        prov.GitCommit,
+		ProvenanceStatus: prov.ProvenanceStatus,
+		PhysicalHardware: physHW,
+		Storage:          storage,
+		DesktopTree:      DetectDesktopProcessTree(),
+		UnavailableMetrics: map[string]string{
+			"gpu_ane_utilization":    "unavailable (requires privileged powermetrics; dedub-core runs cpu EP)",
+			"energy_watts":           "unavailable (requires privileged powermetrics)",
+			"physical_8gb_16gb_macs": "unavailable on this host (requires physical M1/M2/M3 8 GiB or 16 GiB test machines)",
+		},
+	}
+
+	for _, t := range tiers {
+		kind := "physical"
+		if t.sim {
+			kind = "simulated_policy"
+		}
+		resRep, err := RunResourceStability(ResourceOptions{
+			RepoRoot:    opts.RepoRoot,
+			LocalRoot:   opts.LocalRoot,
+			BinaryPath:  opts.BinaryPath,
+			ModelsDir:   opts.ModelsDir,
+			PacksDir:    opts.PacksDir,
+			Mode:        "en",
+			QualityMode: t.quality,
+			Sessions:    10,
+			WarmupCount: 2,
+			IdleSeconds: 1,
+			RunVMMAP:    true,
+			Notes:       "hardware qualification: " + t.label,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("qualify %s: %w", t.label, err)
+		}
+		tr := QualificationTierResult{
+			Label:        t.label,
+			HardwareKind: kind,
+			QualityMode:  t.quality,
+			Warning:      t.warning,
+			RunID:        resRep.RunID,
+			ColdStartMS:  resRep.ColdStartMS,
+			IdleCPUPct:   resRep.IdleCPUPct,
+		}
+		if len(resRep.Checkpoints) > 0 {
+			cp0 := resRep.Checkpoints[0]
+			tr.AfterLoadRSSMiB = round2(float64(cp0.RSSKiB) / 1024.0)
+			if cp0.VMMAP != nil && cp0.VMMAP.PhysicalFootprintBytes > 0 {
+				v := round2(float64(cp0.VMMAP.PhysicalFootprintBytes) / (1024.0 * 1024.0))
+				tr.PhysicalFootprintMiB = &v
+			}
+			cpLast := resRep.Checkpoints[len(resRep.Checkpoints)-1]
+			tr.PostSessionRSSMiB = round2(float64(cpLast.RSSKiB) / 1024.0)
+		}
+		if opts.RunQuickBench {
+			bRun, err := ExecuteRun(RunOptions{
+				RepoRoot:       opts.RepoRoot,
+				LocalRoot:      opts.LocalRoot,
+				BinaryPath:     opts.BinaryPath,
+				ModelsDir:      opts.ModelsDir,
+				PacksDir:       opts.PacksDir,
+				Level:          "targeted",
+				LanguageFilter: "en",
+				ModelQuality:   t.quality,
+				Pacing:         "unpaced",
+				ChunkMS:        50,
+				Repetitions:    1,
+				WarmupClips:    1,
+				MetricsEnabled: true,
+				SimulatedHW:    t.sim,
+				Notes:          "qualification accuracy pass: " + t.label,
+			})
+			if err == nil {
+				if sum, sErr := AggregateRunFromFile(bRun, bRun.ArtifactPaths.Results); sErr == nil {
+					for _, g := range sum.Groups {
+						if g.Language == "en" {
+							if g.NormalizedWER != nil {
+								w := round2(*g.NormalizedWER * 100.0)
+								tr.EnNormWERPct = &w
+							}
+							ms := round2(g.StopToFinalLatency.MedianMS)
+							tr.EnStopP50MS = &ms
+							break
+						}
+					}
+				}
+			}
+		}
+		rep.Tiers = append(rep.Tiers, tr)
+	}
+
+	outPath := filepath.Join(opts.LocalRoot, "qualifications", qualID+".json")
+	if err := WriteJSONAtomic(outPath, rep); err == nil {
+		rep.ArtifactPath = outPath
+	}
 	return rep, nil
 }
 

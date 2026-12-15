@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	mrand "math/rand/v2"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -52,6 +53,16 @@ type RunOptions struct {
 	SimulatedHW    bool
 	TimeoutFloorS  int
 	Notes          string
+	DatasetRoot    string
+	ShardIndex     int
+	ShardTotal     int
+	Limit          int
+	Seed           int64
+	DurationBucket string
+	OriginFilter   string
+	CancelProbe    bool
+	Threads        int
+	NoStripFillers bool
 }
 
 type PlanItem struct {
@@ -123,7 +134,7 @@ func BuildPlan(opts RunOptions) (*PlanSummary, []DatasetRef, []ConfigSpec, error
 		if opts.DatasetID == "" && e.Visibility == "private" && opts.Level == "quick" {
 			continue
 		}
-		absManifest := ResolveDatasetPath(opts.RepoRoot, e.ManifestPath)
+		absManifest := ResolveDatasetPathWithRoot(opts.RepoRoot, opts.DatasetRoot, e.ManifestPath)
 		items, err := LoadManifest(absManifest)
 		if err != nil {
 			return nil, nil, nil, fmt.Errorf("load %s: %w", e.ManifestPath, err)
@@ -145,18 +156,33 @@ func BuildPlan(opts RunOptions) (*PlanSummary, []DatasetRef, []ConfigSpec, error
 		return nil, nil, nil, fmt.Errorf("no dataset items matched filters (dataset=%q partition=%q)", opts.DatasetID, opts.Partition)
 	}
 
+	filtered, err := filterAndShardItems(allItems, opts)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if len(filtered) == 0 {
+		return nil, nil, nil, fmt.Errorf("no dataset items remained after duration/origin/shard filters")
+	}
+
 	configs := resolveConfigSpecs(opts)
 	var tasks []PlanItem
-	uniqueAudio := make(map[string]struct{})
 	for _, cfg := range configs {
 		for rep := 1; rep <= opts.Repetitions; rep++ {
-			for _, it := range allItems {
+			for _, it := range filtered {
 				if !itemMatchesConfig(it, cfg, opts) {
 					continue
 				}
-				uniqueAudio[it.AudioSHA256] = struct{}{}
 				tasks = append(tasks, PlanItem{Item: it, Config: cfg, Repetition: rep})
 			}
+		}
+	}
+	if opts.Limit > 0 && len(tasks) > opts.Limit {
+		tasks = tasks[:opts.Limit]
+	}
+	uniqueAudio := make(map[string]struct{})
+	for _, t := range tasks {
+		if t.Item.AudioSHA256 != "" {
+			uniqueAudio[t.Item.AudioSHA256] = struct{}{}
 		}
 	}
 	if len(tasks) == 0 {
@@ -185,13 +211,19 @@ func BuildPlan(opts RunOptions) (*PlanSummary, []DatasetRef, []ConfigSpec, error
 func resolveConfigSpecs(opts RunOptions) []ConfigSpec {
 	var specs []ConfigSpec
 	makeSpec := func(id, packLang string, allowed []string) ConfigSpec {
+		if opts.Threads > 0 {
+			id += fmt.Sprintf("-t%d", opts.Threads)
+		}
+		if opts.NoStripFillers {
+			id += "-nofillers"
+		}
 		return ConfigSpec{
 			ConfigID: id,
 			Requested: RequestedConfig{
 				PackLanguage:     packLang,
 				AllowedLanguages: append([]string(nil), allowed...),
 				ModelQuality:     opts.ModelQuality,
-				StripFillers:     true,
+				StripFillers:     !opts.NoStripFillers,
 				Pacing:           opts.Pacing,
 				AudioChunkMS:     opts.ChunkMS,
 			},
@@ -284,6 +316,14 @@ func ExecuteRun(opts RunOptions) (*RunRecord, error) {
 	}
 	defer lock.Release()
 
+	if (opts.Threads > 0 || opts.NoStripFillers) && !opts.MetricsEnabled {
+		opts.MetricsEnabled = true
+	}
+	var stripPtr *bool
+	if opts.NoStripFillers {
+		f := false
+		stripPtr = &f
+	}
 	instLevel := "none"
 	if opts.TraceEnabled {
 		instLevel = "trace"
@@ -323,6 +363,16 @@ func ExecuteRun(opts RunOptions) (*RunRecord, error) {
 			InProcess:            opts.InProcess,
 			SampleMemory:         opts.SampleMemory,
 			TimeoutFloorSec:      timeoutFloor,
+			DatasetRoot:          opts.DatasetRoot,
+			ShardIndex:           opts.ShardIndex,
+			ShardTotal:           opts.ShardTotal,
+			Limit:                opts.Limit,
+			Seed:                 opts.Seed,
+			DurationBucket:       opts.DurationBucket,
+			OriginFilter:         opts.OriginFilter,
+			CancelProbe:          opts.CancelProbe,
+			ThreadsOverride:      opts.Threads,
+			StripFillers:         stripPtr,
 		},
 		Storage: &storage,
 		ArtifactPaths: ArtifactPaths{
@@ -339,10 +389,44 @@ func ExecuteRun(opts RunOptions) (*RunRecord, error) {
 	if err := WriteJSONAtomic(run.ArtifactPaths.RunJSON, run); err != nil {
 		return nil, err
 	}
-	if _, err := ReconcileCheckpoint(runDir, runID, nil); err != nil {
+	if err := WriteCheckpointKeys(runDir, runID, nil); err != nil {
 		return nil, err
 	}
 	return executePlanItems(runDir, run, opts, plan.Tasks, make(map[string]struct{}))
+}
+
+func filterAndShardItems(items []DatasetItem, opts RunOptions) ([]DatasetItem, error) {
+	if opts.ShardTotal > 0 {
+		if opts.ShardIndex < 1 || opts.ShardIndex > opts.ShardTotal {
+			return nil, fmt.Errorf("invalid shard %d/%d (expected 1 <= index <= total)", opts.ShardIndex, opts.ShardTotal)
+		}
+	}
+	filtered := make([]DatasetItem, 0, len(items))
+	for _, it := range items {
+		if opts.DurationBucket != "" && DurationBucketFor(it.DurationS) != opts.DurationBucket {
+			continue
+		}
+		if opts.OriginFilter != "" && !strings.EqualFold(it.Origin, opts.OriginFilter) {
+			continue
+		}
+		filtered = append(filtered, it)
+	}
+	if opts.Seed != 0 && len(filtered) > 1 {
+		rng := mrand.New(mrand.NewPCG(uint64(opts.Seed), uint64(opts.Seed)^0x9e3779b97f4a7c15))
+		rng.Shuffle(len(filtered), func(i, j int) {
+			filtered[i], filtered[j] = filtered[j], filtered[i]
+		})
+	}
+	if opts.ShardTotal > 0 {
+		sharded := make([]DatasetItem, 0, (len(filtered)/opts.ShardTotal)+1)
+		for idx, it := range filtered {
+			if (idx%opts.ShardTotal)+1 == opts.ShardIndex {
+				sharded = append(sharded, it)
+			}
+		}
+		return sharded, nil
+	}
+	return filtered, nil
 }
 
 // ResumeRun recovers an interrupted or stale run, reconciles results.jsonl
@@ -372,16 +456,31 @@ func ResumeRun(opts RunOptions, runID string) (*RunRecord, error) {
 	if resultsPath == "" {
 		resultsPath = filepath.Join(runDir, "results.jsonl")
 	}
-	recovered, truncBytes, _, err := RecoverResultsJSONL(resultsPath)
+	completed, truncBytes, err := ReconcileCheckpointFromFile(runDir, runID, resultsPath)
 	if err != nil {
 		return nil, fmt.Errorf("recover results.jsonl: %w", err)
 	}
 	if truncBytes > 0 {
 		run.Notes = strings.TrimSpace(fmt.Sprintf("%s [truncated %d partial tail bytes on resume]", run.Notes, truncBytes))
 	}
-	completed, err := ReconcileCheckpoint(runDir, runID, recovered)
-	if err != nil {
-		return nil, err
+	if opts.DatasetRoot == "" {
+		opts.DatasetRoot = run.ExecutionPolicy.DatasetRoot
+	}
+	if opts.ShardTotal == 0 {
+		opts.ShardTotal = run.ExecutionPolicy.ShardTotal
+		opts.ShardIndex = run.ExecutionPolicy.ShardIndex
+	}
+	if opts.Limit == 0 {
+		opts.Limit = run.ExecutionPolicy.Limit
+	}
+	if opts.Seed == 0 {
+		opts.Seed = run.ExecutionPolicy.Seed
+	}
+	if opts.DurationBucket == "" {
+		opts.DurationBucket = run.ExecutionPolicy.DurationBucket
+	}
+	if opts.OriginFilter == "" {
+		opts.OriginFilter = run.ExecutionPolicy.OriginFilter
 	}
 
 	// Verify current binary provenance matches unless external/unverified.
@@ -394,16 +493,16 @@ func ResumeRun(opts RunOptions, runID string) (*RunRecord, error) {
 	}
 
 	// Rebuild task list matching saved configurations & datasets.
-	var tasks []PlanItem
+	var allItems []DatasetItem
+	entries, err := LoadRegistries(opts.RepoRoot, opts.LocalRoot)
+	if err != nil {
+		return nil, err
+	}
 	for _, dsRef := range run.Datasets {
-		entries, err := LoadRegistries(opts.RepoRoot, opts.LocalRoot)
-		if err != nil {
-			return nil, err
-		}
 		var manifestPath string
 		for _, e := range entries {
 			if e.DatasetID == dsRef.DatasetID && e.Revision == dsRef.Revision {
-				manifestPath = ResolveDatasetPath(opts.RepoRoot, e.ManifestPath)
+				manifestPath = ResolveDatasetPathWithRoot(opts.RepoRoot, opts.DatasetRoot, e.ManifestPath)
 				break
 			}
 		}
@@ -414,16 +513,33 @@ func ResumeRun(opts RunOptions, runID string) (*RunRecord, error) {
 		if err != nil {
 			return nil, err
 		}
-		for _, cfg := range run.Configurations {
-			for rep := 1; rep <= run.ExecutionPolicy.Repetitions; rep++ {
-				for _, it := range items {
-					tmpOpts := RunOptions{Level: run.BenchmarkType}
-					if itemMatchesConfig(it, cfg, tmpOpts) {
-						tasks = append(tasks, PlanItem{Item: it, Config: cfg, Repetition: rep})
-					}
+		allItems = append(allItems, items...)
+	}
+	tmpOpts := RunOptions{
+		Level:          run.BenchmarkType,
+		ShardIndex:     opts.ShardIndex,
+		ShardTotal:     opts.ShardTotal,
+		Limit:          opts.Limit,
+		Seed:           opts.Seed,
+		DurationBucket: opts.DurationBucket,
+		OriginFilter:   opts.OriginFilter,
+	}
+	filtered, err := filterAndShardItems(allItems, tmpOpts)
+	if err != nil {
+		return nil, err
+	}
+	var tasks []PlanItem
+	for _, cfg := range run.Configurations {
+		for rep := 1; rep <= run.ExecutionPolicy.Repetitions; rep++ {
+			for _, it := range filtered {
+				if itemMatchesConfig(it, cfg, tmpOpts) {
+					tasks = append(tasks, PlanItem{Item: it, Config: cfg, Repetition: rep})
 				}
 			}
 		}
+	}
+	if tmpOpts.Limit > 0 && len(tasks) > tmpOpts.Limit {
+		tasks = tasks[:tmpOpts.Limit]
 	}
 
 	run.Status = StatusRunning
@@ -482,8 +598,7 @@ func executePlanItems(runDir string, run *RunRecord, opts RunOptions, tasks []Pl
 	}
 	defer closeClient()
 
-	allRecovered, _, _, _ := RecoverResultsJSONL(run.ArtifactPaths.Results)
-	recordedResults := append([]ResultRecord(nil), allRecovered...)
+	sinceCheckpoint := 0
 
 	for idx, task := range tasks {
 		key := ResultKey(task.Item.RecordingID, task.Config.ConfigID, task.Repetition)
@@ -496,7 +611,24 @@ func executePlanItems(runDir string, run *RunRecord, opts RunOptions, tasks []Pl
 		}
 
 		if restartNeeded || client == nil {
-			closeClient()
+			if opts.CancelProbe && run.Status == StatusRunning && ctx.Err() == nil {
+		if client == nil {
+			var cerr error
+			client, _, _, _, _, cerr = startCoreClient(ctx, opts, run.ExecutionPolicy, opts.ModelQuality, stderrFile)
+			if cerr != nil {
+				run.CancelProbe = &CancelProbeResult{Passed: false, Error: "startup: " + cerr.Error()}
+			}
+		}
+		if client != nil {
+			cpRes := runCancelProbeWithClient(ctx, client, opts.RepoRoot, opts.PacksDir)
+			run.CancelProbe = &cpRes
+			if !cpRes.Passed {
+				run.Notes = strings.TrimSpace(run.Notes + " [cancel_probe FAILED: " + cpRes.Error + "]")
+			}
+		}
+	}
+
+	closeClient()
 			c, coldMS, initRSS, readyCfg, readyBuild, err := startCoreClient(ctx, opts, run.ExecutionPolicy, task.Config.Requested.ModelQuality, stderrFile)
 			if err != nil {
 				run.Status = StatusFailed
@@ -546,7 +678,7 @@ func executePlanItems(runDir string, run *RunRecord, opts RunOptions, tasks []Pl
 			// Optional warm-up clip on first task for this config.
 			if opts.WarmupClips > 0 {
 				for w := 0; w < opts.WarmupClips; w++ {
-					_ = warmupTask(ctx, client, opts.RepoRoot, task.Item)
+					_ = warmupTask(ctx, client, opts.RepoRoot, opts.DatasetRoot, task.Item)
 				}
 				if warmStateNext == "cold" {
 					warmStateNext = "warm"
@@ -601,10 +733,13 @@ func executePlanItems(runDir string, run *RunRecord, opts RunOptions, tasks []Pl
 			return nil, err
 		}
 		_ = resFile.Sync()
-		recordedResults = append(recordedResults, rec)
 		completed[key] = struct{}{}
-		if _, err := ReconcileCheckpoint(runDir, run.RunID, recordedResults); err != nil {
-			return nil, err
+		sinceCheckpoint++
+		if sinceCheckpoint >= 25 {
+			if err := WriteCheckpointKeys(runDir, run.RunID, completed); err != nil {
+				return nil, err
+			}
+			sinceCheckpoint = 0
 		}
 
 		if opts.FailFast && rec.Status != "ok" {
@@ -617,7 +752,27 @@ func executePlanItems(runDir string, run *RunRecord, opts RunOptions, tasks []Pl
 		}
 	}
 
+	if opts.CancelProbe && run.Status == StatusRunning && ctx.Err() == nil {
+		if client == nil {
+			var cerr error
+			client, _, _, _, _, cerr = startCoreClient(ctx, opts, run.ExecutionPolicy, opts.ModelQuality, stderrFile)
+			if cerr != nil {
+				run.CancelProbe = &CancelProbeResult{Passed: false, Error: "startup: " + cerr.Error()}
+			}
+		}
+		if client != nil {
+			cpRes := runCancelProbeWithClient(ctx, client, opts.RepoRoot, opts.PacksDir)
+			run.CancelProbe = &cpRes
+			if !cpRes.Passed {
+				run.Notes = strings.TrimSpace(run.Notes + " [cancel_probe FAILED: " + cpRes.Error + "]")
+			}
+		}
+	}
+
 	closeClient()
+	if err := WriteCheckpointKeys(runDir, run.RunID, completed); err != nil {
+		return nil, err
+	}
 	if run.Status == StatusRunning {
 		if ctx.Err() != nil {
 			run.Status = StatusInterrupted
@@ -629,8 +784,11 @@ func executePlanItems(runDir string, run *RunRecord, opts RunOptions, tasks []Pl
 	if err := WriteJSONAtomic(run.ArtifactPaths.RunJSON, run); err != nil {
 		return nil, err
 	}
-	// Derive summary files from authoritative records.
-	summary := AggregateRun(run, recordedResults)
+	// Derive summary files from authoritative records by streaming results.jsonl.
+	summary, err := AggregateRunFromFile(run, run.ArtifactPaths.Results)
+	if err != nil {
+		return nil, err
+	}
 	_ = WriteJSONAtomic(run.ArtifactPaths.Summary, summary)
 	_ = WriteSummaryCSV(filepath.Join(runDir, "summary.csv"), summary)
 	return run, nil
@@ -675,8 +833,8 @@ func attachResolvedConfig(run *RunRecord, configID string, rcfg *engine.Resolved
 	}
 }
 
-func warmupTask(ctx context.Context, c *coreClient, repoRoot string, item DatasetItem) error {
-	audioPath := ResolveDatasetPath(repoRoot, item.AudioRelPath)
+func warmupTask(ctx context.Context, c *coreClient, repoRoot, datasetRoot string, item DatasetItem) error {
+	audioPath := ResolveDatasetPathWithRoot(repoRoot, datasetRoot, item.AudioRelPath)
 	samples, rate, err := eval.LoadWAV(audioPath)
 	if err != nil {
 		return err
@@ -712,7 +870,7 @@ func runSingleItem(ctx context.Context, c *coreClient, opts RunOptions, run *Run
 		rec.AudioDuplicateGroup = item.AudioSHA256[:12]
 	}
 
-	audioPath := ResolveDatasetPath(opts.RepoRoot, item.AudioRelPath)
+	audioPath := ResolveDatasetPathWithRoot(opts.RepoRoot, opts.DatasetRoot, item.AudioRelPath)
 	samples, rate, err := eval.LoadWAV(audioPath)
 	if err != nil {
 		rec.Status = "failed"
@@ -722,7 +880,7 @@ func runSingleItem(ctx context.Context, c *coreClient, opts RunOptions, run *Run
 	if rate > 0 {
 		rec.DurationS = float64(len(samples)) / float64(rate)
 	}
-	refText, err := ResolveItemReference(opts.RepoRoot, item)
+	refText, err := ResolveItemReferenceWithRoot(opts.RepoRoot, opts.DatasetRoot, item)
 	if err != nil {
 		rec.Status = "failed"
 		rec.Error = "load reference: " + err.Error()
@@ -918,9 +1076,11 @@ type coreWireMsg struct {
 	Model       string                 `json:"model,omitempty"`
 	Version     string                 `json:"version,omitempty"`
 	Enabled     *bool                  `json:"enabled,omitempty"`
-	MetricsFlag *bool                  `json:"metrics,omitempty"`
-	TraceFlag   *bool                  `json:"trace,omitempty"`
-	StatsFlag   bool                   `json:"stats,omitempty"`
+	MetricsFlag  *bool                  `json:"metrics,omitempty"`
+	TraceFlag    *bool                  `json:"trace,omitempty"`
+	Threads      *int                   `json:"threads,omitempty"`
+	StripFillers *bool                  `json:"stripFillers,omitempty"`
+	StatsFlag    bool                   `json:"stats,omitempty"`
 	Build       *version.BuildInfo     `json:"build,omitempty"`
 	Config      json.RawMessage        `json:"config,omitempty"`
 	Metrics     *engine.SessionMetrics `json:"metricsData,omitempty"`
@@ -1028,12 +1188,20 @@ func startCoreClient(ctx context.Context, opts RunOptions, policy ExecutionPolic
 
 	metricsFlag := policy.InstrumentationLevel == "metrics" || policy.InstrumentationLevel == "trace"
 	traceFlag := policy.InstrumentationLevel == "trace"
-	if err := c.send(coreWireMsg{
+	helloMsg := coreWireMsg{
 		Type:        "hello",
 		Mode:        qualityMode,
 		MetricsFlag: &metricsFlag,
 		TraceFlag:   &traceFlag,
-	}); err != nil {
+	}
+	if metricsFlag && policy.ThreadsOverride > 0 {
+		t := policy.ThreadsOverride
+		helloMsg.Threads = &t
+	}
+	if metricsFlag && policy.StripFillers != nil {
+		helloMsg.StripFillers = policy.StripFillers
+	}
+	if err := c.send(helloMsg); err != nil {
 		_ = c.Close()
 		return nil, 0, 0, nil, nil, err
 	}
@@ -1306,4 +1474,86 @@ func samplePIDRSSKiB(pid int) int64 {
 		return 0
 	}
 	return v
+}
+
+// RunCancelProbe runs a standalone protocol interruption test against dedub-core:
+// start -> speech audio -> cancel -> start -> silence -> stop, verifying zero
+// leaked audio or partial text appears in the second session's final output.
+func RunCancelProbe(opts RunOptions) (*CancelProbeResult, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	c, _, _, _, _, err := startCoreClient(ctx, opts, ExecutionPolicy{InstrumentationLevel: "none"}, opts.ModelQuality, io.Discard)
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	res := runCancelProbeWithClient(ctx, c, opts.RepoRoot, opts.PacksDir)
+	return &res, nil
+}
+
+func runCancelProbeWithClient(ctx context.Context, c *coreClient, repoRoot, packsDir string) CancelProbeResult {
+	startTime := time.Now()
+	req := RequestedConfig{
+		PackLanguage: "en",
+		ModelQuality: "auto",
+		StripFillers: true,
+		Pacing:       "unpaced",
+		AudioChunkMS: 50,
+	}
+	if err := c.Configure(req, packsDir, repoRoot); err != nil {
+		return CancelProbeResult{Passed: false, DurationMS: round2(float64(time.Since(startTime)) / 1e6), Error: "configure: " + err.Error()}
+	}
+	speechPath := filepath.Join(repoRoot, "tests", "en", "0.wav")
+	speech, rate, err := eval.LoadWAV(speechPath)
+	if err != nil || rate <= 0 {
+		return CancelProbeResult{Passed: false, Error: fmt.Sprintf("load %s: %v", speechPath, err)}
+	}
+	prefix := speech
+	if len(prefix) > rate*2 {
+		prefix = prefix[:rate*2]
+	}
+	if err := c.send(coreWireMsg{Type: "start", SampleRate: rate}); err != nil {
+		return CancelProbeResult{Passed: false, Error: err.Error()}
+	}
+	chunk := rate / 20
+	for i := 0; i < len(prefix); i += chunk {
+		end := i + chunk
+		if end > len(prefix) {
+			end = len(prefix)
+		}
+		if err := c.send(coreWireMsg{Type: "audio", PCM: prefix[i:end]}); err != nil {
+			return CancelProbeResult{Passed: false, Error: err.Error()}
+		}
+	}
+	if err := c.send(coreWireMsg{Type: "cancel"}); err != nil {
+		return CancelProbeResult{Passed: false, Error: err.Error()}
+	}
+	// Drain any pending partial events briefly, then send a fresh silent utterance.
+	time.Sleep(50 * time.Millisecond)
+drainLoop:
+	for {
+		select {
+		case <-c.msgCh:
+		default:
+			break drainLoop
+		}
+	}
+	silence := make([]float32, rate*3/2)
+	out, err := c.Transcribe(ctx, silence, rate, false, chunk, 30*time.Second, false)
+	durMS := round2(float64(time.Since(startTime)) / 1e6)
+	if err != nil {
+		return CancelProbeResult{Passed: false, DurationMS: durMS, Error: "follow-up session: " + err.Error()}
+	}
+	leaked := strings.TrimSpace(out.FinalText)
+	if leaked != "" {
+		words := len(strings.Fields(leaked))
+		return CancelProbeResult{
+			Passed:      false,
+			DurationMS:  durMS,
+			LeakedWords: words,
+			LeakedText:  leaked,
+			Error:       fmt.Sprintf("cancelled speech leaked %d word(s) into subsequent silence session", words),
+		}
+	}
+	return CancelProbeResult{Passed: true, DurationMS: durMS}
 }

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"dedub/core/internal/bench"
@@ -41,12 +42,20 @@ func main() {
 		os.Exit(cmdRegressions(repoRoot, localRoot, args))
 	case "resources":
 		err = cmdResources(repoRoot, localRoot, args)
+	case "qualify":
+		err = cmdQualify(repoRoot, localRoot, args)
+	case "desktop-probe":
+		err = cmdDesktopProbe(repoRoot, localRoot, args)
 	case "query":
 		err = cmdQuery(repoRoot, localRoot, args)
 	case "overview":
 		err = cmdOverview(repoRoot, localRoot, args)
 	case "import-stabilization":
 		err = cmdImportStab(repoRoot, localRoot, args)
+	case "register-dataset":
+		err = cmdRegisterDataset(repoRoot, localRoot, args)
+	case "cancel-probe":
+		err = cmdCancelProbe(repoRoot, localRoot, args)
 	case "-h", "--help", "help":
 		printUsage()
 		return
@@ -71,9 +80,13 @@ Subcommands:
   compare <base> <cand> Compare matched recordings between two runs
   regressions <b > <c>  Evaluate regression gates (exit codes: 0 PASS, 1 FAIL, 2 WARN, 3 INSUF, 4 INCOMP, 5 NOT_RUN)
   resources             Run repeated-session memory, CPU, heap, and vmmap stability suite
+  qualify               Run physical + optional simulated compact hardware qualification
+  desktop-probe         Inspect running Dedub desktop tree and opt-in desktop timing log
   query                 Targeted engineering query (--worst, --failures, --bottlenecks, --experiments, --coverage)
   overview              Regenerate compact benchmarks/OVERVIEW.md
   report <run-id>       Regenerate summary.json/summary.csv (and optional release summary)
+  register-dataset      Register an external JSONL manifest without copying media into Git
+  cancel-probe          Verify start -> audio -> cancel -> start -> silence emits zero leak
   import-stabilization  Import v0.10.0 stabilization artifacts into local/imported & releases`)
 }
 
@@ -121,7 +134,21 @@ func cmdRun(repoRoot, localRoot string, args []string) error {
 	dryRun := fs.Bool("dry-run", false, "print execution plan without running inference")
 	publish := fs.Bool("publish-summary", false, "export typed sanitized summary to benchmarks/releases/")
 	notes := fs.String("notes", "", "run notes")
+	datasetRoot := fs.String("dataset-root", "", "external dataset root directory (avoids copying media into repo)")
+	shard := fs.String("shard", "", "run subset shard in K/N form (e.g. 1/4)")
+	limit := fs.Int("limit", 0, "max number of planned tasks (0 = unlimited)")
+	seed := fs.Int64("seed", 0, "deterministic shuffle seed (0 = manifest order)")
+	durBucket := fs.String("duration-bucket", "", "filter duration bucket (lt_1s, 1_5s, 5_15s, 15_30s, 30_60s, 60_120s, ge_120s)")
+	origin := fs.String("origin", "", "filter origin (human, synthetic)")
+	cancelProbe := fs.Bool("cancel-probe", false, "also run start -> audio -> cancel -> silence protocol leak check")
+	threads := fs.Int("threads", 0, "benchmark-only inference thread override (0 = auto hardware policy)")
+	noStripFillers := fs.Bool("no-strip-fillers", false, "ablation: disable filler-word removal during benchmark")
 	_ = fs.Parse(args)
+
+	shardIdx, shardTotal, err := parseShardFlag(*shard)
+	if err != nil {
+		return err
+	}
 
 	pacing := "unpaced"
 	if *paced {
@@ -159,6 +186,16 @@ func cmdRun(repoRoot, localRoot string, args []string) error {
 		DryRun:         *dryRun,
 		SimulatedHW:    strings.EqualFold(*quality, "compact"),
 		Notes:          *notes,
+		DatasetRoot:    *datasetRoot,
+		ShardIndex:     shardIdx,
+		ShardTotal:     shardTotal,
+		Limit:          *limit,
+		Seed:           *seed,
+		DurationBucket: *durBucket,
+		OriginFilter:   *origin,
+		CancelProbe:    *cancelProbe,
+		Threads:        *threads,
+		NoStripFillers: *noStripFillers,
 	}
 
 	if *dryRun {
@@ -175,14 +212,14 @@ func cmdRun(repoRoot, localRoot string, args []string) error {
 	if err != nil {
 		return err
 	}
-	_, results, err := bench.LoadRunAndResults(localRoot, run.RunID)
+	resPath := run.ArtifactPaths.Results
+	summary, err := bench.AggregateRunFromFile(run, resPath)
 	if err != nil {
 		return err
 	}
-	summary := bench.AggregateRun(run, results)
 	printRunSummary(summary)
 	if *publish && run.Status == bench.StatusCompleted {
-		outDir, err := bench.ExportSanitizedSummary(repoRoot, run, results)
+		outDir, err := bench.ExportSanitizedSummaryFromFile(repoRoot, run, resPath)
 		if err != nil {
 			return err
 		}
@@ -199,6 +236,7 @@ func cmdResume(repoRoot, localRoot string, args []string) error {
 	binPath := fs.String("bin", "dedub-core", "path to dedub-core executable")
 	modelsDir := fs.String("models", "models", "models directory")
 	packsDir := fs.String("packs", "packs", "packs directory")
+	datasetRoot := fs.String("dataset-root", "", "external dataset root override")
 	publish := fs.Bool("publish-summary", false, "export typed sanitized summary on completion")
 	_ = fs.Parse(args)
 	if fs.NArg() < 1 {
@@ -206,24 +244,25 @@ func cmdResume(repoRoot, localRoot string, args []string) error {
 	}
 	runID := fs.Arg(0)
 	opts := bench.RunOptions{
-		RepoRoot:   repoRoot,
-		LocalRoot:  localRoot,
-		BinaryPath: *binPath,
-		ModelsDir:  *modelsDir,
-		PacksDir:   *packsDir,
+		RepoRoot:    repoRoot,
+		LocalRoot:   localRoot,
+		BinaryPath:  *binPath,
+		ModelsDir:   *modelsDir,
+		PacksDir:    *packsDir,
+		DatasetRoot: *datasetRoot,
 	}
 	run, err := bench.ResumeRun(opts, runID)
 	if err != nil {
 		return err
 	}
-	_, results, err := bench.LoadRunAndResults(localRoot, run.RunID)
+	resPath := run.ArtifactPaths.Results
+	summary, err := bench.AggregateRunFromFile(run, resPath)
 	if err != nil {
 		return err
 	}
-	summary := bench.AggregateRun(run, results)
 	printRunSummary(summary)
 	if *publish && run.Status == bench.StatusCompleted {
-		outDir, err := bench.ExportSanitizedSummary(repoRoot, run, results)
+		outDir, err := bench.ExportSanitizedSummaryFromFile(repoRoot, run, resPath)
 		if err != nil {
 			return err
 		}
@@ -235,10 +274,11 @@ func cmdResume(repoRoot, localRoot string, args []string) error {
 func cmdValidate(repoRoot, localRoot string, args []string) error {
 	fs := flag.NewFlagSet("validate", flag.ExitOnError)
 	dataset := fs.String("dataset", "", "validate only dataset_id")
+	datasetRoot := fs.String("dataset-root", "", "external dataset root directory")
 	asJSON := fs.Bool("json", false, "output JSON")
 	_ = fs.Parse(args)
 
-	rep, err := bench.ValidateDatasets(repoRoot, localRoot, *dataset)
+	rep, err := bench.ValidateDatasetsWithRoot(repoRoot, localRoot, *datasetRoot, *dataset)
 	if err != nil {
 		return err
 	}
@@ -312,11 +352,14 @@ func cmdReport(repoRoot, localRoot string, args []string) error {
 	if fs.NArg() < 1 {
 		return fmt.Errorf("usage: dedub-bench report <run-id>")
 	}
-	run, results, err := bench.LoadRunAndResults(localRoot, fs.Arg(0))
+	run, resPath, err := bench.LoadRunRecordOnly(localRoot, fs.Arg(0))
 	if err != nil {
 		return err
 	}
-	summary := bench.AggregateRun(run, results)
+	summary, err := bench.AggregateRunFromFile(run, resPath)
+	if err != nil {
+		return err
+	}
 	runDir := filepath.Dir(run.ArtifactPaths.RunJSON)
 	if runDir == "" || runDir == "." {
 		runDir = filepath.Join(localRoot, "runs", run.RunID)
@@ -331,11 +374,83 @@ func cmdReport(repoRoot, localRoot string, args []string) error {
 		printRunSummary(summary)
 	}
 	if *publish {
-		outDir, err := bench.ExportSanitizedSummary(repoRoot, run, results)
+		outDir, err := bench.ExportSanitizedSummaryFromFile(repoRoot, run, resPath)
 		if err != nil {
 			return err
 		}
 		fmt.Printf("Published sanitized summary: %s\n", outDir)
+	}
+	return nil
+}
+
+func parseShardFlag(s string) (int, int, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, 0, nil
+	}
+	parts := strings.SplitN(s, "/", 2)
+	if len(parts) != 2 {
+		return 0, 0, fmt.Errorf("invalid --shard %q (expected K/N)", s)
+	}
+	idx, err1 := strconv.Atoi(strings.TrimSpace(parts[0]))
+	tot, err2 := strconv.Atoi(strings.TrimSpace(parts[1]))
+	if err1 != nil || err2 != nil || tot <= 0 || idx < 1 || idx > tot {
+		return 0, 0, fmt.Errorf("invalid --shard %q (expected 1 <= K <= N)", s)
+	}
+	return idx, tot, nil
+}
+
+func cmdRegisterDataset(repoRoot, localRoot string, args []string) error {
+	fs := flag.NewFlagSet("register-dataset", flag.ExitOnError)
+	id := fs.String("id", "", "dataset_id")
+	rev := fs.String("revision", "v1", "dataset revision")
+	part := fs.String("partition", "dev", "partition: dev, regression, val, held_out, stress")
+	vis := fs.String("visibility", "private", "visibility: private or public")
+	manifest := fs.String("manifest", "", "path to JSONL manifest (relative to dataset-root or absolute)")
+	dsRoot := fs.String("dataset-root", "", "external dataset root directory")
+	notes := fs.String("notes", "", "dataset notes")
+	_ = fs.Parse(args)
+	entry, err := bench.RegisterExternalDataset(bench.RegisterDatasetOptions{
+		RepoRoot:     repoRoot,
+		LocalRoot:    localRoot,
+		DatasetRoot:  *dsRoot,
+		DatasetID:    *id,
+		Revision:     *rev,
+		Partition:    *part,
+		Visibility:   *vis,
+		ManifestPath: *manifest,
+		Notes:        *notes,
+	})
+	if err != nil {
+		return err
+	}
+	b, _ := json.MarshalIndent(entry, "", "  ")
+	fmt.Println(string(b))
+	return nil
+}
+
+func cmdCancelProbe(repoRoot, localRoot string, args []string) error {
+	fs := flag.NewFlagSet("cancel-probe", flag.ExitOnError)
+	binPath := fs.String("bin", "dedub-core", "path to dedub-core executable")
+	modelsDir := fs.String("models", "models", "models directory")
+	packsDir := fs.String("packs", "packs", "packs directory")
+	quality := fs.String("quality", "auto", "model quality mode")
+	_ = fs.Parse(args)
+	res, err := bench.RunCancelProbe(bench.RunOptions{
+		RepoRoot:     repoRoot,
+		LocalRoot:    localRoot,
+		BinaryPath:   *binPath,
+		ModelsDir:    *modelsDir,
+		PacksDir:     *packsDir,
+		ModelQuality: *quality,
+	})
+	if err != nil {
+		return err
+	}
+	b, _ := json.MarshalIndent(res, "", "  ")
+	fmt.Println(string(b))
+	if !res.Passed {
+		return fmt.Errorf("cancel-probe failed: %s", res.Error)
 	}
 	return nil
 }
@@ -359,6 +474,8 @@ func cmdRegressions(repoRoot, localRoot string, args []string) int {
 	fs := flag.NewFlagSet("regressions", flag.ExitOnError)
 	policyPath := fs.String("policy", bench.DefaultPolicyPath(repoRoot), "regression policy JSON path")
 	strictWarn := fs.Bool("strict-warnings", false, "exit 2 on WARNING")
+	allowLimited := fs.Bool("allow-limited-comparability", false, "evaluate deltas under WARNING when runs have LIMITED_COMPARABILITY")
+	justification := fs.String("justification", "", "written justification required with --allow-limited-comparability")
 	asJSON := fs.Bool("json", false, "output JSON")
 	outPath := fs.String("out", "", "optional file output")
 	_ = fs.Parse(args)
@@ -381,7 +498,11 @@ func cmdRegressions(repoRoot, localRoot string, args []string) int {
 		fmt.Fprintf(os.Stderr, "load candidate: %v\n", err)
 		return 1
 	}
-	rep := bench.EvaluateRegressions(pol, baseRun, baseRes, candRun, candRes, *strictWarn)
+	rep := bench.EvaluateRegressionsWithOptions(pol, baseRun, baseRes, candRun, candRes, bench.RegressionOptions{
+		StrictWarnings:            *strictWarn,
+		AllowLimitedComparability: *allowLimited,
+		Justification:             *justification,
+	})
 	var out string
 	if *asJSON {
 		b, _ := json.MarshalIndent(rep, "", "  ")
@@ -404,9 +525,10 @@ func cmdRegressions(repoRoot, localRoot string, args []string) int {
 func cmdResources(repoRoot, localRoot string, args []string) error {
 	fs := flag.NewFlagSet("resources", flag.ExitOnError)
 	sessions := fs.Int("sessions", 100, "repeated sessions count (e.g. 10, 100, 500, 1000)")
-	mode := fs.String("mode", "en", "language mode (en, hi, hinglish, auto)")
+	mode := fs.String("mode", "en", "language mode (en, hi, hinglish, auto, all)")
 	allowed := fs.String("allowed", "", "comma-separated allowed languages when mode=auto")
 	quality := fs.String("quality", "auto", "model quality mode")
+	threads := fs.Int("threads", 0, "benchmark-only thread override (0 = auto)")
 	warmup := fs.Int("warmup", 3, "warmup sessions")
 	idle := fs.Int("idle", 3, "idle seconds after final session")
 	audio := fs.String("audio", "", "optional audio relpath")
@@ -427,21 +549,75 @@ func cmdResources(repoRoot, localRoot string, args []string) error {
 		}
 	}
 
-	rep, err := bench.RunResourceStability(bench.ResourceOptions{
-		RepoRoot:     repoRoot,
-		LocalRoot:    localRoot,
-		BinaryPath:   *binPath,
-		ModelsDir:    *modelsDir,
-		PacksDir:     *packsDir,
-		Mode:         *mode,
-		AllowedLangs: allowedList,
-		QualityMode:  *quality,
-		Sessions:     *sessions,
-		WarmupCount:  *warmup,
-		IdleSeconds:  *idle,
-		AudioRelPath: *audio,
-		RunVMMAP:     *vmmap,
-		Notes:        *notes,
+	reports, err := bench.RunMultiModeResourceSuite(bench.ResourceOptions{
+		RepoRoot:        repoRoot,
+		LocalRoot:       localRoot,
+		BinaryPath:      *binPath,
+		ModelsDir:       *modelsDir,
+		PacksDir:        *packsDir,
+		Mode:            *mode,
+		AllowedLangs:    allowedList,
+		QualityMode:     *quality,
+		ThreadsOverride: *threads,
+		Sessions:        *sessions,
+		WarmupCount:     *warmup,
+		IdleSeconds:     *idle,
+		AudioRelPath:    *audio,
+		RunVMMAP:        *vmmap,
+		Notes:           *notes,
+	})
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		if len(reports) == 1 {
+			b, _ := json.MarshalIndent(reports[0], "", "  ")
+			fmt.Println(string(b))
+		} else {
+			b, _ := json.MarshalIndent(reports, "", "  ")
+			fmt.Println(string(b))
+		}
+		return nil
+	}
+	for _, rep := range reports {
+		fmt.Printf("Resource Stability Run %s [%s/%s threads=%d] sessions=%d/%d coldStart=%.1fms idleCPU=%.2f%% leakSuspected=%v\n",
+			rep.RunID, rep.Mode, rep.QualityMode, rep.ThreadsOverride, rep.SessionsCompleted, rep.SessionsRequested, rep.ColdStartMS, rep.IdleCPUPct, rep.LeakSuspected)
+		fmt.Printf("Growth: warmup=%+.2f MiB | postWarmup=%+.2f MiB (%.2f KiB/sess) | idleDelta=%+.2f MiB\n",
+			rep.WarmupGrowthMiB, rep.PostWarmupGrowthMiB, rep.PostWarmupSlopeKiBPerSess, rep.IdleRetentionDeltaMiB)
+		fmt.Printf("Storage: binary=%.2f MiB | models=%.2f GiB | %s\n",
+			float64(rep.Storage.BinarySizeBytes)/(1024*1024), float64(rep.Storage.ModelsTotalBytes)/(1024*1024*1024), rep.Storage.AppBundleStatus)
+		for _, cp := range rep.Checkpoints {
+			vmInfo := ""
+			if cp.VMMAP != nil && cp.VMMAP.Status == "measured" {
+				vmInfo = fmt.Sprintf(" footprint=%.1fMiB mallocCount=%d frag=%.1f%%",
+					float64(cp.VMMAP.PhysicalFootprintBytes)/(1024*1024), cp.VMMAP.MallocAllocCount, cp.VMMAP.MallocFragmentationPct)
+			}
+			fmt.Printf("  - %-18s iter=%4d rss=%.1fMiB treeRSS=%.1fMiB heap=%.2fMB gc=%d userCPU=%.0fms sysCPU=%.0fms%s\n",
+				cp.Phase, cp.Iteration, float64(cp.RSSKiB)/1024.0, float64(cp.ProcessTreeRSSKiB)/1024.0,
+				float64(cp.HeapAllocBytes)/(1024*1024), cp.NumGC, cp.UserCPUMS, cp.SysCPUMS, vmInfo)
+		}
+	}
+	return nil
+}
+
+func cmdQualify(repoRoot, localRoot string, args []string) error {
+	fs := flag.NewFlagSet("qualify", flag.ExitOnError)
+	simCompact := fs.Bool("include-simulated-compact", true, "also measure simulated compact policy tier (explicitly segregated from physical)")
+	quickBench := fs.Bool("with-accuracy", true, "run targeted EN accuracy pass per tier")
+	binPath := fs.String("bin", "dedub-core", "path to dedub-core binary")
+	modelsDir := fs.String("models", "models", "models directory")
+	packsDir := fs.String("packs", "packs", "packs directory")
+	asJSON := fs.Bool("json", false, "output JSON")
+	_ = fs.Parse(args)
+
+	rep, err := bench.QualifyHardware(bench.QualifyOptions{
+		RepoRoot:                repoRoot,
+		LocalRoot:               localRoot,
+		BinaryPath:              *binPath,
+		ModelsDir:               *modelsDir,
+		PacksDir:                *packsDir,
+		IncludeSimulatedCompact: *simCompact,
+		RunQuickBench:           *quickBench,
 	})
 	if err != nil {
 		return err
@@ -451,21 +627,54 @@ func cmdResources(repoRoot, localRoot string, args []string) error {
 		fmt.Println(string(b))
 		return nil
 	}
-	fmt.Printf("Resource Stability Run %s [%s/%s] sessions=%d/%d coldStart=%.1fms leakSuspected=%v\n",
-		rep.RunID, rep.Mode, rep.QualityMode, rep.SessionsCompleted, rep.SessionsRequested, rep.ColdStartMS, rep.LeakSuspected)
-	fmt.Printf("Growth: warmup=%+.2f MiB | postWarmup=%+.2f MiB (%.2f KiB/sess) | idleDelta=%+.2f MiB\n",
-		rep.WarmupGrowthMiB, rep.PostWarmupGrowthMiB, rep.PostWarmupSlopeKiBPerSess, rep.IdleRetentionDeltaMiB)
-	fmt.Printf("Storage: binary=%.2f MiB | models=%.2f GiB | %s\n",
-		float64(rep.Storage.BinarySizeBytes)/(1024*1024), float64(rep.Storage.ModelsTotalBytes)/(1024*1024*1024), rep.Storage.AppBundleStatus)
-	for _, cp := range rep.Checkpoints {
-		vmInfo := ""
-		if cp.VMMAP != nil && cp.VMMAP.Status == "measured" {
-			vmInfo = fmt.Sprintf(" footprint=%.1fMiB mallocCount=%d frag=%.1f%%",
-				float64(cp.VMMAP.PhysicalFootprintBytes)/(1024*1024), cp.VMMAP.MallocAllocCount, cp.VMMAP.MallocFragmentationPct)
+	fmt.Printf("Hardware Qualification %s | host=%s (%d GiB, %d CPUs, %s) | %s\n",
+		rep.QualificationID, rep.PhysicalHardware.HardwareID, rep.PhysicalHardware.UnifiedRAMGiB,
+		rep.PhysicalHardware.LogicalCPUs, rep.PhysicalHardware.OSVersion, rep.ArtifactPath)
+	for _, t := range rep.Tiers {
+		wer := "n/a"
+		if t.EnNormWERPct != nil {
+			wer = fmt.Sprintf("%.2f%%", *t.EnNormWERPct)
 		}
-		fmt.Printf("  - %-12s iter=%4d rss=%.1fMiB treeRSS=%.1fMiB heap=%.2fMB gc=%d userCPU=%.0fms sysCPU=%.0fms%s\n",
-			cp.Phase, cp.Iteration, float64(cp.RSSKiB)/1024.0, float64(cp.ProcessTreeRSSKiB)/1024.0,
-			float64(cp.HeapAllocBytes)/(1024*1024), cp.NumGC, cp.UserCPUMS, cp.SysCPUMS, vmInfo)
+		p50 := "n/a"
+		if t.EnStopP50MS != nil {
+			p50 = fmt.Sprintf("%.1fms", *t.EnStopP50MS)
+		}
+		fp := "n/a"
+		if t.PhysicalFootprintMiB != nil {
+			fp = fmt.Sprintf("%.1fMiB", *t.PhysicalFootprintMiB)
+		}
+		fmt.Printf("  - %-28s [%s / %s] cold=%.1fms loadRSS=%.1fMiB endRSS=%.1fMiB footprint=%s idleCPU=%.2f%% EN_WER=%s EN_P50=%s\n",
+			t.Label, t.HardwareKind, t.QualityMode, t.ColdStartMS, t.AfterLoadRSSMiB, t.PostSessionRSSMiB, fp, t.IdleCPUPct, wer, p50)
+		if t.Warning != "" {
+			fmt.Printf("    WARNING: %s\n", t.Warning)
+		}
+	}
+	fmt.Printf("Desktop process tree: %s (%s)\n", rep.DesktopTree.Status, rep.DesktopTree.Note)
+	for k, v := range rep.UnavailableMetrics {
+		fmt.Printf("Unavailable [%s]: %s\n", k, v)
+	}
+	return nil
+}
+
+func cmdDesktopProbe(_ string, localRoot string, args []string) error {
+	fs := flag.NewFlagSet("desktop-probe", flag.ExitOnError)
+	eventsLog := fs.String("events-log", "", "path to opt-in DEDUB_BENCH_EVENTS_LOG JSONL")
+	asJSON := fs.Bool("json", false, "output JSON")
+	_ = fs.Parse(args)
+
+	rep := bench.InspectDesktopProbe(localRoot, *eventsLog)
+	if *asJSON {
+		b, _ := json.MarshalIndent(rep, "", "  ")
+		fmt.Println(string(b))
+		return nil
+	}
+	fmt.Printf("Desktop Process Tree: status=%s desktopPID=%d corePID=%d treeRSS=%.1f MiB (%s)\n",
+		rep.ProcessTree.Status, rep.ProcessTree.DesktopPID, rep.ProcessTree.CorePID, rep.ProcessTree.ProcessTreeRSSMiB, rep.ProcessTree.Note)
+	fmt.Printf("Desktop Timing Events: status=%s sessions=%d confirmed=%d (%s)\n",
+		rep.EventsStatus, rep.Sessions, rep.ConfirmedCount, rep.EventsNote)
+	if rep.EventsStatus == "measured" {
+		fmt.Printf("  StopDrain P50=%.1fms | CoreStop P50=%.1fms | StopToDispatch P50=%.1fms | Confirmed=%d/%d\n",
+			rep.StopDrainLatency.MedianMS, rep.CoreStopLatency.MedianMS, rep.StopToDispatch.MedianMS, rep.ConfirmedCount, rep.Sessions)
 	}
 	return nil
 }

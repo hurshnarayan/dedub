@@ -1,6 +1,6 @@
 # Dedub Engineering & Benchmark Overview (Auto-Generated)
 
-Generated: 2026-12-14T23:27:23Z | Methodology: `methodology-v1` | Scoring: `scoring-v2`
+Generated: 2026-12-14T23:47:01Z | Methodology: `methodology-v1` | Scoring: `scoring-v2`
 Latest Baseline Run: `20261214T232526Z-ef4b5da-quick-3145` (app `v0.10.0`, commit `ef4b5da`, provenance `verified_dirty`, hardware `mac16_9-high-36gb`)
 
 ## 1. Active Production Models & Storage Footprint
@@ -29,7 +29,7 @@ Latest Baseline Run: `20261214T232526Z-ef4b5da-quick-3145` (app `v0.10.0`, commi
 
 ## 3. Repeated-Session Memory Stability
 
-- Run `20261214T232609Z-ef4b5da-resources-9891` (`en`, `auto` quality, `50` sessions): Warmup growth `+64.92 MiB`, Post-warmup growth `+24.77 MiB` (`634.00 KiB/session`), Idle delta `+0.00 MiB`, Leak suspected: `false`
+- Run `20261214T234620Z-2cc51b3-resources-17cb` (`en`, `compact` quality, `10` sessions): Warmup growth `+842.36 MiB`, Post-warmup growth `+0.00 MiB` (`0.00 KiB/session`), Idle delta `+0.00 MiB`, Leak suspected: `false`
 
 ## 4. Open Failures & Coverage Gaps
 
@@ -37,16 +37,16 @@ Latest Baseline Run: `20261214T232526Z-ef4b5da-quick-3145` (app `v0.10.0`, commi
 - **[MEDIUM] FAIL-002** (`memory_growth`, layer `inference`): Upstream sherpa-onnx v2.0.4 Go wrapper comments out SLID result C-free call
 - **[HIGH] FAIL-003** (`substitution`, layer `inference`): Long Hinglish controls exhibit 28.9% to 34.7% WER on 70s-90s composite recordings
 - **[LOW] FAIL-004** (`insertion_failure`, layer `coverage_gap`): Spanish/Portuguese pack audio fixtures absent and desktop live insertion unverified interactively
-- Registered dataset coverage: en/regression=9, hi/regression=5, hinglish/regression=2 (`es` and `pt` WAVs missing; physical 8 GB & 16 GB Macs untested)
+- Registered dataset coverage: en/regression=9, en/stress=2, hi/regression=5, hi/stress=2, hinglish/regression=2, hinglish/stress=1 (`es` and `pt` WAVs missing; physical 8 GB & 16 GB Macs untested)
 
 ## 5. Top Measured Bottlenecks & Investigation Candidates
 
-From traced run `20261214T232526Z-ef4b5da-quick-3145`:
-- [MEASURED] `final / qwen3-asr-1.7b`: `18` calls, `10637.6 ms` total decode (`591.0 ms` avg), `0.0 ms` lock wait, `0` truncations
-- [MEASURED] `final / qwen3-asr`: `27` calls, `6103.6 ms` total decode (`226.1 ms` avg), `0.0 ms` lock wait, `0` truncations
-- [MEASURED] `final / whisper-turbo`: `6` calls, `3961.1 ms` total decode (`660.2 ms` avg), `0.0 ms` lock wait, `0` truncations
-- [MEASURED] `preview / qwen3-asr`: `14` calls, `2032.0 ms` total decode (`145.1 ms` avg), `0.0 ms` lock wait, `0` truncations
-- [MEASURED] `preview / parakeet`: `25` calls, `1393.7 ms` total decode (`55.8 ms` avg), `0.0 ms` lock wait, `0` truncations
+From traced run `20261214T234421Z-2cc51b3-targeted-49fe`:
+- [MEASURED] `chunk / qwen3-asr-1.7b`: `3` calls, `4643.5 ms` total decode (`1547.8 ms` avg), `0.0 ms` lock wait, `0` truncations
+- [MEASURED] `final / qwen3-asr-1.7b`: `3` calls, `4421.7 ms` total decode (`1473.9 ms` avg), `0.0 ms` lock wait, `0` truncations
+- [MEASURED] `chunk / qwen3-asr`: `5` calls, `2385.4 ms` total decode (`477.1 ms` avg), `0.0 ms` lock wait, `0` truncations
+- [MEASURED] `chunk / whisper-turbo`: `1` calls, `2009.0 ms` total decode (`2009.0 ms` avg), `0.0 ms` lock wait, `0` truncations
+- [MEASURED] `preview / qwen3-asr`: `3` calls, `498.4 ms` total decode (`166.1 ms` avg), `0.0 ms` lock wait, `0` truncations
 
 ## 6. Key Experiment Decisions (Do Not Repeat Rejected Paths Without New Evidence)
 

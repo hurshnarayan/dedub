@@ -228,6 +228,7 @@ final class CoreBridge: NSObject, ObservableObject {
     private var cancellables = Set<AnyCancellable>()
 
     private var outputTask: Task<Void, Never>?
+    private var benchSession: DesktopBenchSession?
     private let capture = AudioCapture()
     private var captureReady = false
     private let halo = CursorHalo()
@@ -350,6 +351,7 @@ final class CoreBridge: NSObject, ObservableObject {
         peeking = false
         liveText = ""
         lastSessionVocabulary = []
+        benchSession = DesktopBenchLog.beginSession(requestedLanguage: selectedLanguage)
         recording = Recording { [weak self] text in
             self?.liveText = text
         }
@@ -378,6 +380,7 @@ final class CoreBridge: NSObject, ObservableObject {
     func stop() {
         guard state == .recording, !stoppingTail else { return }
         stoppingTail = true
+        benchSession?.markStopRequested()
         let token = stateToken
         if cursorHaloEnabled {
             halo.show(busy: true, hot: true)
@@ -392,12 +395,14 @@ final class CoreBridge: NSObject, ObservableObject {
             self.liveText = ""
             self.stateToken += 1
             self.state = .transcribing
+            self.benchSession?.markCoreStopSent()
             self.send(CoreCommand(type: "stop", sampleRate: nil, pcm: nil))
         }
     }
 
     private func failWith(_ message: String) {
         outputTask?.cancel()
+        benchSession = nil
         if state == .recording || state == .transcribing {
             send(CoreCommand(type: "cancel"))
         }
@@ -584,6 +589,12 @@ final class CoreBridge: NSObject, ObservableObject {
                     lastError = nil
                     let duration = Double(recordingSamples) / Double(AudioCapture.sampleRate)
                     let tokenSnapshot = stateToken
+                    let benchSnap = benchSession
+                    benchSession = nil
+                    if let benchSnap {
+                        let wc = text.split(whereSeparator: { $0.isWhitespace }).count
+                        benchSnap.markCoreFinalReceived(language: entryLanguage, wordCount: wc)
+                    }
                     let shouldClean = !text.isEmpty && appleCleanupEnabled &&
                         AppleCleaner.supportsLanguage(entryLanguage) && AppleCleaner.checkAvailability() == .available
                     let vocabContext = customVocabulary + lastSessionVocabulary
@@ -591,8 +602,9 @@ final class CoreBridge: NSObject, ObservableObject {
                         let cleaned = shouldClean
                             ? await AppleCleaner.cleanIfAvailable(text, language: entryLanguage, vocabulary: vocabContext)
                             : text
+                        benchSnap?.markCleanupDone(used: shouldClean)
                         guard let self, self.stateToken == tokenSnapshot, !Task.isCancelled else { return }
-                        await self.finalizeDictationOutput(cleaned, language: entryLanguage, duration: duration)
+                        await self.finalizeDictationOutput(cleaned, language: entryLanguage, duration: duration, bench: benchSnap)
                     }
                 }
             case "error":
@@ -988,8 +1000,9 @@ final class CoreBridge: NSObject, ObservableObject {
         }
     }
 
-    private func finalizeDictationOutput(_ text: String, language: String, duration: Double) async {
+    private func finalizeDictationOutput(_ text: String, language: String, duration: Double, bench: DesktopBenchSession? = nil) async {
         guard !text.isEmpty else {
+            bench?.finish(confirmed: false)
             completeOutput("")
             return
         }
@@ -1009,6 +1022,7 @@ final class CoreBridge: NSObject, ObservableObject {
             dispatched = nil
             delivery = TextInserter.copy(text)
         }
+        bench?.markInsertionDispatched(delivery: delivery.rawValue)
         guard !Task.isCancelled else { return }
 
         history.append(DictationEntry(
@@ -1026,7 +1040,10 @@ final class CoreBridge: NSObject, ObservableObject {
             completeOutput(text)
         }
         correctionWatch.cancel()
-        guard let dispatched, dispatched.delivery == .sentUnconfirmed else { return }
+        guard let dispatched, dispatched.delivery == .sentUnconfirmed else {
+            bench?.finish(confirmed: delivery == .confirmed)
+            return
+        }
         if learnCorrectionsEnabled {
             correctionWatch.watch(
                 inserted: dispatched.insertedText,
@@ -1042,7 +1059,9 @@ final class CoreBridge: NSObject, ObservableObject {
                 }
             }
         }
-        if await TextInserter.confirm(dispatched, activity: inputActivity) {
+        let confirmed = await TextInserter.confirm(dispatched, activity: inputActivity)
+        bench?.finish(confirmed: confirmed)
+        if confirmed {
             history.confirmInsertion(id: id)
         }
     }

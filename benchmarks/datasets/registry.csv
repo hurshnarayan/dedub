@@ -1,2 +1,3 @@
 dataset_id,revision,partition,visibility,manifest_path,manifest_sha256,recording_count,created_at,notes
 pack-core,v1,regression,public,benchmarks/datasets/manifests/pack-core.jsonl,808d199842f5eba2b7e253089d1fa7576a5f3fa56aefd0a5abcf4f1079702454,16,2026-12-15,Tracked WAV fixtures across tests/en tests/hi tests/hinglish and tests/auto (includes 3 exact duplicate WAV pairs between hi/hinglish and auto)
+robustness-core,v1,stress,public,benchmarks/datasets/manifests/robustness-core.jsonl,a8249ebe34ccf9f8a8fced07f569ad0bf10cd76340306572e45cc8aab4a18540,5,2026-12-15,"Deterministic robustness fixtures: digital silence, synthetic room noise, FAIL-001 Hinglish-to-English opening switch, EN-HI intra-clip switch, and >35s long Hindi chunking stress"

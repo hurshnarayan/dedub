@@ -109,10 +109,20 @@ type ExecutionPolicy struct {
 	WarmupClips          int    `json:"warmup_clips"`
 	Pacing               string `json:"pacing"`
 	ChunkMS              int    `json:"chunk_ms"`
-	InstrumentationLevel string `json:"instrumentation_level"` // "none" or "metrics"
+	InstrumentationLevel string `json:"instrumentation_level"` // "none", "metrics", or "trace"
 	InProcess            bool   `json:"in_process"`
 	SampleMemory         bool   `json:"sample_memory"`
 	TimeoutFloorSec      int    `json:"timeout_floor_sec"`
+	DatasetRoot          string `json:"dataset_root,omitempty"`
+	ShardIndex           int    `json:"shard_index,omitempty"`
+	ShardTotal           int    `json:"shard_total,omitempty"`
+	Limit                int    `json:"limit,omitempty"`
+	Seed                 int64  `json:"seed,omitempty"`
+	DurationBucket       string `json:"duration_bucket,omitempty"`
+	OriginFilter         string `json:"origin_filter,omitempty"`
+	ThreadsOverride      int    `json:"threads_override,omitempty"`
+	StripFillers         *bool  `json:"strip_fillers,omitempty"`
+	CancelProbe          bool   `json:"cancel_probe,omitempty"`
 }
 
 type ProcessRestartEvent struct {
@@ -194,9 +204,11 @@ type ResourceStabilityReport struct {
 	Hardware                  HardwareSnapshot     `json:"hardware"`
 	Mode                      string               `json:"mode"`
 	QualityMode               string               `json:"quality_mode"`
+	ThreadsOverride           int                  `json:"threads_override,omitempty"`
 	SessionsRequested         int                  `json:"sessions_requested"`
 	SessionsCompleted         int                  `json:"sessions_completed"`
 	ColdStartMS               float64              `json:"cold_start_ms"`
+	IdleCPUPct                float64              `json:"idle_cpu_pct"`
 	Storage                   StorageFootprint     `json:"storage"`
 	Checkpoints               []ResourceCheckpoint `json:"checkpoints"`
 	WarmupGrowthMiB           float64              `json:"warmup_growth_mib"`
@@ -206,6 +218,45 @@ type ResourceStabilityReport struct {
 	LeakSuspected             bool                 `json:"leak_suspected"`
 	MetricSources             map[string]string    `json:"metric_sources"`
 	Notes                     string               `json:"notes,omitempty"`
+}
+
+type DesktopProcessTreeSnapshot struct {
+	Status              string  `json:"status"` // "measured" or "unavailable"
+	DesktopPID          int     `json:"desktop_pid,omitempty"`
+	CorePID             int     `json:"core_pid,omitempty"`
+	ProcessTreeRSSKiB   int64   `json:"process_tree_rss_kib,omitempty"`
+	ProcessTreeRSSMiB   float64 `json:"process_tree_rss_mib,omitempty"`
+	Note                string  `json:"note,omitempty"`
+}
+
+type QualificationTierResult struct {
+	Label                string            `json:"label"`
+	HardwareKind         string            `json:"hardware_kind"` // "physical" or "simulated_policy"
+	QualityMode          string            `json:"quality_mode"`
+	Warning              string            `json:"warning,omitempty"`
+	RunID                string            `json:"run_id,omitempty"`
+	ColdStartMS          float64           `json:"cold_start_ms"`
+	AfterLoadRSSMiB      float64           `json:"after_load_rss_mib"`
+	PostSessionRSSMiB    float64           `json:"post_session_rss_mib"`
+	PhysicalFootprintMiB *float64          `json:"physical_footprint_mib,omitempty"`
+	IdleCPUPct           float64           `json:"idle_cpu_pct"`
+	EnNormWERPct         *float64          `json:"en_norm_wer_pct,omitempty"`
+	EnStopP50MS          *float64          `json:"en_stop_p50_ms,omitempty"`
+}
+
+type QualificationReport struct {
+	SchemaVersion      int                        `json:"schema_version"`
+	QualificationID    string                     `json:"qualification_id"`
+	Timestamp          string                     `json:"timestamp"`
+	AppVersion         string                     `json:"app_version"`
+	GitCommit          string                     `json:"git_commit"`
+	ProvenanceStatus   string                     `json:"provenance_status"`
+	PhysicalHardware   HardwareSnapshot           `json:"physical_hardware"`
+	Storage            StorageFootprint           `json:"storage"`
+	Tiers              []QualificationTierResult  `json:"tiers"`
+	DesktopTree        DesktopProcessTreeSnapshot `json:"desktop_tree"`
+	UnavailableMetrics map[string]string          `json:"unavailable_metrics"`
+	ArtifactPath       string                     `json:"artifact_path,omitempty"`
 }
 
 type RunRecord struct {
@@ -231,8 +282,18 @@ type RunRecord struct {
 	Storage            *StorageFootprint     `json:"storage,omitempty"`
 	ProcessRestarts    []ProcessRestartEvent `json:"process_restarts,omitempty"`
 	ChildMaxRSSBytes   int64                 `json:"child_max_rss_bytes,omitempty"`
+	CancelProbe        *CancelProbeResult    `json:"cancel_probe,omitempty"`
 	ArtifactPaths      ArtifactPaths         `json:"artifact_paths"`
 	Notes              string                `json:"notes,omitempty"`
+}
+
+// CancelProbeResult records an interruption safety test (start -> audio -> cancel -> start -> silence -> stop).
+type CancelProbeResult struct {
+	Passed      bool    `json:"passed"`
+	DurationMS  float64 `json:"duration_ms"`
+	LeakedWords int     `json:"leaked_words"`
+	LeakedText  string  `json:"leaked_text,omitempty"`
+	Error       string  `json:"error,omitempty"`
 }
 
 type LatencyMetrics struct {
@@ -405,8 +466,24 @@ type SanitizedRunSummary struct {
 	ProcessRestartCount  int                       `json:"process_restart_count"`
 	TotalEvaluations     int                       `json:"total_evaluations"`
 	UniqueAudioCount     int                       `json:"unique_audio_count"`
-	OKCount              int                       `json:"ok_count"`
-	FailedCount          int                       `json:"failed_count"`
-	Groups               []SanitizedGroupSummary   `json:"groups"`
-	Notes                string                    `json:"notes,omitempty"`
+	OKCount              int                            `json:"ok_count"`
+	FailedCount          int                            `json:"failed_count"`
+	Groups               []SanitizedGroupSummary        `json:"groups"`
+	DurationBuckets      []SanitizedDurationSummary     `json:"duration_buckets,omitempty"`
+	CancelProbePassed    *bool                          `json:"cancel_probe_passed,omitempty"`
+	Notes                string                         `json:"notes,omitempty"`
+}
+
+// SanitizedDurationSummary summarizes accuracy and latency grouped by audio duration bucket.
+type SanitizedDurationSummary struct {
+	Bucket           string   `json:"bucket"`
+	Evaluations      int      `json:"evaluations"`
+	UniqueAudioCount int      `json:"unique_audio_count"`
+	OKCount          int      `json:"ok_count"`
+	FailedCount      int      `json:"failed_count"`
+	RefWordsTotal    int      `json:"ref_words_total"`
+	NormalizedWER    *float64 `json:"normalized_wer"`
+	NormalizedCER    *float64 `json:"normalized_cer"`
+	StopMedianMS     float64  `json:"stop_median_ms"`
+	MeanWallRTF      float64  `json:"mean_wall_rtf"`
 }

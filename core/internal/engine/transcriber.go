@@ -143,7 +143,19 @@ func NewWithLanguage(modelsDir, language string) (*Transcriber, error) {
 
 // NewWithQuality loads the requested model tier directly at startup.
 func NewWithQuality(modelsDir, language, qualityMode string) (*Transcriber, error) {
+	return NewWithQualityAndThreads(modelsDir, language, qualityMode, 0)
+}
+
+// NewWithQualityAndThreads loads the requested model tier with an optional
+// thread-count override (threadsOverride > 0) for controlled benchmarking.
+func NewWithQualityAndThreads(modelsDir, language, qualityMode string, threadsOverride int) (*Transcriber, error) {
 	hw := DetectHardware()
+	if threadsOverride > 0 {
+		if threadsOverride > 16 {
+			threadsOverride = 16
+		}
+		hw.Threads = threadsOverride
+	}
 	qualityMode = NormalizeQualityMode(qualityMode)
 	online, err := newOnline(filepath.Join(modelsDir, "streaming"), hw.Threads)
 	if err != nil {

@@ -14,9 +14,198 @@ import (
 	"dedub/core/internal/eval"
 )
 
-// AggregateRun derives a typed, explicitly allowlisted SanitizedRunSummary from
-// authoritative RunRecord and ResultRecord slices without running inference.
-func AggregateRun(run *RunRecord, results []ResultRecord) *SanitizedRunSummary {
+type groupKey struct {
+	ConfigID string
+	Language string
+	Pacing   string
+}
+
+type groupAccum struct {
+	key         groupKey
+	bucket      string
+	evaluations int
+	uniqueAudio map[string]struct{}
+	okCount     int
+	failedCount int
+	lidTested   int
+	lidCorrect  int
+	fallback    int
+	scriptErr   int
+	truncWarn   int
+	silTested   int
+	silFalse    int
+	exactMatch  int
+	strictEdits eval.EditCounts
+	normEdits   eval.EditCounts
+	legacyEdits eval.EditCounts
+	rawEdits    eval.EditCounts
+	stopMS      []float64
+	wallMS      []float64
+	wallRTFs    []float64
+	stopRatios  []float64
+	cpuPcts     []float64
+	peakRSSKiB  int64
+	totalUser   float64
+	totalSys    float64
+}
+
+func newGroupAccum(k groupKey, bucket string) *groupAccum {
+	return &groupAccum{
+		key:         k,
+		bucket:      bucket,
+		uniqueAudio: make(map[string]struct{}),
+	}
+}
+
+func (a *groupAccum) add(r ResultRecord) {
+	a.evaluations++
+	if r.AudioSHA256 != "" {
+		a.uniqueAudio[r.AudioSHA256] = struct{}{}
+	}
+	if r.Status != "ok" {
+		a.failedCount++
+		return
+	}
+	a.okCount++
+	if r.LIDCorrect != nil {
+		a.lidTested++
+		if *r.LIDCorrect {
+			a.lidCorrect++
+		}
+	}
+	if r.FallbackUsed {
+		a.fallback++
+	}
+	if r.ScriptError {
+		a.scriptErr++
+	}
+	if r.TruncationWarning {
+		a.truncWarn++
+	}
+	if r.FalseTranscription != nil {
+		a.silTested++
+		if *r.FalseTranscription {
+			a.silFalse++
+		}
+	}
+	if r.Scores != nil {
+		addEditCounts(&a.strictEdits, r.Scores.Strict.EditCounts)
+		addEditCounts(&a.normEdits, r.Scores.Normalized.EditCounts)
+		addEditCounts(&a.legacyEdits, r.Scores.Legacy.EditCounts)
+		if r.Scores.Normalized.RefWords > 0 && r.Scores.Normalized.WordEdits == 0 {
+			a.exactMatch++
+		}
+	}
+	if r.RawScores != nil {
+		addEditCounts(&a.rawEdits, r.RawScores.Normalized.EditCounts)
+	}
+	a.stopMS = append(a.stopMS, r.Latency.StopToFinalMS)
+	a.wallMS = append(a.wallMS, r.Latency.WallMS)
+	a.wallRTFs = append(a.wallRTFs, r.Latency.WallRTF)
+	a.stopRatios = append(a.stopRatios, r.Latency.StopToFinalRatio)
+	if r.Resources.SampledPeakRSSKiB > a.peakRSSKiB {
+		a.peakRSSKiB = r.Resources.SampledPeakRSSKiB
+	}
+	if r.Resources.CPUUtilPct > 0 {
+		a.cpuPcts = append(a.cpuPcts, r.Resources.CPUUtilPct)
+	}
+	a.totalUser += r.Resources.UserCPUMS
+	a.totalSys += r.Resources.SysCPUMS
+}
+
+func (a *groupAccum) finalizeGroup() SanitizedGroupSummary {
+	g := SanitizedGroupSummary{
+		ConfigID:                   a.key.ConfigID,
+		Language:                   a.key.Language,
+		Pacing:                     a.key.Pacing,
+		Evaluations:                a.evaluations,
+		OKCount:                    a.okCount,
+		FailedCount:                a.failedCount,
+		LIDTested:                  a.lidTested,
+		LIDCorrect:                 a.lidCorrect,
+		FallbackCount:              a.fallback,
+		ScriptErrorCount:           a.scriptErr,
+		TruncationWarningCount:     a.truncWarn,
+		SilenceTested:              a.silTested,
+		SilenceFalseTranscriptions: a.silFalse,
+		ExactMatchCount:            a.exactMatch,
+		RefWordsTotal:              a.normEdits.RefWords,
+		RefCharsTotal:              a.normEdits.RefChars,
+	}
+	if len(a.uniqueAudio) > 0 {
+		g.UniqueAudioCount = len(a.uniqueAudio)
+	} else {
+		g.UniqueAudioCount = a.evaluations
+	}
+	if a.strictEdits.RefWords > 0 {
+		v := a.strictEdits.WER()
+		g.StrictWER = &v
+	}
+	if a.strictEdits.RefChars > 0 {
+		v := a.strictEdits.CER()
+		g.StrictCER = &v
+	}
+	if a.normEdits.RefWords > 0 {
+		v := a.normEdits.WER()
+		g.NormalizedWER = &v
+	}
+	if a.normEdits.RefChars > 0 {
+		v := a.normEdits.CER()
+		g.NormalizedCER = &v
+	}
+	if a.legacyEdits.RefWords > 0 {
+		v := a.legacyEdits.WER()
+		g.LegacyWER = &v
+	}
+	if a.legacyEdits.RefChars > 0 {
+		v := a.legacyEdits.CER()
+		g.LegacyCER = &v
+	}
+	if a.rawEdits.RefWords > 0 {
+		v := a.rawEdits.WER()
+		g.RawNormalizedWER = &v
+	}
+	g.StopToFinalLatency = computeDistribution(a.stopMS)
+	g.WallLatency = computeDistribution(a.wallMS)
+	g.MeanWallRTF = round4(mean(a.wallRTFs))
+	g.MeanStopToFinalRatio = round4(mean(a.stopRatios))
+	if a.peakRSSKiB > 0 {
+		v := round2(float64(a.peakRSSKiB) / 1024.0)
+		g.SampledPeakRSSMiB = &v
+	}
+	if len(a.cpuPcts) > 0 {
+		v := round2(mean(a.cpuPcts))
+		g.MeanCPUUtilPct = &v
+	}
+	g.TotalUserCPUMS = round2(a.totalUser)
+	g.TotalSysCPUMS = round2(a.totalSys)
+	return g
+}
+
+func (a *groupAccum) finalizeDuration() SanitizedDurationSummary {
+	gs := a.finalizeGroup()
+	return SanitizedDurationSummary{
+		Bucket:           a.bucket,
+		Evaluations:      gs.Evaluations,
+		UniqueAudioCount: gs.UniqueAudioCount,
+		OKCount:          gs.OKCount,
+		FailedCount:      gs.FailedCount,
+		RefWordsTotal:    gs.RefWordsTotal,
+		NormalizedWER:    gs.NormalizedWER,
+		NormalizedCER:    gs.NormalizedCER,
+		StopMedianMS:     gs.StopToFinalLatency.MedianMS,
+		MeanWallRTF:      gs.MeanWallRTF,
+	}
+}
+
+type summaryAccumulator struct {
+	summary   *SanitizedRunSummary
+	grouped   map[groupKey]*groupAccum
+	byDur     map[string]*groupAccum
+	uniqueAll map[string]struct{}
+}
+
+func newSummaryAccumulator(run *RunRecord) *summaryAccumulator {
 	summary := &SanitizedRunSummary{
 		SchemaVersion:        SchemaVersion,
 		RunID:                run.RunID,
@@ -45,6 +234,10 @@ func AggregateRun(run *RunRecord, results []ResultRecord) *SanitizedRunSummary {
 		ProcessRestartCount:  len(run.ProcessRestarts),
 		Notes:                run.Notes,
 	}
+	if run.CancelProbe != nil {
+		p := run.CancelProbe.Passed
+		summary.CancelProbePassed = &p
+	}
 	for _, d := range run.Datasets {
 		summary.Datasets = append(summary.Datasets, SanitizedDatasetSummary{
 			DatasetID:      d.DatasetID,
@@ -69,40 +262,53 @@ func AggregateRun(run *RunRecord, results []ResultRecord) *SanitizedRunSummary {
 		}
 		summary.Configurations = append(summary.Configurations, cs)
 	}
-
-	type groupKey struct {
-		ConfigID string
-		Language string
-		Pacing   string
+	return &summaryAccumulator{
+		summary:   summary,
+		grouped:   make(map[groupKey]*groupAccum),
+		byDur:     make(map[string]*groupAccum),
+		uniqueAll: make(map[string]struct{}),
 	}
-	grouped := make(map[groupKey][]ResultRecord)
-	uniqueAll := make(map[string]struct{})
+}
 
-	for _, r := range results {
-		summary.TotalEvaluations++
-		if r.Status == "ok" {
-			summary.OKCount++
-		} else {
-			summary.FailedCount++
-		}
-		if r.AudioSHA256 != "" {
-			uniqueAll[r.AudioSHA256] = struct{}{}
-		}
-		lang := r.ExpectedLanguage
-		if lang == "" {
-			lang = r.RequestedLanguage
-		}
-		gk := groupKey{ConfigID: r.ConfigID, Language: lang, Pacing: r.Pacing}
-		grouped[gk] = append(grouped[gk], r)
-	}
-	if len(uniqueAll) > 0 {
-		summary.UniqueAudioCount = len(uniqueAll)
+func (s *summaryAccumulator) add(r ResultRecord) {
+	s.summary.TotalEvaluations++
+	if r.Status == "ok" {
+		s.summary.OKCount++
 	} else {
-		summary.UniqueAudioCount = summary.TotalEvaluations
+		s.summary.FailedCount++
 	}
+	if r.AudioSHA256 != "" {
+		s.uniqueAll[r.AudioSHA256] = struct{}{}
+	}
+	lang := r.ExpectedLanguage
+	if lang == "" {
+		lang = r.RequestedLanguage
+	}
+	gk := groupKey{ConfigID: r.ConfigID, Language: lang, Pacing: r.Pacing}
+	ga := s.grouped[gk]
+	if ga == nil {
+		ga = newGroupAccum(gk, "")
+		s.grouped[gk] = ga
+	}
+	ga.add(r)
 
-	keys := make([]groupKey, 0, len(grouped))
-	for k := range grouped {
+	bucket := DurationBucketFor(r.DurationS)
+	da := s.byDur[bucket]
+	if da == nil {
+		da = newGroupAccum(groupKey{}, bucket)
+		s.byDur[bucket] = da
+	}
+	da.add(r)
+}
+
+func (s *summaryAccumulator) finalize() *SanitizedRunSummary {
+	if len(s.uniqueAll) > 0 {
+		s.summary.UniqueAudioCount = len(s.uniqueAll)
+	} else {
+		s.summary.UniqueAudioCount = s.summary.TotalEvaluations
+	}
+	keys := make([]groupKey, 0, len(s.grouped))
+	for k := range s.grouped {
 		keys = append(keys, k)
 	}
 	sort.Slice(keys, func(i, j int) bool {
@@ -114,133 +320,40 @@ func AggregateRun(run *RunRecord, results []ResultRecord) *SanitizedRunSummary {
 		}
 		return keys[i].Pacing < keys[j].Pacing
 	})
-
 	for _, k := range keys {
-		summary.Groups = append(summary.Groups, aggregateGroup(k.ConfigID, k.Language, k.Pacing, grouped[k]))
+		s.summary.Groups = append(s.summary.Groups, s.grouped[k].finalizeGroup())
 	}
-	return summary
+
+	bucketOrder := []string{"lt_1s", "1_5s", "5_15s", "15_30s", "30_60s", "60_120s", "ge_120s"}
+	for _, b := range bucketOrder {
+		if da, ok := s.byDur[b]; ok {
+			s.summary.DurationBuckets = append(s.summary.DurationBuckets, da.finalizeDuration())
+		}
+	}
+	return s.summary
 }
 
-func aggregateGroup(configID, lang, pacing string, items []ResultRecord) SanitizedGroupSummary {
-	g := SanitizedGroupSummary{
-		ConfigID:    configID,
-		Language:    lang,
-		Pacing:      pacing,
-		Evaluations: len(items),
+// AggregateRun derives a typed, explicitly allowlisted SanitizedRunSummary from
+// authoritative RunRecord and ResultRecord slices without running inference.
+func AggregateRun(run *RunRecord, results []ResultRecord) *SanitizedRunSummary {
+	acc := newSummaryAccumulator(run)
+	for _, r := range results {
+		acc.add(r)
 	}
-	uniqueAudio := make(map[string]struct{})
-	var strictEdits, normEdits, legacyEdits, rawNormEdits eval.EditCounts
-	var stopMS, wallMS, wallRTFs, stopRatios, cpuPcts []float64
-	var peakRSSKiB int64
-	var totalUserCPU, totalSysCPU float64
+	return acc.finalize()
+}
 
-	for _, r := range items {
-		if r.AudioSHA256 != "" {
-			uniqueAudio[r.AudioSHA256] = struct{}{}
-		}
-		if r.Status != "ok" {
-			g.FailedCount++
-			continue
-		}
-		g.OKCount++
-		if r.LIDCorrect != nil {
-			g.LIDTested++
-			if *r.LIDCorrect {
-				g.LIDCorrect++
-			}
-		}
-		if r.FallbackUsed {
-			g.FallbackCount++
-		}
-		if r.ScriptError {
-			g.ScriptErrorCount++
-		}
-		if r.TruncationWarning {
-			g.TruncationWarningCount++
-		}
-		if r.FalseTranscription != nil {
-			g.SilenceTested++
-			if *r.FalseTranscription {
-				g.SilenceFalseTranscriptions++
-			}
-		}
-		if r.Scores != nil {
-			addEditCounts(&strictEdits, r.Scores.Strict.EditCounts)
-			addEditCounts(&normEdits, r.Scores.Normalized.EditCounts)
-			addEditCounts(&legacyEdits, r.Scores.Legacy.EditCounts)
-			if r.Scores.Normalized.RefWords > 0 && r.Scores.Normalized.WordEdits == 0 {
-				g.ExactMatchCount++
-			}
-		}
-		if r.RawScores != nil {
-			addEditCounts(&rawNormEdits, r.RawScores.Normalized.EditCounts)
-		}
-		stopMS = append(stopMS, r.Latency.StopToFinalMS)
-		wallMS = append(wallMS, r.Latency.WallMS)
-		wallRTFs = append(wallRTFs, r.Latency.WallRTF)
-		stopRatios = append(stopRatios, r.Latency.StopToFinalRatio)
-		if r.Resources.SampledPeakRSSKiB > peakRSSKiB {
-			peakRSSKiB = r.Resources.SampledPeakRSSKiB
-		}
-		if r.Resources.CPUUtilPct > 0 {
-			cpuPcts = append(cpuPcts, r.Resources.CPUUtilPct)
-		}
-		totalUserCPU += r.Resources.UserCPUMS
-		totalSysCPU += r.Resources.SysCPUMS
+// AggregateRunFromFile derives a SanitizedRunSummary directly by streaming
+// resultsPath in bounded memory so 10,000+ result files never bloat RAM.
+func AggregateRunFromFile(run *RunRecord, resultsPath string) (*SanitizedRunSummary, error) {
+	acc := newSummaryAccumulator(run)
+	if _, err := StreamReadResultsJSONL(resultsPath, func(r ResultRecord) error {
+		acc.add(r)
+		return nil
+	}); err != nil {
+		return nil, err
 	}
-
-	if len(uniqueAudio) > 0 {
-		g.UniqueAudioCount = len(uniqueAudio)
-	} else {
-		g.UniqueAudioCount = len(items)
-	}
-
-	g.RefWordsTotal = normEdits.RefWords
-	g.RefCharsTotal = normEdits.RefChars
-	if strictEdits.RefWords > 0 {
-		v := strictEdits.WER()
-		g.StrictWER = &v
-	}
-	if strictEdits.RefChars > 0 {
-		v := strictEdits.CER()
-		g.StrictCER = &v
-	}
-	if normEdits.RefWords > 0 {
-		v := normEdits.WER()
-		g.NormalizedWER = &v
-	}
-	if normEdits.RefChars > 0 {
-		v := normEdits.CER()
-		g.NormalizedCER = &v
-	}
-	if legacyEdits.RefWords > 0 {
-		v := legacyEdits.WER()
-		g.LegacyWER = &v
-	}
-	if legacyEdits.RefChars > 0 {
-		v := legacyEdits.CER()
-		g.LegacyCER = &v
-	}
-	if rawNormEdits.RefWords > 0 {
-		v := rawNormEdits.WER()
-		g.RawNormalizedWER = &v
-	}
-
-	g.StopToFinalLatency = computeDistribution(stopMS)
-	g.WallLatency = computeDistribution(wallMS)
-	g.MeanWallRTF = round4(mean(wallRTFs))
-	g.MeanStopToFinalRatio = round4(mean(stopRatios))
-	if peakRSSKiB > 0 {
-		v := round2(float64(peakRSSKiB) / 1024.0)
-		g.SampledPeakRSSMiB = &v
-	}
-	if len(cpuPcts) > 0 {
-		v := round2(mean(cpuPcts))
-		g.MeanCPUUtilPct = &v
-	}
-	g.TotalUserCPUMS = round2(totalUserCPU)
-	g.TotalSysCPUMS = round2(totalSysCPU)
-	return g
+	return acc.finalize(), nil
 }
 
 func addEditCounts(dst *eval.EditCounts, src eval.EditCounts) {
@@ -375,7 +488,20 @@ func WriteSummaryCSV(path string, summary *SanitizedRunSummary) error {
 // ExportSanitizedSummary writes a strictly allowlisted summary directory under
 // benchmarks/releases/<version>/<run_id>/ and updates benchmarks/releases/index.csv.
 func ExportSanitizedSummary(repoRoot string, run *RunRecord, results []ResultRecord) (string, error) {
-	summary := AggregateRun(run, results)
+	return exportSanitizedSummary(repoRoot, run, AggregateRun(run, results))
+}
+
+// ExportSanitizedSummaryFromFile streams resultsPath to build and write the
+// allowlisted sanitized summary without holding all ResultRecords in memory.
+func ExportSanitizedSummaryFromFile(repoRoot string, run *RunRecord, resultsPath string) (string, error) {
+	summary, err := AggregateRunFromFile(run, resultsPath)
+	if err != nil {
+		return "", err
+	}
+	return exportSanitizedSummary(repoRoot, run, summary)
+}
+
+func exportSanitizedSummary(repoRoot string, run *RunRecord, summary *SanitizedRunSummary) (string, error) {
 	ver := run.Provenance.AppVersion
 	if ver == "" {
 		ver = "unversioned"
@@ -394,6 +520,37 @@ func ExportSanitizedSummary(repoRoot string, run *RunRecord, results []ResultRec
 		return "", err
 	}
 	return outDir, nil
+}
+
+// LoadRunRecordOnly loads only run.json (used when aggregating via streaming).
+func LoadRunRecordOnly(localRoot, runID string) (*RunRecord, string, error) {
+	candidates := []string{
+		filepath.Join(localRoot, "runs", runID),
+		filepath.Join(localRoot, "imported", runID),
+	}
+	var runDir string
+	for _, c := range candidates {
+		if _, err := os.Stat(filepath.Join(c, "run.json")); err == nil {
+			runDir = c
+			break
+		}
+	}
+	if runDir == "" {
+		return nil, "", fmt.Errorf("run %q not found in %s", runID, localRoot)
+	}
+	raw, err := os.ReadFile(filepath.Join(runDir, "run.json"))
+	if err != nil {
+		return nil, "", err
+	}
+	var run RunRecord
+	if err := json.Unmarshal(raw, &run); err != nil {
+		return nil, "", err
+	}
+	resPath := run.ArtifactPaths.Results
+	if resPath == "" {
+		resPath = filepath.Join(runDir, "results.jsonl")
+	}
+	return &run, resPath, nil
 }
 
 func upsertReleasesIndex(repoRoot string, s *SanitizedRunSummary, summaryRel string) error {

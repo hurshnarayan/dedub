@@ -50,11 +50,13 @@ type msg struct {
 	Mode        string                  `json:"mode,omitempty"`
 	Model       string                  `json:"model,omitempty"`
 	Hardware    *engine.HardwareProfile `json:"hardware,omitempty"`
-	Version     string                  `json:"version,omitempty"`
-	Enabled     *bool                   `json:"enabled,omitempty"`
-	MetricsFlag *bool                   `json:"metrics,omitempty"`
-	TraceFlag   *bool                   `json:"trace,omitempty"`
-	StatsFlag   bool                    `json:"stats,omitempty"`
+	Version      string                  `json:"version,omitempty"`
+	Enabled      *bool                   `json:"enabled,omitempty"`
+	MetricsFlag  *bool                   `json:"metrics,omitempty"`
+	TraceFlag    *bool                   `json:"trace,omitempty"`
+	Threads      *int                    `json:"threads,omitempty"`
+	StripFillers *bool                   `json:"stripFillers,omitempty"`
+	StatsFlag    bool                    `json:"stats,omitempty"`
 	Build       *version.BuildInfo      `json:"build,omitempty"`
 	Config      *engine.ResolvedConfig  `json:"config,omitempty"`
 	Metrics     *engine.SessionMetrics  `json:"metricsData,omitempty"`
@@ -187,7 +189,14 @@ func main() {
 				if m.Mode != "" {
 					modelQuality = m.Mode
 				}
-				tr, err = engine.NewWithQuality(*modelsDir, activeLang, modelQuality)
+				threadsOverride := 0
+				if (metricsEnabled || traceEnabled) && m.Threads != nil && *m.Threads > 0 {
+					threadsOverride = *m.Threads
+				}
+				if (metricsEnabled || traceEnabled) && m.StripFillers != nil {
+					stripFillers = *m.StripFillers
+				}
+				tr, err = engine.NewWithQualityAndThreads(*modelsDir, activeLang, modelQuality, threadsOverride)
 				if err != nil {
 					emit(msg{Type: "error", Text: err.Error()})
 					continue
