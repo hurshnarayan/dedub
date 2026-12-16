@@ -8,6 +8,7 @@
 package engine
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -75,6 +76,11 @@ type Transcriber struct {
 	sessionWords    []string
 	mergedVocab     atomic.Pointer[Vocabulary]
 	stripFillers    atomic.Bool
+	cleanupMode     atomic.Value
+	smartCleaner    *SmartCleaner
+	cleanupMu       sync.Mutex
+	cleanupCancel   context.CancelFunc
+	lastCleanup     atomic.Pointer[SmartCleanOutcome]
 	metrics         atomic.Pointer[metricsCollector]
 	lastRawText     string
 	activeSession   atomic.Bool
@@ -84,6 +90,7 @@ type Transcriber struct {
 	deepIdleTimeout time.Duration
 	idleTimer       *time.Timer
 	deepIdleTimer   *time.Timer
+	smartIdleTimer  *time.Timer
 	idleGen         uint64
 	warmWg          sync.WaitGroup
 	idleWg          sync.WaitGroup
@@ -192,9 +199,11 @@ func NewWithQualityAndThreads(modelsDir, language, qualityMode string, threadsOv
 		parakeet:        optionalOfflineModel{dir: ResolveParakeetDir(modelsDir, qualityMode, hw)},
 		qwen3:           optionalOfflineModel{dir: ResolveQwen3Dir(modelsDir, qualityMode, hw)},
 		qwen3Hi:         optionalOfflineModel{dir: ResolveQwen3HiDir(modelsDir, qualityMode, hw)},
+		smartCleaner:    NewSmartCleaner(modelsDir, hw.Threads),
 		idleTimeout:     lightIdle,
 		deepIdleTimeout: deepIdle,
 	}
+	t.cleanupMode.Store(CleanupModeDeterministic)
 	if err := t.warmOnlineForPack(language, t.autoLang.Allowed()); err != nil {
 		t.native.close()
 		return nil, err
@@ -779,6 +788,7 @@ func (t *Transcriber) Begin() {
 // resources. A decode already inside sherpa-onnx must return on its own.
 func (t *Transcriber) Cancel() {
 	t.activeSession.Store(false)
+	t.cancelActiveCleanup()
 	t.cancelIdleTimers()
 	if t.live != nil {
 		t.live.stopPending()
@@ -1225,6 +1235,71 @@ func (s *chunkSession) finish() []chunkResult {
 // SetStripFillers enables or disables verbal filler removal on commit.
 func (t *Transcriber) SetStripFillers(enabled bool) {
 	t.stripFillers.Store(enabled)
+}
+
+// SetCleanupMode sets the post-ASR cleanup mode ("deterministic", "smart_local", or "off").
+// Switching to "smart_local" prewarms the offline llama-server asynchronously when idle;
+// switching away unloads it to reclaim memory.
+func (t *Transcriber) SetCleanupMode(mode string) {
+	norm := NormalizeCleanupMode(mode)
+	t.cleanupMode.Store(norm)
+	if t.smartCleaner == nil {
+		return
+	}
+	if norm == CleanupModeSmartLocal {
+		if !t.activeSession.Load() && !t.stopPending.Load() && !t.closed.Load() {
+			t.smartCleaner.PrewarmAsync()
+		}
+	} else {
+		t.smartCleaner.Unload()
+	}
+}
+
+// CleanupMode returns the active post-ASR cleanup mode.
+func (t *Transcriber) CleanupMode() string {
+	if v, ok := t.cleanupMode.Load().(string); ok && v != "" {
+		return v
+	}
+	return CleanupModeDeterministic
+}
+
+// SmartCleanupAvailable reports whether offline experimental Smart Cleanup
+// runtime and GGUF checkpoint are available on disk.
+func (t *Transcriber) SmartCleanupAvailable() bool {
+	return t.smartCleaner != nil && t.smartCleaner.Available()
+}
+
+// SmartCleanupModel returns the resolved Smart Cleanup GGUF checkpoint label.
+func (t *Transcriber) SmartCleanupModel() string {
+	if t.smartCleaner == nil {
+		return ""
+	}
+	return t.smartCleaner.ModelLabel()
+}
+
+// LastCleanupOutcome returns the raw text and Smart Cleanup outcome from the most recent Stop().
+func (t *Transcriber) LastCleanupOutcome() (rawText string, outcome SmartCleanOutcome, ok bool) {
+	p := t.lastCleanup.Load()
+	if p == nil {
+		return "", SmartCleanOutcome{}, false
+	}
+	return t.lastRawText, *p, true
+}
+
+func (t *Transcriber) setActiveCleanupCancel(cancel context.CancelFunc) {
+	t.cleanupMu.Lock()
+	t.cleanupCancel = cancel
+	t.cleanupMu.Unlock()
+}
+
+func (t *Transcriber) cancelActiveCleanup() {
+	t.cleanupMu.Lock()
+	cancel := t.cleanupCancel
+	t.cleanupCancel = nil
+	t.cleanupMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 }
 
 // SetAllowedLanguages sets the subset of languages Auto mode is permitted to infer.
@@ -3146,15 +3221,52 @@ func (t *Transcriber) Stop() string {
 		t.sessionLang = norm
 	}
 
+	t.lastRawText = strings.TrimSpace(StripStageTags(text))
+	t.lastCleanup.Store(nil)
+	mode := t.CleanupMode()
 	var postStart time.Time
-	if m != nil {
-		t.lastRawText = text
-		postStart = time.Now()
+	postStart = time.Now()
+	var finalText string
+	var cleanRes SmartCleanOutcome
+	switch mode {
+	case CleanupModeOff:
+		finalText = t.lastRawText
+		cleanRes = SmartCleanOutcome{Text: finalText, Used: false}
+	case CleanupModeSmartLocal:
+		if t.lastRawText == "" {
+			finalText = ""
+			cleanRes = SmartCleanOutcome{Text: "", Used: false}
+		} else {
+			smartInput := t.lastRawText
+			if strings.EqualFold(NormalizeLanguageCode(resolvedLang), "hinglish") {
+				smartInput = strings.TrimSpace(TransliterateDevanagariToHinglish(NormalizeHindi(smartInput)))
+			}
+			cCtx, cCancel := context.WithCancel(context.Background())
+			t.setActiveCleanupCancel(cCancel)
+			var vocabWords []string
+			if v := t.mergedVocab.Load(); v != nil {
+				vocabWords = v.Words()
+			}
+			cleanRes = t.smartCleaner.Clean(cCtx, smartInput, resolvedLang, vocabWords, func() string {
+				return t.postProcessSegments(segs, text, buf, resolvedLang)
+			})
+			t.setActiveCleanupCancel(nil)
+			cancelled := cCtx.Err() != nil
+			cCancel()
+			if cancelled || t.closed.Load() {
+				return ""
+			}
+			finalText = cleanRes.Text
+		}
+	default:
+		finalText = t.postProcessSegments(segs, text, buf, resolvedLang)
+		cleanRes = SmartCleanOutcome{Text: finalText, Used: false}
 	}
-	finalText := t.postProcessSegments(segs, text, buf, resolvedLang)
+	t.lastCleanup.Store(&cleanRes)
 	if m != nil {
 		postProcessMS = msSince(postStart)
 		m.setStopTimings(len(buf), chunkDrainMS, previewJoinMS, assembleMS, postProcessMS, len(chunkResults), fellBack || t.sessionFell)
+		m.setCleanupOutcome(mode, cleanRes)
 		if m.trace {
 			m.recordTrace(TraceEvent{
 				Event:        "final",
@@ -3730,6 +3842,10 @@ func (t *Transcriber) cancelIdleTimers() {
 		t.deepIdleTimer.Stop()
 		t.deepIdleTimer = nil
 	}
+	if t.smartIdleTimer != nil {
+		t.smartIdleTimer.Stop()
+		t.smartIdleTimer = nil
+	}
 	t.idleMu.Unlock()
 }
 
@@ -3746,6 +3862,10 @@ func (t *Transcriber) scheduleIdleTimers() {
 		t.deepIdleTimer.Stop()
 		t.deepIdleTimer = nil
 	}
+	if t.smartIdleTimer != nil {
+		t.smartIdleTimer.Stop()
+		t.smartIdleTimer = nil
+	}
 	if t.closed.Load() || t.activeSession.Load() {
 		return
 	}
@@ -3753,12 +3873,29 @@ func (t *Transcriber) scheduleIdleTimers() {
 		t.idleTimer = time.AfterFunc(t.idleTimeout, func() {
 			t.unloadIdleIfGen(gen, false)
 		})
+		smartDelay := max(t.idleTimeout*2, 3*time.Minute)
+		if t.deepIdleTimeout > 0 && smartDelay > t.deepIdleTimeout {
+			smartDelay = t.deepIdleTimeout
+		}
+		t.smartIdleTimer = time.AfterFunc(smartDelay, func() {
+			t.unloadSmartCleanerIfGen(gen)
+		})
 	}
 	if t.deepIdleTimeout > 0 {
 		t.deepIdleTimer = time.AfterFunc(t.deepIdleTimeout, func() {
 			t.unloadIdleIfGen(gen, true)
 		})
 	}
+}
+
+func (t *Transcriber) unloadSmartCleanerIfGen(gen uint64) {
+	t.idleMu.Lock()
+	stale := t.closed.Load() || t.activeSession.Load() || gen != t.idleGen
+	t.idleMu.Unlock()
+	if stale || t.smartCleaner == nil {
+		return
+	}
+	t.smartCleaner.Unload()
 }
 
 func (t *Transcriber) schedulePressureUnload() {
@@ -3833,6 +3970,11 @@ func (t *Transcriber) UnloadIdle(deep bool) {
 			t.online = nil
 		}
 		t.onlineMu.Unlock()
+		if t.smartCleaner != nil {
+			t.smartCleaner.Unload()
+		}
+	} else if t.smartCleaner != nil && t.hw.TotalRAMBytes < 24*1024*1024*1024 {
+		t.smartCleaner.Unload()
 	}
 	if unloadedHeavy || deep {
 		releaseRuntimeMemoryToOS()
@@ -3860,6 +4002,9 @@ func (t *Transcriber) startAsyncWarm() {
 			return
 		}
 		t.warmPackModelsWithOptions(abort, true)
+		if !abort() && t.CleanupMode() == CleanupModeSmartLocal && t.smartCleaner != nil {
+			t.smartCleaner.PrewarmAsync()
+		}
 	}()
 }
 
@@ -3876,10 +4021,17 @@ func (t *Transcriber) Close() {
 		t.deepIdleTimer.Stop()
 		t.deepIdleTimer = nil
 	}
+	if t.smartIdleTimer != nil {
+		t.smartIdleTimer.Stop()
+		t.smartIdleTimer = nil
+	}
 	t.idleMu.Unlock()
 	t.Cancel()
 	t.warmWg.Wait()
 	t.idleWg.Wait()
+	if t.smartCleaner != nil {
+		t.smartCleaner.Close()
+	}
 	t.onlineMu.Lock()
 	if t.online != nil {
 		sherpa.DeleteOnlineRecognizer(t.online)

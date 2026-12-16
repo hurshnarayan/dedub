@@ -65,6 +65,7 @@ type RunOptions struct {
 	CancelProbe    bool
 	Threads        int
 	NoStripFillers   bool
+	CleanupMode      string
 	CancelProbeAudio string
 	launchPack       string
 	launchAllowed    []string
@@ -1202,6 +1203,7 @@ type coreWireMsg struct {
 	Language    string                 `json:"language,omitempty"`
 	Lang        string                 `json:"lang,omitempty"`
 	Mode        string                 `json:"mode,omitempty"`
+	CleanupMode string                 `json:"cleanupMode,omitempty"`
 	Model       string                 `json:"model,omitempty"`
 	Version     string                 `json:"version,omitempty"`
 	Enabled     *bool                  `json:"enabled,omitempty"`
@@ -1327,6 +1329,7 @@ func startCoreClient(ctx context.Context, opts RunOptions, policy ExecutionPolic
 	helloMsg := coreWireMsg{
 		Type:        "hello",
 		Mode:        qualityMode,
+		CleanupMode: opts.CleanupMode,
 		MetricsFlag: &metricsFlag,
 		TraceFlag:   &traceFlag,
 	}

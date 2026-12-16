@@ -11,12 +11,24 @@ import Foundation
 /// consecutive dictations cleanly.
 @MainActor
 enum TextInserter {
+    struct TargetSnapshot {
+        let pid: pid_t?
+        let focus: AccessibilityCaret.FocusSnapshot?
+        let revision: UInt64
+    }
+
     struct Outcome {
         let delivery: InsertionDelivery
         let insertedText: String
         let focus: AccessibilityCaret.FocusSnapshot?
         let selection: AccessibilityCaret.SelectionRange?
         let revision: UInt64
+    }
+
+    static func captureTarget(activity: InputActivity) -> TargetSnapshot {
+        let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let focus = AccessibilityCaret.captureFocus()
+        return TargetSnapshot(pid: pid, focus: focus, revision: activity.revision)
     }
 
     private static let transientTypes = [
@@ -45,15 +57,36 @@ enum TextInserter {
     static func insertWithOutcome(
         _ text: String,
         restoreClipboard: Bool,
-        activity: InputActivity
+        activity: InputActivity,
+        expectedTarget: TargetSnapshot? = nil
     ) async -> Outcome {
-        let revision = activity.revision
+        let revision = expectedTarget?.revision ?? activity.revision
         let app = NSWorkspace.shared.frontmostApplication
-        let pid = app?.processIdentifier
-        let focus = AccessibilityCaret.captureFocus()
+        let pid = expectedTarget?.pid ?? app?.processIdentifier
+        let focus = expectedTarget?.focus ?? AccessibilityCaret.captureFocus()
 
         func outcome(_ delivery: InsertionDelivery, _ prepared: String, selection: AccessibilityCaret.SelectionRange? = nil) -> Outcome {
             Outcome(delivery: delivery, insertedText: prepared, focus: focus, selection: selection, revision: revision)
+        }
+
+        func targetUnchanged() -> Bool {
+            InsertionDelivery.permitsDispatch(
+                targetPID: pid,
+                frontmostPID: AccessibilityCaret.frontmostPID(),
+                focusUnchanged: focus.map(AccessibilityCaret.isFocusedUnchanged) ?? true,
+                activityUnchanged: activity.revision == revision
+            )
+        }
+
+        // If focus or user input changed while transcription/cleanup was running,
+        // copy cleanly to clipboard instead of pasting into a different window.
+        guard !Task.isCancelled else {
+            continuation.clear()
+            return outcome(.failed, text)
+        }
+        guard targetUnchanged() else {
+            continuation.clear()
+            return outcome(copy(text), text)
         }
 
         guard AXIsProcessTrusted() else { return outcome(copy(text), text) }
@@ -66,18 +99,9 @@ enum TextInserter {
             }
         }
 
-        func targetUnchanged() -> Bool {
-            InsertionDelivery.permitsDispatch(
-                targetPID: pid,
-                frontmostPID: AccessibilityCaret.frontmostPID(),
-                focusUnchanged: focus.map(AccessibilityCaret.isFocusedUnchanged) ?? true,
-                activityUnchanged: activity.revision == revision
-            )
-        }
-
         guard !Task.isCancelled, targetUnchanged() else {
             continuation.clear()
-            return outcome(.failed, text)
+            return outcome(copy(text), text)
         }
         guard ready, modifiersClear(), AXIsProcessTrusted() else { return outcome(copy(text), text) }
 

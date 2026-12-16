@@ -1,4 +1,5 @@
 import AppKit
+import DedubKit
 import ServiceManagement
 import SwiftUI
 
@@ -34,6 +35,7 @@ private enum ActivePopover: Hashable {
     case myLanguages
     case modelQuality
     case microphone
+    case cleanupEngine
 }
 
 private enum Palette {
@@ -189,6 +191,7 @@ struct SettingsView: View {
         case .myLanguages: return 260
         case .modelQuality: return 290
         case .microphone: return 290
+        case .cleanupEngine: return 320
         }
     }
 
@@ -291,6 +294,24 @@ struct SettingsView: View {
                             closePopover()
                         }
                     }
+                }
+            }
+        case .cleanupEngine:
+            GlassPopoverShell(width: 320) {
+                ForEach(CleanupEngine.allCases) { engine in
+                    let disabled = (engine == .smartLocal && !core.smartCleanupAvailable) ||
+                        (engine == .appleIntelligence && !core.appleCleanupAvailable)
+                    PopoverRow(
+                        title: engine.title,
+                        subtitle: engine.subtitle,
+                        selected: core.cleanupEngine == engine
+                    ) {
+                        if !disabled {
+                            core.setCleanupEngine(engine)
+                            closePopover()
+                        }
+                    }
+                    .opacity(disabled ? 0.45 : 1.0)
                 }
             }
         }
@@ -405,7 +426,11 @@ struct SettingsView: View {
                                 onOpenVocabulary: openVocabulary
                             )
                         case .output:
-                            OutputPane(onOpenVocabulary: openVocabulary)
+                            OutputPane(
+                                activePopover: popoverShown ? activePopover : nil,
+                                onTogglePopover: togglePopover,
+                                onOpenVocabulary: openVocabulary
+                            )
                         case .history:
                             EmptyView()
                         case .packs:
@@ -963,6 +988,8 @@ private struct CleanTextEditor: NSViewRepresentable {
 
 private struct OutputPane: View {
     @EnvironmentObject var core: CoreBridge
+    let activePopover: ActivePopover?
+    let onTogglePopover: (ActivePopover) -> Void
     let onOpenVocabulary: () -> Void
     @State private var trialInput = "um tell de dub about stormy seas, uh"
 
@@ -997,9 +1024,35 @@ private struct OutputPane: View {
                     SettingsRow(
                         icon: "eraser",
                         title: "Clean up what I say",
-                        description: "Removes ums, uhs, and verbal pauses automatically"
+                        description: core.cleanupEnabled
+                            ? "Active mode: \(core.cleanupEngine.title)"
+                            : "Cleanup is off; raw speech recognition output is delivered unchanged"
                     ) {
-                        CapsuleSwitch(isOn: $core.stripFillersEnabled)
+                        CapsuleSwitch(isOn: $core.cleanupEnabled)
+                    }
+                    CardDivider()
+                    SettingsRow(
+                        icon: "wand.and.stars",
+                        title: "Cleanup mode",
+                        description: core.cleanupEngine.subtitle
+                    ) {
+                        ValueDisclosureButton(
+                            text: core.cleanupEngine.title,
+                            hiddenWhileOpen: activePopover == .cleanupEngine
+                        ) {
+                            onTogglePopover(.cleanupEngine)
+                        }
+                        .anchorFrame(for: .cleanupEngine)
+                    }
+                    if core.cleanupEngine == .deterministic || core.cleanupEngine == .appleIntelligence {
+                        CardDivider()
+                        SettingsRow(
+                            icon: "text.badge.minus",
+                            title: "Remove filler words",
+                            description: "Strips ums, uhs, and verbal pauses in deterministic cleanup"
+                        ) {
+                            CapsuleSwitch(isOn: $core.stripFillersEnabled)
+                        }
                     }
                     CardDivider()
                     SettingsRow(
@@ -1580,7 +1633,9 @@ private struct LabsPane: View {
     let tab: LabsTab
 
     private var anyLabOn: Bool {
-        core.cursorHaloEnabled || core.quietMicBoostEnabled || core.screenVocabularyEnabled || core.appleCleanupEnabled || core.learnCorrectionsEnabled
+        core.cursorHaloEnabled || core.quietMicBoostEnabled || core.screenVocabularyEnabled ||
+            core.smartCleanupEnabled || core.appleCleanupEnabled || core.learnCorrectionsEnabled ||
+            core.cleanupDiagnosticsEnabled
     }
 
     var body: some View {
@@ -1659,17 +1714,69 @@ private struct LabsPane: View {
                                 CapsuleSwitch(isOn: $core.learnCorrectionsEnabled)
                             }
                         }
-                        if tab == .discover || ((core.cursorHaloEnabled || core.quietMicBoostEnabled || core.screenVocabularyEnabled || core.learnCorrectionsEnabled) && core.appleCleanupEnabled) {
+                        if tab == .discover || ((core.cursorHaloEnabled || core.quietMicBoostEnabled || core.screenVocabularyEnabled || core.learnCorrectionsEnabled) && core.smartCleanupEnabled) {
+                            CardDivider()
+                        }
+                        if tab == .discover || core.smartCleanupEnabled {
+                            SettingsRow(
+                                icon: "sparkles.rectangle.stack",
+                                title: "Experimental Smart Cleanup (Offline 2B)",
+                                description: core.smartCleanupDescription
+                            ) {
+                                CapsuleSwitch(isOn: $core.smartCleanupEnabled)
+                                    .disabled(!core.smartCleanupAvailable && !core.smartCleanupEnabled)
+                            }
+                        }
+                        if tab == .discover || ((core.cursorHaloEnabled || core.quietMicBoostEnabled || core.screenVocabularyEnabled || core.learnCorrectionsEnabled || core.smartCleanupEnabled) && core.appleCleanupEnabled) {
                             CardDivider()
                         }
                         if tab == .discover || core.appleCleanupEnabled {
                             SettingsRow(
                                 icon: "apple.intelligence",
                                 title: "Clean up with Apple Intelligence",
-                                description: core.appleCleanupDescription
+                                description: core.smartCleanupEnabled
+                                    ? "Disabled while Experimental Smart Cleanup is active (cannot run simultaneously)"
+                                    : core.appleCleanupDescription
                             ) {
                                 CapsuleSwitch(isOn: $core.appleCleanupEnabled)
                                     .disabled(!core.appleCleanupAvailable && !core.appleCleanupEnabled)
+                            }
+                        }
+                        if tab == .discover || ((core.cursorHaloEnabled || core.quietMicBoostEnabled || core.screenVocabularyEnabled || core.learnCorrectionsEnabled || core.smartCleanupEnabled || core.appleCleanupEnabled) && core.cleanupDiagnosticsEnabled) {
+                            CardDivider()
+                        }
+                        if tab == .discover || core.cleanupDiagnosticsEnabled {
+                            VStack(spacing: 0) {
+                                SettingsRow(
+                                    icon: "doc.text.magnifyingglass",
+                                    title: "Local cleanup comparison log",
+                                    description: "Opt-in local-only JSONL comparing raw speech, generated cleanup, and delivered text (never uploaded)"
+                                ) {
+                                    CapsuleSwitch(isOn: $core.cleanupDiagnosticsEnabled)
+                                }
+                                if core.cleanupDiagnosticsEnabled {
+                                    HStack(spacing: 8) {
+                                        Text(CleanupDiagnosticLog.resolvedLogURL().path)
+                                            .font(.system(size: 11, design: .monospaced))
+                                            .foregroundStyle(Palette.textMuted)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                        Spacer()
+                                        GlassActionButton("Reveal") {
+                                            let url = CleanupDiagnosticLog.resolvedLogURL()
+                                            if FileManager.default.fileExists(atPath: url.path) {
+                                                NSWorkspace.shared.activateFileViewerSelecting([url])
+                                            } else {
+                                                NSWorkspace.shared.open(url.deletingLastPathComponent())
+                                            }
+                                        }
+                                        GlassActionButton("Clear") {
+                                            CleanupDiagnosticLog.clear()
+                                        }
+                                    }
+                                    .padding(.horizontal, 16)
+                                    .padding(.bottom, 12)
+                                }
                             }
                         }
                     }

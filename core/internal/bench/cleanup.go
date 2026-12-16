@@ -2,6 +2,7 @@ package bench
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -451,6 +453,49 @@ func (p *goDeterministicProvider) Clean(req CleanupEvalRequest) CleanupEvalRespo
 func (p *goDeterministicProvider) PeakChildRSSMiB() float64 { return 0 }
 func (p *goDeterministicProvider) Close() error             { return nil }
 
+type smartLocalProvider struct {
+	cleaner *engine.SmartCleaner
+	peakRSS float64
+}
+
+func newSmartLocalProvider(modelsDir string) (*smartLocalProvider, error) {
+	cleaner := engine.NewSmartCleaner(modelsDir, 6)
+	if !cleaner.Available() {
+		return nil, errors.New("smart-local provider requires available llama-server binary and GGUF cleanup model")
+	}
+	return &smartLocalProvider{cleaner: cleaner}, nil
+}
+
+func (p *smartLocalProvider) Clean(req CleanupEvalRequest) CleanupEvalResponse {
+	out, latencyMS, err := p.cleaner.InferRaw(context.Background(), req.Text, req.Vocab)
+	if pid := p.cleaner.ServerPID(); pid > 0 {
+		if b, psErr := exec.Command("ps", "-o", "rss=", "-p", strconv.Itoa(pid)).Output(); psErr == nil {
+			if kib, parseErr := strconv.ParseFloat(strings.TrimSpace(string(b)), 64); parseErr == nil {
+				mib := kib / 1024.0
+				if mib > p.peakRSS {
+					p.peakRSS = mib
+				}
+			}
+		}
+	}
+	resp := CleanupEvalResponse{
+		Text:      out,
+		LatencyMS: latencyMS,
+	}
+	if err != nil {
+		resp.Error = err.Error()
+		resp.Fallback = true
+	}
+	return resp
+}
+
+func (p *smartLocalProvider) PeakChildRSSMiB() float64 { return p.peakRSS }
+
+func (p *smartLocalProvider) Close() error {
+	p.cleaner.Close()
+	return nil
+}
+
 type stdioCleanupProvider struct {
 	cmd     *exec.Cmd
 	stdin   io.WriteCloser
@@ -591,6 +636,17 @@ func RunCleanupBenchmark(opts CleanupRunOptions) (*CleanupRunSummary, error) {
 	case "", "go-deterministic":
 		opts.ProviderID = "go-deterministic"
 		prov = &goDeterministicProvider{stripFillers: opts.StripFillers}
+	case "smart-local", "smart_local":
+		sp, spErr := newSmartLocalProvider(filepath.Join(opts.RepoRoot, "models"))
+		if spErr != nil {
+			return nil, spErr
+		}
+		if lbl := sp.cleaner.ModelLabel(); lbl != "" {
+			opts.ProviderID = "smart-local-" + lbl
+		} else {
+			opts.ProviderID = "smart-local"
+		}
+		prov = sp
 	case "stdio-json":
 		if strings.TrimSpace(opts.ProviderCmd) == "" {
 			return nil, errors.New("stdio-json provider requires --provider-cmd")

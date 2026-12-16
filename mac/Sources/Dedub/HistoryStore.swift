@@ -65,6 +65,37 @@ enum SpokenLanguageCatalog {
     }
 }
 
+enum CleanupEngine: String, CaseIterable, Identifiable {
+    case deterministic = "deterministic"
+    case smartLocal = "smart_local"
+    case appleIntelligence = "apple_intelligence"
+    case off = "off"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .deterministic: return "Standard (Deterministic)"
+        case .smartLocal: return "Smart Cleanup (Experimental)"
+        case .appleIntelligence: return "Apple Intelligence"
+        case .off: return "Off (Raw transcript)"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .deterministic:
+            return "Conservative rule-based formatting, ITN, and filler cleanup (default)"
+        case .smartLocal:
+            return "Offline 2B GGUF model with semantic validation and deterministic fallback"
+        case .appleIntelligence:
+            return "Built-in macOS on-device polish (English, Spanish, Portuguese only)"
+        case .off:
+            return "Delivers raw speech recognition output with no cleanup applied"
+        }
+    }
+}
+
 enum ShortcutMode: String, CaseIterable, Identifiable {
     case toggle = "toggle"
     case hold = "hold"

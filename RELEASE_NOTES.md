@@ -6,6 +6,13 @@ Plain-English product updates for Dedub users. All performance and memory figure
 
 ## [Unreleased]
 
+### Highlights (`feature/intelligent-cleanup`, experimental opt-in preparation)
+
+- **Experimental offline Smart Cleanup option for daily evaluation (opt-in only):** Added an optional local rewriting mode inside Settings alongside existing conservative cleanup and raw transcription options, keeping all inference strictly offline on your Mac without Python dependencies or cloud calls. Existing default behavior remains unchanged while real-world feedback is gathered.
+- **Stronger accuracy safeguards for numbers, negations, questions, and focus:** Semantic safety checks verify spoken numbers across English, Hindi, and Hinglish, preserve clause-local negations and conditions, avoid collapsing multiple questions or answering dictated questions, snapshot the target window focus before rewriting so text never inserts into the wrong window, and fall back faithfully when generated wording is unsafe.
+- **Verified speech recognition speed preserved:** Controlled cross-language testing confirmed that speech recognition latency and accuracy match prior baselines when cleanup is idle or disabled, with sequential post-dictation cleanup avoiding GPU/CPU interference during active speech decoding and holding cleanup memory flat across repeated sessions.
+- **Separate experimental app bundle:** Experimental builds package as a separate application alongside standard Dedub so daily testing never overwrites your installed app, paired with an optional, strictly local comparison log under Application Support when explicitly turned on in Settings.
+
 ### Highlights (`feature/model-efficiency`, stabilized atop `473a50a`)
 
 - **Sub-1 second English startup, fast finalization, and ~2 GiB active core memory:** Fixed English launches in 0.88 to 0.92 seconds (down from 1.79 seconds, ~48% to 51% faster), finalizes in 74.1 ms fixed median (69.7 ms hardware qualification, 113.4 ms pooled release median vs 112.3 ms on `v0.10.0`), and uses 1,945.6 to 2,048.0 MiB (1.90 to 2.00 GiB / 2.04 to 2.15 GB) of active speech-core memory (down from 3,481.6 MiB / 3.40 GiB / 3.65 GB, ~41% to 44% lower), or approximately 1.97 to 2.07 GiB (2.11 to 2.22 GB) including the 70.5 MiB menu-bar app shell, with 0.90% release error rate.

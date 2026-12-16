@@ -46,7 +46,10 @@ private struct CoreCommand: Encodable {
     let languages: [String]?
     let language: String?
     let mode: String?
+    let cleanupMode: String?
     let enabled: Bool?
+    let diagnostics: Bool?
+    let metrics: Bool?
 
     init(
         type: String,
@@ -56,7 +59,10 @@ private struct CoreCommand: Encodable {
         languages: [String]? = nil,
         language: String? = nil,
         mode: String? = nil,
-        enabled: Bool? = nil
+        cleanupMode: String? = nil,
+        enabled: Bool? = nil,
+        diagnostics: Bool? = nil,
+        metrics: Bool? = nil
     ) {
         self.type = type
         self.sampleRate = sampleRate
@@ -65,7 +71,10 @@ private struct CoreCommand: Encodable {
         self.languages = languages
         self.language = language
         self.mode = mode
+        self.cleanupMode = cleanupMode
         self.enabled = enabled
+        self.diagnostics = diagnostics
+        self.metrics = metrics
     }
 }
 
@@ -78,12 +87,41 @@ struct CoreHardwareInfo: Decodable {
     let modelProfile: String?
 }
 
+struct CoreCleanupOutcome: Decodable {
+    let generatedText: String?
+    let model: String?
+    let latencyMs: Double?
+    let used: Bool?
+    let fallback: Bool?
+    let rejectReasons: [String]?
+    let error: String?
+}
+
+struct CoreSessionMetrics: Decodable {
+    let chunkDrainMs: Double?
+    let previewJoinMs: Double?
+    let assembleMs: Double?
+    let postProcessMs: Double?
+    let cleanupMode: String?
+    let cleanupModel: String?
+    let cleanupMs: Double?
+    let cleanupUsed: Bool?
+    let cleanupFallback: Bool?
+    let cleanupRejectReasons: [String]?
+}
+
 struct CoreMessage: Decodable {
     let type: String
     let text: String?
+    let rawText: String?
     let language: String?
     let lang: String?
     let model: String?
+    let cleanupMode: String?
+    let smartCleanupAvailable: Bool?
+    let smartCleanupModel: String?
+    let cleanup: CoreCleanupOutcome?
+    let metricsData: CoreSessionMetrics?
     let hardware: CoreHardwareInfo?
     let version: String?
 }
@@ -150,9 +188,23 @@ final class CoreBridge: NSObject, ObservableObject {
     @Published var screenVocabularyEnabled: Bool {
         didSet { UserDefaults.standard.set(screenVocabularyEnabled, forKey: Self.screenVocabKey) }
     }
-    @Published var appleCleanupEnabled: Bool {
-        didSet { UserDefaults.standard.set(appleCleanupEnabled, forKey: Self.appleCleanupKey) }
+    @Published private(set) var cleanupEngine: CleanupEngine {
+        didSet {
+            UserDefaults.standard.set(cleanupEngine.rawValue, forKey: Self.cleanupEngineKey)
+            UserDefaults.standard.set(cleanupEngine == .appleIntelligence, forKey: Self.appleCleanupKey)
+        }
     }
+    @Published var cleanupDiagnosticsEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(cleanupDiagnosticsEnabled, forKey: Self.cleanupDiagnosticsKey)
+            if coreReady {
+                send(CoreCommand(type: "diagnostics", enabled: cleanupDiagnosticsEnabled))
+                send(CoreCommand(type: "hello", diagnostics: cleanupDiagnosticsEnabled, metrics: cleanupDiagnosticsEnabled))
+            }
+        }
+    }
+    @Published private(set) var smartCleanupAvailable = false
+    @Published private(set) var smartCleanupModel = ""
     @Published var learnCorrectionsEnabled: Bool {
         didSet {
             UserDefaults.standard.set(learnCorrectionsEnabled, forKey: Self.learnCorrectionsKey)
@@ -185,6 +237,8 @@ final class CoreBridge: NSObject, ObservableObject {
     private static let quietMicBoostKey = "dedub.quietMicBoost"
     private static let screenVocabKey = "dedub.screenVocabulary"
     private static let appleCleanupKey = "dedub.appleCleanup"
+    private static let cleanupEngineKey = "dedub.cleanupEngine"
+    private static let cleanupDiagnosticsKey = "dedub.cleanupDiagnostics"
     private static let learnCorrectionsKey = "dedub.learnCorrections"
     private static let supportedLanguages: [LanguagePackOption] = [
         LanguagePackOption(code: "auto", label: "Auto (Detect)"),
@@ -228,6 +282,7 @@ final class CoreBridge: NSObject, ObservableObject {
     private var cancellables = Set<AnyCancellable>()
 
     private var outputTask: Task<Void, Never>?
+    private var pendingTarget: TextInserter.TargetSnapshot?
     private var benchSession: DesktopBenchSession?
     private let capture = AudioCapture()
     private var captureReady = false
@@ -259,7 +314,15 @@ final class CoreBridge: NSObject, ObservableObject {
         self.overlayPillEnabled = ud.object(forKey: Self.overlayPillKey) as? Bool ?? true
         self.quietMicBoostEnabled = ud.object(forKey: Self.quietMicBoostKey) as? Bool ?? false
         self.screenVocabularyEnabled = ud.object(forKey: Self.screenVocabKey) as? Bool ?? true
-        self.appleCleanupEnabled = ud.object(forKey: Self.appleCleanupKey) as? Bool ?? false
+        if let rawEngine = ud.string(forKey: Self.cleanupEngineKey),
+           let parsedEngine = CleanupEngine(rawValue: rawEngine) {
+            self.cleanupEngine = parsedEngine
+        } else if ud.object(forKey: Self.appleCleanupKey) as? Bool ?? false {
+            self.cleanupEngine = .appleIntelligence
+        } else {
+            self.cleanupEngine = .deterministic
+        }
+        self.cleanupDiagnosticsEnabled = ud.object(forKey: Self.cleanupDiagnosticsKey) as? Bool ?? false
         self.learnCorrectionsEnabled = ud.object(forKey: Self.learnCorrectionsKey) as? Bool ?? true
         super.init()
         permissions.objectWillChange
@@ -310,6 +373,64 @@ final class CoreBridge: NSObject, ObservableObject {
         AppleCleaner.checkAvailability().statusMessage
     }
 
+    var smartCleanupEnabled: Bool {
+        get { cleanupEngine == .smartLocal }
+        set { setCleanupEngine(newValue ? .smartLocal : .deterministic) }
+    }
+
+    var appleCleanupEnabled: Bool {
+        get { cleanupEngine == .appleIntelligence }
+        set { setCleanupEngine(newValue ? .appleIntelligence : .deterministic) }
+    }
+
+    var cleanupEnabled: Bool {
+        get { cleanupEngine != .off }
+        set { setCleanupEngine(newValue ? .deterministic : .off) }
+    }
+
+    var coreCleanupModeString: String {
+        switch cleanupEngine {
+        case .smartLocal: return "smart_local"
+        case .off: return "off"
+        case .deterministic, .appleIntelligence: return "deterministic"
+        }
+    }
+
+    var smartCleanupDescription: String {
+        if !smartCleanupAvailable {
+            return "Offline 2B GGUF model or llama-server not found in bundle"
+        }
+        let label = smartCleanupModel.isEmpty ? "2B GGUF" : smartCleanupModel
+        return "Experimental offline cleanup (\(label)) with semantic validation and fallback"
+    }
+
+    func setCleanupEngine(_ engine: CleanupEngine) {
+        if engine == .appleIntelligence && !appleCleanupAvailable && cleanupEngine != .appleIntelligence {
+            return
+        }
+        cleanupEngine = engine
+        if coreReady {
+            send(CoreCommand(type: "cleanup_mode", cleanupMode: coreCleanupModeString))
+        }
+    }
+
+    func cancelDictation() {
+        outputTask?.cancel()
+        outputTask = nil
+        pendingTarget = nil
+        benchSession = nil
+        stoppingTail = false
+        if state == .recording || state == .transcribing {
+            send(CoreCommand(type: "cancel"))
+        }
+        capture.stop()
+        recording = nil
+        liveText = ""
+        stateToken += 1
+        state = .hidden
+        halo.hide(now: true)
+    }
+
     func toggle() {
         switch state {
         case .hidden, .completed, .failed:
@@ -343,6 +464,9 @@ final class CoreBridge: NSObject, ObservableObject {
             return
         }
 
+        outputTask?.cancel()
+        outputTask = nil
+        pendingTarget = nil
         stateToken += 1
         stoppingTail = false
         lastError = nil
@@ -380,6 +504,7 @@ final class CoreBridge: NSObject, ObservableObject {
     func stop() {
         guard state == .recording, !stoppingTail else { return }
         stoppingTail = true
+        pendingTarget = TextInserter.captureTarget(activity: inputActivity)
         benchSession?.markStopRequested()
         let token = stateToken
         if cursorHaloEnabled {
@@ -465,7 +590,13 @@ final class CoreBridge: NSObject, ObservableObject {
             lastError = nil
             status = "loading models…"
             send(CoreCommand(type: "allowed_languages", languages: allowedLanguages))
-            send(CoreCommand(type: "hello", mode: modelQualityMode.rawValue))
+            send(CoreCommand(
+                type: "hello",
+                mode: modelQualityMode.rawValue,
+                cleanupMode: coreCleanupModeString,
+                diagnostics: cleanupDiagnosticsEnabled,
+                metrics: cleanupDiagnosticsEnabled
+            ))
         } catch {
             lastError = "Failed to start core: \(error.localizedDescription)"
             status = "core failed to start"
@@ -543,6 +674,8 @@ final class CoreBridge: NSObject, ObservableObject {
                 lastError = nil
                 if let v = m.version, !v.isEmpty { coreVersion = v }
                 if let mod = m.model, !mod.isEmpty { activeModelName = mod }
+                if let avail = m.smartCleanupAvailable { smartCleanupAvailable = avail }
+                if let sm = m.smartCleanupModel { smartCleanupModel = sm }
                 if let hw = m.hardware {
                     let gb = hw.totalRamBytes.map { Int(round(Double($0) / 1_073_741_824.0)) } ?? 0
                     let tier = hw.tier ?? "auto"
@@ -565,6 +698,8 @@ final class CoreBridge: NSObject, ObservableObject {
                         send(CoreCommand(type: "vocab", words: customVocabulary))
                     }
                     send(CoreCommand(type: "fillers", enabled: stripFillersEnabled))
+                    send(CoreCommand(type: "cleanup_mode", cleanupMode: coreCleanupModeString))
+                    send(CoreCommand(type: "diagnostics", enabled: cleanupDiagnosticsEnabled))
                 }
             case "partial":
                 guard state == .recording else { continue }
@@ -581,6 +716,8 @@ final class CoreBridge: NSObject, ObservableObject {
                     ? lastDetectedLanguage
                     : selectedLanguage
                 let text = (m.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let targetSnap = pendingTarget
+                pendingTarget = nil
                 if text.isEmpty && (recordingSamples == 0 || recordingPeak < 0.00005) {
                     failWith("No audio from \(capture.deviceName)")
                 } else {
@@ -590,20 +727,70 @@ final class CoreBridge: NSObject, ObservableObject {
                     let tokenSnapshot = stateToken
                     let benchSnap = benchSession
                     benchSession = nil
+                    let smartUsed = m.cleanup?.used ?? false
+                    let smartFallback = m.cleanup?.fallback ?? false
+                    let smartMS = m.cleanup?.latencyMs
                     if let benchSnap {
                         let wc = text.split(whereSeparator: { $0.isWhitespace }).count
-                        benchSnap.markCoreFinalReceived(language: entryLanguage, wordCount: wc)
+                        benchSnap.markCoreFinalReceived(
+                            language: entryLanguage,
+                            wordCount: wc,
+                            cleanupMode: cleanupEngine.rawValue,
+                            smartCleanupUsed: smartUsed,
+                            smartCleanupFallback: smartFallback,
+                            smartCleanupMS: smartMS
+                        )
                     }
-                    let shouldClean = !text.isEmpty && appleCleanupEnabled &&
+                    let shouldAppleClean = !text.isEmpty && cleanupEngine == .appleIntelligence &&
                         AppleCleaner.supportsLanguage(entryLanguage) && AppleCleaner.checkAvailability() == .available
                     let vocabContext = customVocabulary + lastSessionVocabulary
+                    let rawTranscript = m.rawText ?? text
+                    let generatedCleanup = m.cleanup?.generatedText ?? (shouldAppleClean ? "" : text)
+                    let rejectReasons = m.cleanup?.rejectReasons ?? []
+                    let cleanupModeSnap = cleanupEngine.rawValue
+                    let diagEnabledSnap = cleanupDiagnosticsEnabled
+                    let reqLangSnap = selectedLanguage
+                    let modelSnap = m.cleanup?.model ?? smartCleanupModel
+                    let asrMSSnap = (m.metricsData?.chunkDrainMs ?? 0) + (m.metricsData?.previewJoinMs ?? 0) + (m.metricsData?.assembleMs ?? 0)
+                    let coreCleanMSSnap = m.cleanup?.latencyMs ?? m.metricsData?.cleanupMs ?? 0
                     outputTask = Task { @MainActor [weak self] in
-                        let cleaned = shouldClean
+                        let appleStart = DispatchTime.now().uptimeNanoseconds
+                        let cleaned = shouldAppleClean
                             ? await AppleCleaner.cleanIfAvailable(text, language: entryLanguage, vocabulary: vocabContext)
                             : text
-                        benchSnap?.markCleanupDone(used: shouldClean)
+                        let appleMS = shouldAppleClean
+                            ? Double(DispatchTime.now().uptimeNanoseconds - appleStart) / 1_000_000.0
+                            : 0
+                        benchSnap?.markCleanupDone(used: shouldAppleClean)
                         guard let self, self.stateToken == tokenSnapshot, !Task.isCancelled else { return }
-                        await self.finalizeDictationOutput(cleaned, language: entryLanguage, duration: duration, bench: benchSnap)
+                        let delivery = await self.finalizeDictationOutput(
+                            cleaned,
+                            language: entryLanguage,
+                            duration: duration,
+                            expectedTarget: targetSnap,
+                            bench: benchSnap
+                        )
+                        if diagEnabledSnap {
+                            let finalGenerated = shouldAppleClean ? cleaned : generatedCleanup
+                            let totalCleanupMS = shouldAppleClean ? appleMS : coreCleanMSSnap
+                            let diagEntry = CleanupDiagnosticLog.Entry(
+                                timestamp: ISO8601DateFormatter().string(from: Date()),
+                                requestedLanguage: reqLangSnap,
+                                detectedLanguage: entryLanguage,
+                                cleanupMode: cleanupModeSnap,
+                                model: shouldAppleClean ? "apple-foundation-models" : modelSnap,
+                                rawTranscription: rawTranscript,
+                                generatedCleanup: finalGenerated,
+                                deliveredText: cleaned,
+                                fallbackUsed: shouldAppleClean ? (cleaned == text) : smartFallback,
+                                rejectReasons: rejectReasons,
+                                asrMS: (asrMSSnap * 100.0).rounded() / 100.0,
+                                cleanupMS: (totalCleanupMS * 100.0).rounded() / 100.0,
+                                stopToDispatchMS: (asrMSSnap + totalCleanupMS).rounded(),
+                                delivery: delivery.rawValue
+                            )
+                            CleanupDiagnosticLog.record(diagEntry, enabled: diagEnabledSnap)
+                        }
                     }
                 }
             case "error":
@@ -999,11 +1186,18 @@ final class CoreBridge: NSObject, ObservableObject {
         }
     }
 
-    private func finalizeDictationOutput(_ text: String, language: String, duration: Double, bench: DesktopBenchSession? = nil) async {
+    @discardableResult
+    private func finalizeDictationOutput(
+        _ text: String,
+        language: String,
+        duration: Double,
+        expectedTarget: TextInserter.TargetSnapshot? = nil,
+        bench: DesktopBenchSession? = nil
+    ) async -> InsertionDelivery {
         guard !text.isEmpty else {
             bench?.finish(confirmed: false)
             completeOutput("")
-            return
+            return .failed
         }
         let id = UUID()
         let date = Date()
@@ -1013,7 +1207,8 @@ final class CoreBridge: NSObject, ObservableObject {
             let outcome = await TextInserter.insertWithOutcome(
                 text,
                 restoreClipboard: restoreClipboardEnabled,
-                activity: inputActivity
+                activity: inputActivity,
+                expectedTarget: expectedTarget
             )
             dispatched = outcome
             delivery = outcome.delivery
@@ -1022,7 +1217,7 @@ final class CoreBridge: NSObject, ObservableObject {
             delivery = TextInserter.copy(text)
         }
         bench?.markInsertionDispatched(delivery: delivery.rawValue)
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled else { return delivery }
 
         history.append(DictationEntry(
             id: id, date: date, language: language, durationSeconds: duration,
@@ -1041,7 +1236,7 @@ final class CoreBridge: NSObject, ObservableObject {
         correctionWatch.cancel()
         guard let dispatched, dispatched.delivery == .sentUnconfirmed else {
             bench?.finish(confirmed: delivery == .confirmed)
-            return
+            return delivery
         }
         if learnCorrectionsEnabled {
             correctionWatch.watch(
@@ -1063,6 +1258,7 @@ final class CoreBridge: NSObject, ObservableObject {
         if confirmed {
             history.confirmInsertion(id: id)
         }
+        return delivery
     }
 
     private func completeOutput(_ text: String) {

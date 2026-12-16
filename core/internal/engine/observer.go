@@ -75,18 +75,24 @@ type TraceEvent struct {
 // SessionMetrics captures optional per-utterance timing and model-usage
 // breakdown when metrics instrumentation is enabled.
 type SessionMetrics struct {
-	AudioSamples      int               `json:"audioSamples"`
-	VADTrimSamples    int               `json:"vadTrimSamples,omitempty"`
-	ChunkDrainMS      float64           `json:"chunkDrainMs"`
-	PreviewJoinMS     float64           `json:"previewJoinMs"`
-	AssembleMS        float64           `json:"assembleMs"`
-	PostProcessMS     float64           `json:"postProcessMs"`
-	ChunkCount        int               `json:"chunkCount"`
-	FallbackUsed      bool              `json:"fallbackUsed"`
-	TruncationWarning bool              `json:"truncationWarning,omitempty"`
-	ModelSequence     []string          `json:"modelSequence,omitempty"`
-	ModelCalls        []ModelCallMetric `json:"modelCalls,omitempty"`
-	Traces            []TraceEvent      `json:"traces,omitempty"`
+	AudioSamples         int               `json:"audioSamples"`
+	VADTrimSamples       int               `json:"vadTrimSamples,omitempty"`
+	ChunkDrainMS         float64           `json:"chunkDrainMs"`
+	PreviewJoinMS        float64           `json:"previewJoinMs"`
+	AssembleMS           float64           `json:"assembleMs"`
+	PostProcessMS        float64           `json:"postProcessMs"`
+	CleanupMode          string            `json:"cleanupMode,omitempty"`
+	CleanupModel         string            `json:"cleanupModel,omitempty"`
+	CleanupMS            float64           `json:"cleanupMs,omitempty"`
+	CleanupUsed          bool              `json:"cleanupUsed,omitempty"`
+	CleanupFallback      bool              `json:"cleanupFallback,omitempty"`
+	CleanupRejectReasons []string          `json:"cleanupRejectReasons,omitempty"`
+	ChunkCount           int               `json:"chunkCount"`
+	FallbackUsed         bool              `json:"fallbackUsed"`
+	TruncationWarning    bool              `json:"truncationWarning,omitempty"`
+	ModelSequence        []string          `json:"modelSequence,omitempty"`
+	ModelCalls           []ModelCallMetric `json:"modelCalls,omitempty"`
+	Traces               []TraceEvent      `json:"traces,omitempty"`
 }
 
 type metricsCollector struct {
@@ -160,6 +166,20 @@ func (m *metricsCollector) setStopTimings(samples int, chunkDrainMS, previewJoin
 	m.mu.Unlock()
 }
 
+func (m *metricsCollector) setCleanupOutcome(mode string, res SmartCleanOutcome) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.current.CleanupMode = mode
+	m.current.CleanupModel = res.Model
+	m.current.CleanupMS = res.LatencyMS
+	m.current.CleanupUsed = res.Used
+	m.current.CleanupFallback = res.Fallback
+	m.current.CleanupRejectReasons = append([]string(nil), res.RejectReasons...)
+	m.mu.Unlock()
+}
+
 func (m *metricsCollector) snapshot() SessionMetrics {
 	if m == nil {
 		return SessionMetrics{}
@@ -167,6 +187,7 @@ func (m *metricsCollector) snapshot() SessionMetrics {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	cp := m.current
+	cp.CleanupRejectReasons = append([]string(nil), m.current.CleanupRejectReasons...)
 	cp.ModelSequence = append([]string(nil), m.current.ModelSequence...)
 	cp.ModelCalls = append([]ModelCallMetric(nil), m.current.ModelCalls...)
 	cp.Traces = append([]TraceEvent(nil), m.current.Traces...)

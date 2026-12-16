@@ -17,6 +17,10 @@ public final class DesktopBenchSession {
         public let coreStopToFinalMS: Double
         public let appleCleanerUsed: Bool
         public let appleCleanupMS: Double
+        public let cleanupMode: String?
+        public let smartCleanupUsed: Bool?
+        public let smartCleanupFallback: Bool?
+        public let smartCleanupMS: Double?
         public let insertionDispatchMS: Double
         public let stopToDispatchMS: Double
         public let delivery: String
@@ -36,6 +40,10 @@ public final class DesktopBenchSession {
     private var coreFinalNS: UInt64?
     private var cleanupDoneNS: UInt64?
     private var appleCleanerUsed = false
+    private var cleanupMode: String?
+    private var smartCleanupUsed: Bool?
+    private var smartCleanupFallback: Bool?
+    private var smartCleanupMS: Double?
     private var dispatchDoneNS: UInt64?
     private var delivery = ""
     private var flushed = false
@@ -60,10 +68,21 @@ public final class DesktopBenchSession {
         coreStopSentNS = clockNS()
     }
 
-    public func markCoreFinalReceived(language: String, wordCount: Int) {
+    public func markCoreFinalReceived(
+        language: String,
+        wordCount: Int,
+        cleanupMode: String? = nil,
+        smartCleanupUsed: Bool? = nil,
+        smartCleanupFallback: Bool? = nil,
+        smartCleanupMS: Double? = nil
+    ) {
         coreFinalNS = clockNS()
         self.detectedLanguage = language
         self.wordCount = wordCount
+        self.cleanupMode = cleanupMode
+        self.smartCleanupUsed = smartCleanupUsed
+        self.smartCleanupFallback = smartCleanupFallback
+        self.smartCleanupMS = smartCleanupMS
     }
 
     public func markCleanupDone(used: Bool) {
@@ -109,6 +128,10 @@ public final class DesktopBenchSession {
             coreStopToFinalMS: msDelta(coreSent, coreFinal),
             appleCleanerUsed: appleCleanerUsed,
             appleCleanupMS: msDelta(coreFinal, cleanupDone),
+            cleanupMode: cleanupMode,
+            smartCleanupUsed: smartCleanupUsed,
+            smartCleanupFallback: smartCleanupFallback,
+            smartCleanupMS: smartCleanupMS,
             insertionDispatchMS: msDelta(cleanupDone, dispatchDone),
             stopToDispatchMS: msDelta(stopReq, dispatchDone),
             delivery: delivery,

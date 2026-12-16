@@ -38,29 +38,34 @@ type runtimeStats struct {
 }
 
 type msg struct {
-	Type        string                  `json:"type"`
-	PCM         []float32               `json:"pcm,omitempty"`
-	Text        string                  `json:"text,omitempty"`
-	RawText     string                  `json:"rawText,omitempty"`
-	SampleRate  int                     `json:"sampleRate,omitempty"`
-	Words       []string                `json:"words,omitempty"`
-	Languages   []string                `json:"languages,omitempty"`
-	Language    string                  `json:"language,omitempty"`
-	Lang        string                  `json:"lang,omitempty"`
-	Mode        string                  `json:"mode,omitempty"`
-	Model       string                  `json:"model,omitempty"`
-	Hardware    *engine.HardwareProfile `json:"hardware,omitempty"`
-	Version      string                  `json:"version,omitempty"`
-	Enabled      *bool                   `json:"enabled,omitempty"`
-	MetricsFlag  *bool                   `json:"metrics,omitempty"`
-	TraceFlag    *bool                   `json:"trace,omitempty"`
-	Threads      *int                    `json:"threads,omitempty"`
-	StripFillers *bool                   `json:"stripFillers,omitempty"`
-	StatsFlag    bool                    `json:"stats,omitempty"`
-	Build       *version.BuildInfo      `json:"build,omitempty"`
-	Config      *engine.ResolvedConfig  `json:"config,omitempty"`
-	Metrics     *engine.SessionMetrics  `json:"metricsData,omitempty"`
-	Stats       *runtimeStats           `json:"statsData,omitempty"`
+	Type                  string                    `json:"type"`
+	PCM                   []float32                 `json:"pcm,omitempty"`
+	Text                  string                    `json:"text,omitempty"`
+	RawText               string                    `json:"rawText,omitempty"`
+	SampleRate            int                       `json:"sampleRate,omitempty"`
+	Words                 []string                  `json:"words,omitempty"`
+	Languages             []string                  `json:"languages,omitempty"`
+	Language              string                    `json:"language,omitempty"`
+	Lang                  string                    `json:"lang,omitempty"`
+	Mode                  string                    `json:"mode,omitempty"`
+	CleanupMode           string                    `json:"cleanupMode,omitempty"`
+	Model                 string                    `json:"model,omitempty"`
+	SmartCleanupAvailable *bool                     `json:"smartCleanupAvailable,omitempty"`
+	SmartCleanupModel     string                    `json:"smartCleanupModel,omitempty"`
+	Cleanup               *engine.SmartCleanOutcome `json:"cleanup,omitempty"`
+	Hardware              *engine.HardwareProfile   `json:"hardware,omitempty"`
+	Version               string                    `json:"version,omitempty"`
+	Enabled               *bool                     `json:"enabled,omitempty"`
+	MetricsFlag           *bool                     `json:"metrics,omitempty"`
+	TraceFlag             *bool                     `json:"trace,omitempty"`
+	DiagnosticsFlag       *bool                     `json:"diagnostics,omitempty"`
+	Threads               *int                      `json:"threads,omitempty"`
+	StripFillers          *bool                     `json:"stripFillers,omitempty"`
+	StatsFlag             bool                      `json:"stats,omitempty"`
+	Build                 *version.BuildInfo        `json:"build,omitempty"`
+	Config                *engine.ResolvedConfig    `json:"config,omitempty"`
+	Metrics               *engine.SessionMetrics    `json:"metricsData,omitempty"`
+	Stats                 *runtimeStats             `json:"statsData,omitempty"`
 }
 
 func main() {
@@ -130,8 +135,10 @@ func main() {
 	lastPartialLang := ""
 	activeLang := *defaultLang
 	stripFillers := true
+	cleanupMode := engine.CleanupModeDeterministic
 	metricsEnabled := false
 	traceEnabled := false
+	diagnosticsEnabled := false
 	modelQuality := "auto"
 	var allowedLanguages []string
 	var packWords []string
@@ -139,12 +146,16 @@ func main() {
 
 	emitReady := func() {
 		hw := tr.Hardware()
+		smartAvail := tr.SmartCleanupAvailable()
 		outMsg := msg{
-			Type:     "ready",
-			Language: activeLang,
-			Model:    tr.ActiveModelName(),
-			Hardware: &hw,
-			Version:  version.Version,
+			Type:                  "ready",
+			Language:              activeLang,
+			Model:                 tr.ActiveModelName(),
+			CleanupMode:           tr.CleanupMode(),
+			SmartCleanupAvailable: &smartAvail,
+			SmartCleanupModel:     tr.SmartCleanupModel(),
+			Hardware:              &hw,
+			Version:               version.Version,
 		}
 		if metricsEnabled {
 			bi := version.Info()
@@ -206,6 +217,12 @@ func main() {
 			if m.MetricsFlag != nil {
 				metricsEnabled = *m.MetricsFlag || traceEnabled
 			}
+			if m.DiagnosticsFlag != nil {
+				diagnosticsEnabled = *m.DiagnosticsFlag
+			}
+			if m.CleanupMode != "" {
+				cleanupMode = engine.NormalizeCleanupMode(m.CleanupMode)
+			}
 			if tr == nil {
 				var err error
 				if m.Mode != "" {
@@ -227,11 +244,17 @@ func main() {
 				tr.SetMetricsEnabled(metricsEnabled)
 				tr.SetTraceEnabled(traceEnabled)
 				tr.SetStripFillers(stripFillers)
+				tr.SetCleanupMode(cleanupMode)
 				merged := append(append([]string(nil), packWords...), customWords...)
 				tr.SetVocabulary(merged)
-			} else if m.MetricsFlag != nil || m.TraceFlag != nil {
-				tr.SetMetricsEnabled(metricsEnabled)
-				tr.SetTraceEnabled(traceEnabled)
+			} else {
+				if m.MetricsFlag != nil || m.TraceFlag != nil {
+					tr.SetMetricsEnabled(metricsEnabled)
+					tr.SetTraceEnabled(traceEnabled)
+				}
+				if m.CleanupMode != "" {
+					tr.SetCleanupMode(cleanupMode)
+				}
 			}
 			emitReady()
 		case "fillers":
@@ -240,6 +263,20 @@ func main() {
 				if tr != nil {
 					tr.SetStripFillers(stripFillers)
 				}
+			}
+		case "cleanup_mode":
+			nextMode := m.CleanupMode
+			if nextMode == "" {
+				nextMode = m.Mode
+			}
+			cleanupMode = engine.NormalizeCleanupMode(nextMode)
+			if tr != nil {
+				tr.SetCleanupMode(cleanupMode)
+				emitReady()
+			}
+		case "diagnostics":
+			if m.Enabled != nil {
+				diagnosticsEnabled = *m.Enabled
 			}
 		case "allowed_languages":
 			if tr != nil {
@@ -323,7 +360,24 @@ func main() {
 			lastPartial = ""
 			lastPartialLang = ""
 			finalText := tr.Stop()
-			outMsg := msg{Type: "final", Text: finalText, Lang: tr.LastDetectedLanguage()}
+			outMsg := msg{
+				Type:        "final",
+				Text:        finalText,
+				Lang:        tr.LastDetectedLanguage(),
+				CleanupMode: tr.CleanupMode(),
+			}
+			if rawText, cleanOut, ok := tr.LastCleanupOutcome(); ok {
+				meta := cleanOut
+				meta.Text = ""
+				if !diagnosticsEnabled {
+					meta.GeneratedText = ""
+				} else {
+					outMsg.RawText = rawText
+				}
+				if cleanOut.Used || diagnosticsEnabled || tr.CleanupMode() != engine.CleanupModeDeterministic {
+					outMsg.Cleanup = &meta
+				}
+			}
 			if metricsEnabled {
 				if sm, raw, ok := tr.LastMetrics(); ok {
 					outMsg.RawText = raw

@@ -3,6 +3,8 @@ package bench
 import (
 	"path/filepath"
 	"testing"
+
+	"dedub/core/internal/engine"
 )
 
 func TestCleanupDatasetValidatesCleanly(t *testing.T) {
@@ -116,5 +118,29 @@ func TestScoreCleanupCaseInvariants(t *testing.T) {
 	badSum := ScoreCleanupCase(refCase, "The launch has been postponed to Monday. We'll have an update on Thursday.", CleanupEvalResponse{LatencyMS: 120})
 	if badSum.Acceptable || !badSum.UnwantedSummarization || badSum.FactRetentionRate >= 0.8 {
 		t.Fatalf("expected over-summarized output to fail with UnwantedSummarization, got %+v", badSum)
+	}
+}
+
+func TestValidateCleanupOutputZeroFalseRejectionsOnGroundTruth(t *testing.T) {
+	repoRoot, err := filepath.Abs(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases, err := LoadCleanupDataset(repoRoot)
+	if err != nil {
+		t.Fatalf("LoadCleanupDataset: %v", err)
+	}
+	var failed []string
+	for _, c := range cases {
+		res := engine.ValidateCleanupOutput(c.Input, c.ExpectedPrimary, c.Language)
+		if !res.Valid {
+			failed = append(failed, c.CaseID+" ("+c.Language+"): "+res.Reasons[0]+" | in="+c.Input+" | exp="+c.ExpectedPrimary)
+		}
+	}
+	if len(failed) > 0 {
+		for _, f := range failed {
+			t.Logf("FALSE REJECTION: %s", f)
+		}
+		t.Fatalf("%d/%d ground-truth expected_primary outputs failed ValidateCleanupOutput", len(failed), len(cases))
 	}
 }

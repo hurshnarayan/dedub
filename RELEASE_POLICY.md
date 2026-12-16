@@ -66,6 +66,7 @@ Distinguish clearly among **commit readiness**, **merge readiness**, and **produ
 8. Customer-facing claims are strictly supported by benchmark evidence.
 9. Outstanding limitations are documented honestly.
 10. Both `CHANGELOG.md` and `RELEASE_NOTES.md` are up to date.
+11. Permanent non-regression checks pass against approved comparable baselines (`benchmarks/policies/non_regression.json`, max 5% median ASR latency regression tolerance on comparable repeated runs alongside absolute latency review, zero unexplained ASR accuracy loss, zero critical semantic failures across numbers, negations, conditions, deadlines, identifiers, and QA non-answering, and separate baselines for raw ASR, standalone cleanup, integrated end-to-end latency, idle memory, active memory, and soak stability). Smart Cleanup cannot become the default until >= 95% overall cleanup acceptance and >= 98% self-correction accuracy are verified.
 
 ## 6. Metric integrity
 

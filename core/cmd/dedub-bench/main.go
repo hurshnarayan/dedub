@@ -161,6 +161,7 @@ func cmdRun(repoRoot, localRoot string, args []string) error {
 	cancelProbe := fs.Bool("cancel-probe", false, "also run start -> audio -> cancel -> silence protocol leak check")
 	threads := fs.Int("threads", 0, "benchmark-only inference thread override (0 = auto hardware policy)")
 	noStripFillers := fs.Bool("no-strip-fillers", false, "ablation: disable filler-word removal during benchmark")
+	cleanupMode := fs.String("cleanup-mode", "", "optional cleanup mode override: off, deterministic, smart_local")
 	_ = fs.Parse(args)
 
 	shardIdx, shardTotal, err := parseShardFlag(*shard)
@@ -214,6 +215,7 @@ func cmdRun(repoRoot, localRoot string, args []string) error {
 		CancelProbe:    *cancelProbe,
 		Threads:        *threads,
 		NoStripFillers: *noStripFillers,
+		CleanupMode:    *cleanupMode,
 	}
 
 	if *dryRun {

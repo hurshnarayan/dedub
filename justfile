@@ -260,6 +260,95 @@ bundle: core models
 	codesign --force --deep --sign "$SIGN_ID" "$APP_DIR"
 	echo "Built $APP_DIR (signed: $SIGN_ID)"
 
+# Build a standalone experimental macOS app bundle at dist/DedubExperimental.app
+# containing offline Smart Cleanup (llama-server + v4b-2b-r16-c900-Q5_K_M.gguf)
+# without touching dist/Dedub.app or /Applications/Dedub.app.
+bundle-experimental: core models
+	#!/usr/bin/env bash
+	set -euo pipefail
+	LLAMA_BIN_DIR="benchmarks/local/cleanup-models/bin/llama-b13345"
+	CLEANUP_GGUF="${DEDUB_EXPERIMENTAL_CLEANUP_MODEL:-benchmarks/local/training/runs/v4b-2b-r16/eval_900/v4b-2b-r16-c900-Q5_K_M.gguf}"
+	if [ ! -x "$LLAMA_BIN_DIR/llama-server" ]; then
+		echo "error: missing $LLAMA_BIN_DIR/llama-server" >&2
+		exit 1
+	fi
+	if [ ! -f "$CLEANUP_GGUF" ]; then
+		echo "error: missing cleanup checkpoint $CLEANUP_GGUF" >&2
+		exit 1
+	fi
+	swift build --package-path mac -c release
+	APP_DIR="dist/DedubExperimental.app"
+	CONTENTS="$APP_DIR/Contents"
+	BIN_DIR="$(swift build --package-path mac -c release --show-bin-path)"
+	SHERPA_MOD="$(cd core && go list -m -f '{{{{.Dir}}' github.com/k2-fsa/sherpa-onnx-go-macos/v2)"
+	SHERPA_LIB="$(find "$SHERPA_MOD" -name "libsherpa-onnx-c-api.dylib" | head -n 1 | xargs dirname)"
+	rm -rf "$APP_DIR"
+	mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Frameworks" "$CONTENTS/Helpers" "$CONTENTS/Resources"
+	cp "$BIN_DIR/Dedub" "$CONTENTS/MacOS/Dedub"
+	cp "{{CORE_BIN}}" "$CONTENTS/MacOS/{{CORE_BIN}}"
+	chmod 755 "$CONTENTS/MacOS/Dedub" "$CONTENTS/MacOS/{{CORE_BIN}}"
+	cp "$SHERPA_LIB/libsherpa-onnx-c-api.dylib" "$CONTENTS/Frameworks/"
+	cp "$SHERPA_LIB/libonnxruntime.dylib" "$CONTENTS/Frameworks/"
+	chmod 644 "$CONTENTS/Frameworks/"*.dylib
+	install_name_tool -add_rpath "@executable_path/../Frameworks" "$CONTENTS/MacOS/{{CORE_BIN}}"
+	cp "$LLAMA_BIN_DIR/llama-server" "$CONTENTS/Helpers/llama-server"
+	cp -a "$LLAMA_BIN_DIR/"*.dylib "$CONTENTS/Helpers/"
+	chmod 755 "$CONTENTS/Helpers/llama-server"
+	chmod 644 "$CONTENTS/Helpers/"*.dylib
+	cp mac/Sources/Dedub/Resources/AppIcon.icns "$CONTENTS/Resources/AppIcon.icns"
+	cp mac/Sources/Dedub/Resources/menubarTemplate*.png "$CONTENTS/Resources/"
+	cp -R models "$CONTENTS/Resources/models"
+	rm -rf "$CONTENTS/Resources/models"/*/test_wavs
+	rm -f "$CONTENTS/Resources/models/streaming/"*.int8.onnx \
+	      "$CONTENTS/Resources/models/streaming/export-onnx-en-20M.sh"
+	if [ -d "$CONTENTS/Resources/models/whisper-turbo" ]; then
+		rm -f "$CONTENTS/Resources/models/whisper/small-encoder.onnx" \
+		      "$CONTENTS/Resources/models/whisper/small-decoder.onnx"
+	fi
+	mkdir -p "$CONTENTS/Resources/models/cleanup"
+	cp "$CLEANUP_GGUF" "$CONTENTS/Resources/models/cleanup/$(basename "$CLEANUP_GGUF")"
+	cp -R packs "$CONTENTS/Resources/packs"
+	cp -R dicts "$CONTENTS/Resources/dicts"
+	cp VERSION "$CONTENTS/Resources/VERSION"
+	VER="{{VERSION}}"
+	SHORT_VER="${VER#v}"
+	cat > "$CONTENTS/Info.plist" <<PLIST
+	<?xml version="1.0" encoding="UTF-8"?>
+	<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+	<plist version="1.0">
+	<dict>
+	  <key>CFBundleDevelopmentRegion</key><string>en</string>
+	  <key>CFBundleDisplayName</key><string>Dedub Experimental</string>
+	  <key>CFBundleExecutable</key><string>Dedub</string>
+	  <key>CFBundleIconFile</key><string>AppIcon</string>
+	  <key>CFBundleIdentifier</key><string>dev.dedub.mac.experimental</string>
+	  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+	  <key>CFBundleName</key><string>Dedub Experimental</string>
+	  <key>CFBundlePackageType</key><string>APPL</string>
+	  <key>CFBundleShortVersionString</key><string>$SHORT_VER</string>
+	  <key>CFBundleVersion</key><string>$SHORT_VER</string>
+	  <key>LSMinimumSystemVersion</key><string>14.0</string>
+	  <key>NSMicrophoneUsageDescription</key><string>Dedub Experimental listens while you dictate and transcribes locally on your Mac.</string>
+	  <key>NSPrincipalClass</key><string>NSApplication</string>
+	</dict>
+	</plist>
+	PLIST
+	SIGN_ID="${DEDUB_SIGN_IDENTITY:-}"
+	if [ -z "$SIGN_ID" ]; then
+		SIGN_ID="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(.*\)".*/\1/p' | head -n 1 || true)"
+	fi
+	if [ -z "$SIGN_ID" ]; then
+		SIGN_ID="-"
+	fi
+	for lib in "$CONTENTS/Frameworks/"*.dylib "$CONTENTS/Helpers/"*.dylib; do
+		codesign --force --sign "$SIGN_ID" "$lib"
+	done
+	codesign --force --sign "$SIGN_ID" "$CONTENTS/Helpers/llama-server"
+	codesign --force --sign "$SIGN_ID" "$CONTENTS/MacOS/{{CORE_BIN}}"
+	codesign --force --deep --sign "$SIGN_ID" "$APP_DIR"
+	codesign --verify --deep --strict "$APP_DIR"
+	echo "Built $APP_DIR (signed: $SIGN_ID, cleanup: $(basename "$CLEANUP_GGUF"))"
+
 # Build dist/Dedub.app and install it into /Applications/Dedub.app
 install: bundle
 	rm -rf /Applications/Dedub.app

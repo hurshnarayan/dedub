@@ -17,12 +17,15 @@
     "mac/Sources/DedubKit/AppleCleaner.swift",
     "core/internal/engine/casing.go",
     "core/internal/engine/cleanup_validator.go",
+    "core/internal/engine/cleanup_validator_numbers.go",
+    "core/internal/engine/cleanup_validator_semantics.go",
     "benchmarks/datasets/cleanup/en.jsonl",
     "benchmarks/datasets/cleanup/hi.jsonl",
     "benchmarks/datasets/cleanup/hinglish.jsonl",
     "benchmarks/experiments/EXP-041.json",
-    "benchmarks/experiments/EXP-042.json"
+    "benchmarks/experiments/EXP-042.json",
+    "benchmarks/experiments/EXP-043.json"
   ],
-  "resolution": "Hardened Go ValidateCleanupOutput (direct QA answer guard and Hindi mat contrastive cue), fixed ApplyEnglishCasing continuation-word lowercasing in working tree, and added 18 dev regressions plus 120-case final_eval_v4c; Phase 7 production integration held pending user decision on v5 dataset/training or staged rollout.",
+  "resolution": "Partially mitigated in Phase 7 (feature/intelligent-cleanup, uncommitted): hardened Go ValidateCleanupOutput with multilingual spoken-number span grounding (catching 200->20, 300->30, 150->50, 12s->60s, max attempts 3->100), clause-local negation checks across English/Hindi/Hinglish (0/1,306 ground-truth false rejections), compressed-question, condition/exception, deadline, and identifier guards with faithful fallback. Remains open as production blocker because underlying 2B LoRA models still reach 81.2% pooled delivered / 73.0% correction accuracy (v4b-2b-r16-c900-Q5_K_M) below >=95% / >=98% production targets; Smart Cleanup remains opt-in experimental pending daily testing and future v5 training.",
   "regression_fixture": "en-dev-053"
 }

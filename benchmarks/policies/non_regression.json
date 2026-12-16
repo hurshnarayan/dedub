@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "policy_id": "non-regression-v1",
+  "mode": "strict_non_regression_gate",
+  "notes": "Permanent non-regression policy enforcing <= 5% median ASR latency tolerance on comparable repeated benchmarks, zero unexplained ASR accuracy regression, zero critical invariants, and bounded memory/CPU growth against approved historical baselines.",
+  "min_samples_for_accuracy_gate": 3,
+  "min_samples_for_latency_gate": 3,
+  "require_clean_provenance": false,
+  "require_cancel_probe": true,
+  "require_silence_check": true,
+  "require_fresh_resources": true,
+  "critical_invariants": {
+    "max_crashes": 0,
+    "max_timeouts": 0,
+    "max_script_errors": 0,
+    "max_meaning_alterations": 0,
+    "max_truncation_warnings": 0,
+    "max_missing_speech_failures": 0,
+    "max_routing_failures": 0
+  },
+  "accuracy_gates": {
+    "warn_wer_delta_pp": 0.25,
+    "fail_wer_delta_pp": 0.50,
+    "warn_lid_drop_pp": 0.5,
+    "fail_lid_drop_pp": 1.0,
+    "max_group_norm_wer_pct": 12.0
+  },
+  "latency_gates": {
+    "warn_stop_median_rel_delta": 0.03,
+    "fail_stop_median_rel_delta": 0.05,
+    "warn_cold_start_rel_delta": 0.10,
+    "fail_cold_start_rel_delta": 0.20
+  },
+  "resource_gates": {
+    "warn_child_max_rss_delta_mib": 128.0,
+    "fail_child_max_rss_delta_mib": 256.0,
+    "warn_cpu_util_delta_pct": 15.0,
+    "fail_cpu_util_delta_pct": 25.0
+  },
+  "required_languages": ["en", "hi", "hinglish"]
+}

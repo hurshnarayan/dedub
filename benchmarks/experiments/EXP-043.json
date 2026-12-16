@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "experiment_id": "EXP-043",
+  "title": "Phase 7 validator hardening, regression recovery audit, balanced 660-case checkpoint selection (v4b-2b-r16-c900-Q5_K_M), offline SmartCleaner integration, and DedubExperimental.app bundle",
+  "status": "completed",
+  "decision": "accepted_as_opt_in_experimental_only",
+  "problem": "Before daily desktop testing, Phase 7 needed to resolve known validator bypasses (spoken numbers changing 200->20, 300->30, 150->50, 12s->60s, attempts 3->100, and Hindi/Hinglish clause-local negation drops), verify whether Hindi Stop latency had regressed from 954 ms at commit 0f1ecda to 2,287.4 ms in EXP-042, select the best overall 2B checkpoint across v4b/v4c/v4d rather than defaulting to newest v4d, and deliver an offline native Go/Swift integration with standalone DedubExperimental.app.",
+  "hypothesis": "Reproducing 0f1ecda, bab5d93, and Phase 7 under identical release (117 evals) and paced quick (21 evals) protocols will show true latency deltas, Go SmartCleaner + clause-local ValidateCleanupOutput will keep ASR uncontended while catching semantic hallucinations, and matched 660/817-case evaluation will identify the safest balanced experimental checkpoint.",
+  "baseline_ref": "0f1ecda release-4f75 / quick-29d8; bab5d93 release-f57f; Phase 7 deterministic release-a9d6 / quick-1c3e; v4b/v4c/v4d 2B Q4/Q5",
+  "candidate_ref": "Phase 7 SmartCleaner (smart_local) with v4b-2b-r16-c900-Q5_K_M (sha256:3924bf1cd04bba87d3c22ad7afb527b76afcf76ebb4fe55dd1e4d1bc84e3d319), release-7a0b / quick-54bd, standalone dist/DedubExperimental.app",
+  "changed_variables": [
+    "cleanup_validator_numbers_and_clause_local_semantics_guards",
+    "go_smart_cleaner_llama_b13345_offline_lifecycle_and_cancel_unload_fixes",
+    "swift_mutually_exclusive_cleanup_engine_target_focus_snapshot_and_opt_in_diagnostic_log",
+    "dedub_bench_cleanup_mode_flag_and_native_smart_local_provider",
+    "justfile_bundle_experimental_recipe_and_non_regression_policy"
+  ],
+  "dataset_and_hardware": "Controlled ASR release (117 evals, reps=3), paced quick (21 evals), cleanup datasets (1,306 cases; dev=157, final_eval_v4=300, final_eval_v4c=120, independent_eval=240), and bundled DedubExperimental.app 20-session soak on 36 GiB M4 Max (macOS 26.5.1)",
+  "run_ids": [
+    "20261216T092437Z-unknown-release-4f75",
+    "20261216T092645Z-unknown-release-f57f",
+    "20261216T092900Z-bab5d93-release-1e64",
+    "20261216T093110Z-bab5d93-release-a9d6",
+    "20261216T093330Z-unknown-quick-29d8",
+    "20261216T093558Z-bab5d93-quick-1c3e",
+    "20261216T094908Z-bab5d93-quick-16f0",
+    "20261216T094935Z-bab5d93-quick-1c8d",
+    "20261216T101032Z-bab5d93-release-7a0b",
+    "20261216T101256Z-bab5d93-quick-54bd",
+    "20261216T095153Z-bab5d93-cleanup-smart-local-v4b-2b-r16-c900-q5_k_m-828f",
+    "20261216T100208Z-bab5d93-cleanup-smart-local-v4b-2b-r16-c900-q5_k_m-4433",
+    "20261216T100534Z-bab5d93-cleanup-smart-local-v4b-2b-r16-c900-q5_k_m-e984",
+    "20261216T100803Z-bab5d93-cleanup-smart-local-v4d-2b-r16-c900-q5_k_m-f0a9"
+  ],
+  "results_summary": "1) Hindi latency regression resolved as a cross-suite comparison artifact: on identical release (117 evals), 0f1ecda (4f75) measured 72.8 ms EN / 949.0 ms HI / 373.2 ms Hinglish vs Phase 7 deterministic (a9d6) 74.5 ms EN (+1.7 ms) / 975.9 ms HI (+2.8%) / 395.9 ms Hinglish (+22.7 ms) with 0.00 pp WER delta (EN 0.90%, HI 0.00%, Hinglish 1.61%). On identical quick paced, 0f1ecda (29d8) measured 1,040.0 ms HI vs Phase 7 (1c3e) 999.9 ms HI. Concurrent llama-server inference during quick ASR (1c8d vs 16f0) slowed HI by +15.7% (2,231.0->2,580.3 ms) and Hinglish by +18.0% (388.2->458.2 ms), validating sequential execution. 2) Hardened ValidateCleanupOutput passed 0/1,306 false rejections on ground truth and caught spoken number/negation/condition/question-compression/deadline/identifier regressions. 3) Matched 660-case native evaluation selected v4b-2b-r16-c900-Q5_K_M over v4d-2b-r16-c900-Q5_K_M: tied 81.2% delivered (536/660), higher self-correction (73.0% vs 70.0%, +10.1 pp on final_eval_v4), higher Hindi (84.1% vs 82.3%), 25.6% fewer validator fallbacks (29 vs 39, invented_digits 24 vs 33), faster latency (181.3 vs 188.5 ms pooled p50), preserved 'Monday' on en-dev-001 where v4d dropped it, and 0.00% quick / 1.26% release HI NormWER vs v4d's 2.90% / 5.03%. 4) End-to-end bundled DedubExperimental.app achieved 244.7 ms warm EN IPC total (249.7 ms p50 across 20 sessions) with flat 379.3M llama-server footprint.",
+  "rationale": "v4b-2b-r16-c900-Q5_K_M provides the safest, most faithful balance across self-corrections, numbers, negations, Hindi quality, and Wispr Flow demo fidelity while Semantic Validation guards numerical and negation drift. Remains experimental opt-in only because raw and delivered cleanup quality (~81.2%) is still below the >=95% overall / >=98% correction production targets.",
+  "limitations": "Pooled delivered accuracy (~81.2% across 660 untouched cases) and self-correction accuracy (73.0%) remain below >=95% / >=98% production promotion targets, v4b recovers fewer ASR homophone errors on final_eval_v4c (33.3% asr_error_recovery vs v4d/v4c 58.3%), cold llama-server + EN wakeup takes ~492.8 ms when unloaded, and physical 8 GiB / 16 GiB interactive Mac tests remain pending.",
+  "next_step": "Collect real-world daily desktop usage feedback using opt-in DedubExperimental.app (without modifying VERSION or /Applications/Dedub.app) before designing future v5 training."
+}

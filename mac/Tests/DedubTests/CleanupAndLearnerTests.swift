@@ -106,4 +106,42 @@ struct CleanupAndLearnerTests {
         #expect(!out.terms.contains("I'm"))
         #expect(!out.terms.contains("ACME"))
     }
+
+    @Test("CleanupDiagnosticLog stays silent when disabled and writes local JSONL when opted in")
+    func cleanupDiagnosticLogOptInOnly() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dedub-diag-test-\(UUID().uuidString)", isDirectory: true)
+        let logURL = dir.appendingPathComponent("cleanup-compare.jsonl")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let entry = CleanupDiagnosticLog.Entry(
+            timestamp: "2026-12-16T00:00:00Z",
+            requestedLanguage: "auto",
+            detectedLanguage: "hinglish",
+            cleanupMode: "smart_local",
+            model: "v4d-2b-r16-c900-Q5_K_M",
+            rawTranscription: "um latency do sau ms ke andar rahe",
+            generatedCleanup: "Latency 20 ms ke andar rahe.",
+            deliveredText: "Latency 200 ms ke andar rahe.",
+            fallbackUsed: true,
+            rejectReasons: ["invented_digits"],
+            asrMS: 112.0,
+            cleanupMS: 145.0,
+            stopToDispatchMS: 265.0,
+            delivery: "confirmed"
+        )
+
+        // Disabled mode with no overridePath writes nothing.
+        CleanupDiagnosticLog.record(entry, enabled: false)
+        #expect(!FileManager.default.fileExists(atPath: logURL.path))
+
+        // Enabled with explicit test path records JSONL cleanly.
+        CleanupDiagnosticLog.record(entry, enabled: true, overridePath: logURL.path)
+        let contents = try String(contentsOf: logURL, encoding: .utf8)
+        #expect(contents.contains("v4d-2b-r16-c900-Q5_K_M"))
+        #expect(contents.contains("invented_digits"))
+
+        CleanupDiagnosticLog.clear(overridePath: logURL.path)
+        #expect(!FileManager.default.fileExists(atPath: logURL.path))
+    }
 }
