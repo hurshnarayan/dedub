@@ -107,6 +107,7 @@ struct CleanupAndLearnerTests {
         #expect(!out.terms.contains("ACME"))
     }
 
+    #if DEDUB_EXPERIMENTAL
     @Test("CleanupDiagnosticLog stays silent when disabled and writes local JSONL when opted in")
     func cleanupDiagnosticLogOptInOnly() throws {
         let dir = FileManager.default.temporaryDirectory
@@ -332,9 +333,78 @@ struct CleanupAndLearnerTests {
         }
         #expect(exportedLines.first(where: { $0.sessionID == "sess-good-1" })?.split == "eval")
 
+        // Switching a previously corrected Bad entry to Good keeps draft data untouched in storage
+        // while exporting deliveredText as expected output.
+        #expect(CleanupDiagnosticLog.updateReview(
+            sessionId: "sess-bad-fixed-2",
+            review: FeedbackReview(
+                rating: .good,
+                intendedOutput: "Bhai, latency 200 ms ke andar rakhna.",
+                failureCategory: .incorrectNumbersOrDates,
+                reviewedAt: "2026-12-16T11:07:00Z",
+                audioApprovedForExport: true
+            ),
+            overridePath: logURL.path
+        ))
+        let switchedBuild = TrainingFeedbackExport.buildPairs(
+            from: CleanupDiagnosticLog.loadAll(overridePath: logURL.path),
+            overrideLogPath: logURL.path
+        )
+        let switchedPair = switchedBuild.pairs.first(where: { $0.sessionID == "sess-bad-fixed-2" })
+        #expect(switchedPair?.rating == "good")
+        #expect(switchedPair?.expectedOutput == "Bhai latency 200 ms ke andar rakhna.")
+        #expect(switchedPair?.failureCategory == nil)
+
         // Delete one entry removes its diagnostic record and audio WAV cleanly.
         CleanupDiagnosticLog.deleteEntry(sessionId: "sess-bad-fixed-2", overridePath: logURL.path)
         #expect(CleanupDiagnosticLog.loadAll(overridePath: logURL.path).count == 3)
         #expect(CleanupDiagnosticLog.retainedAudioStats(overridePath: logURL.path).fileCount == 0)
     }
+
+    @Test("Quick feedback pill ignores disabled recording overlay preference and only accepts clicks when active")
+    func quickFeedbackVisibilityIndependentOfRecordingOverlay() {
+        // Recording overlay off, idle -> hidden & click-through.
+        #expect(!QuickFeedbackVisibility.isOverlayVisible(
+            overlayPillEnabled: false,
+            isDictationActiveOrPeeking: false,
+            quickFeedbackEnabled: true,
+            hasFeedbackPrompt: false
+        ))
+        // Recording overlay off, dictation finished -> feedback pill visible & clickable.
+        #expect(QuickFeedbackVisibility.isOverlayVisible(
+            overlayPillEnabled: false,
+            isDictationActiveOrPeeking: false,
+            quickFeedbackEnabled: true,
+            hasFeedbackPrompt: true
+        ))
+        #expect(QuickFeedbackVisibility.isInteractiveFeedbackActive(
+            quickFeedbackEnabled: true,
+            hasFeedbackPrompt: true
+        ))
+        // Recording overlay on during recording -> visible, but click-through until feedback prompt appears.
+        #expect(QuickFeedbackVisibility.isOverlayVisible(
+            overlayPillEnabled: true,
+            isDictationActiveOrPeeking: true,
+            quickFeedbackEnabled: true,
+            hasFeedbackPrompt: false
+        ))
+        #expect(!QuickFeedbackVisibility.isInteractiveFeedbackActive(
+            quickFeedbackEnabled: true,
+            hasFeedbackPrompt: false
+        ))
+        // Quick feedback explicitly disabled -> does not appear after dictation when recording overlay is off.
+        #expect(!QuickFeedbackVisibility.isOverlayVisible(
+            overlayPillEnabled: false,
+            isDictationActiveOrPeeking: false,
+            quickFeedbackEnabled: false,
+            hasFeedbackPrompt: true
+        ))
+    }
+    #else
+    @Test("Stable production build excludes experimental training and feedback APIs")
+    func stableBuildExcludesExperimentalFeatures() {
+        #expect(NSClassFromString("DedubKit.CleanupDiagnosticLog") == nil)
+        #expect(AppleCleanupGuard.isNumbersOnly("42"))
+    }
+    #endif
 }

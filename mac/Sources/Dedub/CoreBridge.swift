@@ -139,6 +139,11 @@ struct CoreMessage: Decodable {
     let version: String?
 }
 
+private final class NonActivatingOverlayPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
 private struct LanguagePackOption {
     let code: String
     let label: String
@@ -207,6 +212,7 @@ final class CoreBridge: NSObject, ObservableObject {
             UserDefaults.standard.set(cleanupEngine == .appleIntelligence, forKey: Self.appleCleanupKey)
         }
     }
+#if DEDUB_EXPERIMENTAL
     @Published var cleanupDiagnosticsEnabled: Bool {
         didSet {
             UserDefaults.standard.set(cleanupDiagnosticsEnabled, forKey: Self.cleanupDiagnosticsKey)
@@ -230,6 +236,19 @@ final class CoreBridge: NSObject, ObservableObject {
     }
     @Published private(set) var diagnosticsBySession: [String: CleanupDiagnosticLog.Entry] = [:]
     @Published private(set) var audioStats: (fileCount: Int, totalBytes: UInt64) = (0, 0)
+    @Published var quickFeedbackEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(quickFeedbackEnabled, forKey: Self.quickFeedbackKey)
+            if !quickFeedbackEnabled {
+                dismissQuickFeedback()
+            }
+            updateOverlayMouseEvents()
+        }
+    }
+    @Published private(set) var quickFeedbackPrompt: QuickFeedbackPrompt?
+    @Published var requestedSettingsPane: SettingsPane?
+    @Published var requestedHistoryEntryID: UUID?
+#endif
     @Published private(set) var smartCleanupAvailable = false
     @Published private(set) var smartCleanupModel = ""
     @Published var learnCorrectionsEnabled: Bool {
@@ -265,8 +284,11 @@ final class CoreBridge: NSObject, ObservableObject {
     private static let screenVocabKey = "dedub.screenVocabulary"
     private static let appleCleanupKey = "dedub.appleCleanup"
     private static let cleanupEngineKey = "dedub.cleanupEngine"
+#if DEDUB_EXPERIMENTAL
     private static let cleanupDiagnosticsKey = "dedub.cleanupDiagnostics"
     private static let audioRetentionKey = "dedub.audioRetentionPolicy"
+    private static let quickFeedbackKey = "dedub.quickFeedback"
+#endif
     private static let learnCorrectionsKey = "dedub.learnCorrections"
     private static let supportedLanguages: [LanguagePackOption] = [
         LanguagePackOption(code: "auto", label: "Auto (Detect)"),
@@ -289,9 +311,11 @@ final class CoreBridge: NSObject, ObservableObject {
     private var recording: Recording?
     private var recordingPeak: Float = 0
     private var recordingSamples = 0
+#if DEDUB_EXPERIMENTAL
     private var recordedAudioBuffer: [Float] = []
     private static let maxBufferedAudioSamples = 16_000 * 120 // Cap at 120s float32 (~7.6 MB) when consented
     private var lastRetainedPCM: (sessionId: String, samples: [Float])?
+#endif
     private var stateToken = 0
     private var stoppingTail = false
     private var lastSessionVocabulary: [String] = []
@@ -314,6 +338,10 @@ final class CoreBridge: NSObject, ObservableObject {
     private var cancellables = Set<AnyCancellable>()
 
     private var outputTask: Task<Void, Never>?
+#if DEDUB_EXPERIMENTAL
+    private var feedbackDismissWorkItem: DispatchWorkItem?
+    private var lastCompletedEntry: DictationEntry?
+#endif
     private var pendingTarget: TextInserter.TargetSnapshot?
     private var benchSession: DesktopBenchSession?
     private let capture = AudioCapture()
@@ -381,11 +409,17 @@ final class CoreBridge: NSObject, ObservableObject {
         } else {
             self.cleanupEngine = .deterministic
         }
+#if DEDUB_EXPERIMENTAL
         self.cleanupDiagnosticsEnabled = ud.object(forKey: Self.cleanupDiagnosticsKey) as? Bool ?? false
         self.audioRetentionPolicy = AudioRetentionPolicy(rawValue: ud.string(forKey: Self.audioRetentionKey) ?? "") ?? .off
+        let defaultQuickFeedback = (Bundle.main.bundleIdentifier == "dev.dedub.mac.experimental")
+        self.quickFeedbackEnabled = ud.object(forKey: Self.quickFeedbackKey) as? Bool ?? defaultQuickFeedback
+#endif
         self.learnCorrectionsEnabled = ud.object(forKey: Self.learnCorrectionsKey) as? Bool ?? true
         super.init()
+#if DEDUB_EXPERIMENTAL
         reloadDiagnosticsCache()
+#endif
         permissions.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
@@ -475,6 +509,7 @@ final class CoreBridge: NSObject, ObservableObject {
         }
     }
 
+#if DEDUB_EXPERIMENTAL
     func reloadDiagnosticsCache() {
         DispatchQueue.global(qos: .utility).async {
             let entries = CleanupDiagnosticLog.loadAll()
@@ -541,14 +576,17 @@ final class CoreBridge: NSObject, ObservableObject {
     ) {
         let sid = entry.diagnosticSessionId ?? entry.id.uuidString
         let nowISO = ISO8601DateFormatter().string(from: Date())
+        let prior = diagnosticsBySession[sid]?.review
         let cleanedIntent = intendedOutput?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let preservedIntent = (cleanedIntent?.isEmpty == false) ? cleanedIntent : prior?.intendedOutput
+        let preservedCategory = (rating == .bad) ? (category ?? prior?.failureCategory) : prior?.failureCategory
         let review = FeedbackReview(
             rating: rating,
-            intendedOutput: (cleanedIntent?.isEmpty == false) ? cleanedIntent : nil,
-            failureCategory: rating == .bad ? category : nil,
+            intendedOutput: preservedIntent,
+            failureCategory: preservedCategory,
             reviewedAt: nowISO,
-            audioApprovedForExport: audioApprovedForExport,
-            notes: notes
+            audioApprovedForExport: audioApprovedForExport ?? prior?.audioApprovedForExport,
+            notes: notes ?? prior?.notes
         )
 
         var attachPCM: [Float]?
@@ -610,21 +648,6 @@ final class CoreBridge: NSObject, ObservableObject {
         }
     }
 
-    func deleteDictationEntry(_ entry: DictationEntry) {
-        let sid = entry.diagnosticSessionId ?? entry.id.uuidString
-        diagnosticsBySession.removeValue(forKey: sid)
-        if lastRetainedPCM?.sessionId == sid {
-            lastRetainedPCM = nil
-        }
-        history.delete(id: entry.id)
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            let stats = CleanupDiagnosticLog.retainedAudioStats()
-            DispatchQueue.main.async {
-                self?.audioStats = stats
-            }
-        }
-    }
-
     func clearAllDiagnostics() {
         diagnosticsBySession.removeAll()
         audioStats = (0, 0)
@@ -661,8 +684,31 @@ final class CoreBridge: NSObject, ObservableObject {
             copyApprovedAudio: copyApprovedAudio
         )
     }
+#endif
+
+    func deleteDictationEntry(_ entry: DictationEntry) {
+#if DEDUB_EXPERIMENTAL
+        let sid = entry.diagnosticSessionId ?? entry.id.uuidString
+        diagnosticsBySession.removeValue(forKey: sid)
+        if lastRetainedPCM?.sessionId == sid {
+            lastRetainedPCM = nil
+        }
+#endif
+        history.delete(id: entry.id)
+#if DEDUB_EXPERIMENTAL
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let stats = CleanupDiagnosticLog.retainedAudioStats()
+            DispatchQueue.main.async {
+                self?.audioStats = stats
+            }
+        }
+#endif
+    }
 
     func cancelDictation() {
+#if DEDUB_EXPERIMENTAL
+        dismissQuickFeedback()
+#endif
         outputTask?.cancel()
         outputTask = nil
         pendingTarget = nil
@@ -692,6 +738,9 @@ final class CoreBridge: NSObject, ObservableObject {
     }
 
     func start() {
+#if DEDUB_EXPERIMENTAL
+        dismissQuickFeedback()
+#endif
         let auth = AudioCapture.authorizationStatus()
         if auth == .denied || auth == .restricted {
             permissions.refresh()
@@ -720,8 +769,10 @@ final class CoreBridge: NSObject, ObservableObject {
         lastError = nil
         recordingPeak = 0
         recordingSamples = 0
+#if DEDUB_EXPERIMENTAL
         recordedAudioBuffer.removeAll(keepingCapacity: false)
         lastRetainedPCM = nil
+#endif
         peeking = false
         liveText = ""
         lastSessionVocabulary = []
@@ -776,6 +827,9 @@ final class CoreBridge: NSObject, ObservableObject {
     }
 
     private func failWith(_ message: String) {
+#if DEDUB_EXPERIMENTAL
+        dismissQuickFeedback()
+#endif
         outputTask?.cancel()
         benchSession = nil
         if state == .recording || state == .transcribing {
@@ -840,6 +894,7 @@ final class CoreBridge: NSObject, ObservableObject {
             lastError = nil
             status = "loading models…"
             send(CoreCommand(type: "allowed_languages", languages: allowedLanguages))
+#if DEDUB_EXPERIMENTAL
             send(CoreCommand(
                 type: "hello",
                 mode: modelQualityMode.rawValue,
@@ -847,6 +902,13 @@ final class CoreBridge: NSObject, ObservableObject {
                 diagnostics: cleanupDiagnosticsEnabled,
                 metrics: cleanupDiagnosticsEnabled
             ))
+#else
+            send(CoreCommand(
+                type: "hello",
+                mode: modelQualityMode.rawValue,
+                cleanupMode: coreCleanupModeString
+            ))
+#endif
         } catch {
             lastError = "Failed to start core: \(error.localizedDescription)"
             status = "core failed to start"
@@ -955,7 +1017,9 @@ final class CoreBridge: NSObject, ObservableObject {
                     }
                     send(CoreCommand(type: "fillers", enabled: stripFillersEnabled))
                     send(CoreCommand(type: "cleanup_mode", cleanupMode: coreCleanupModeString))
+#if DEDUB_EXPERIMENTAL
                     send(CoreCommand(type: "diagnostics", enabled: cleanupDiagnosticsEnabled))
+#endif
                 }
             case "partial":
                 guard state == .recording else { continue }
@@ -1000,6 +1064,7 @@ final class CoreBridge: NSObject, ObservableObject {
                     let shouldAppleClean = !text.isEmpty && cleanupEngine == .appleIntelligence &&
                         AppleCleaner.supportsLanguage(entryLanguage) && AppleCleaner.checkAvailability() == .available
                     let vocabContext = customVocabulary + lastSessionVocabulary
+#if DEDUB_EXPERIMENTAL
                     let rawTranscript = m.rawText ?? text
                     let deterministicTranscript = m.cleanup?.deterministicText ?? (cleanupEngine == .deterministic ? text : "")
                     let generatedCleanup = m.cleanup?.generatedText ?? (shouldAppleClean ? "" : text)
@@ -1035,27 +1100,32 @@ final class CoreBridge: NSObject, ObservableObject {
                     self.recordedAudioBuffer.removeAll(keepingCapacity: false)
                     let sessionUUID = UUID()
                     let sessionIDString = sessionUUID.uuidString
+#else
+                    let sessionUUID = UUID()
+#endif
                     outputTask = Task { @MainActor [weak self] in
+#if DEDUB_EXPERIMENTAL
                         let appleStart = DispatchTime.now().uptimeNanoseconds
+#endif
                         let cleaned = shouldAppleClean
                             ? await AppleCleaner.cleanIfAvailable(text, language: entryLanguage, vocabulary: vocabContext)
                             : text
+#if DEDUB_EXPERIMENTAL
                         let appleMS = shouldAppleClean
                             ? Double(DispatchTime.now().uptimeNanoseconds - appleStart) / 1_000_000.0
                             : 0
+#endif
                         benchSnap?.markCleanupDone(used: shouldAppleClean)
                         guard let self, self.stateToken == tokenSnapshot, !Task.isCancelled else { return }
-                        let dispatchWallStart = Date()
                         let delivery = await self.finalizeDictationOutput(
                             cleaned,
                             entryID: sessionUUID,
-                            diagnosticSessionId: diagEnabledSnap ? sessionIDString : nil,
                             language: entryLanguage,
                             duration: duration,
                             expectedTarget: targetSnap,
                             bench: benchSnap
                         )
-                        let _ = dispatchWallStart
+#if DEDUB_EXPERIMENTAL
                         if diagEnabledSnap {
                             let finalGenerated = shouldAppleClean ? cleaned : generatedCleanup
                             let totalCleanupMS = shouldAppleClean ? appleMS : coreCleanMSSnap
@@ -1102,6 +1172,9 @@ final class CoreBridge: NSObject, ObservableObject {
                                 }
                             }
                         }
+#else
+                        _ = delivery
+#endif
                     }
                 }
             case "error":
@@ -1140,11 +1213,13 @@ final class CoreBridge: NSObject, ObservableObject {
                 guard let self, self.state == .recording else { return }
                 self.recordingPeak = max(self.recordingPeak, chunkPeak)
                 self.recordingSamples += chunk.count
+#if DEDUB_EXPERIMENTAL
                 if self.cleanupDiagnosticsEnabled && self.audioRetentionPolicy != .off &&
                     self.recordedAudioBuffer.count < Self.maxBufferedAudioSamples {
                     let room = Self.maxBufferedAudioSamples - self.recordedAudioBuffer.count
                     self.recordedAudioBuffer.append(contentsOf: chunk.prefix(room))
                 }
+#endif
                 self.send(CoreCommand(type: "audio", sampleRate: nil, pcm: chunk))
             }
         }
@@ -1187,7 +1262,7 @@ final class CoreBridge: NSObject, ObservableObject {
         let hosting = NSHostingView(rootView: OverlayView().environmentObject(self))
         let frame = NSRect(x: 0, y: 0, width: 600, height: 84)
         hosting.frame = frame
-        let panel = NSPanel(
+        let panel = NonActivatingOverlayPanel(
             contentRect: frame,
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
@@ -1201,7 +1276,7 @@ final class CoreBridge: NSObject, ObservableObject {
         panel.ignoresMouseEvents = true
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary]
         panel.hidesOnDeactivate = false
-        if let screen = NSScreen.main {
+        if let screen = NSScreen.main ?? NSScreen.screens.first {
             let vf = screen.visibleFrame
             panel.setFrame(
                 NSRect(
@@ -1215,7 +1290,115 @@ final class CoreBridge: NSObject, ObservableObject {
         }
         panel.orderFrontRegardless()
         overlayPanel = panel
+        updateOverlayMouseEvents()
     }
+
+    private func updateOverlayMouseEvents() {
+#if DEDUB_EXPERIMENTAL
+        let interactive = QuickFeedbackVisibility.isInteractiveFeedbackActive(
+            quickFeedbackEnabled: quickFeedbackEnabled,
+            hasFeedbackPrompt: quickFeedbackPrompt != nil
+        )
+        overlayPanel?.ignoresMouseEvents = !interactive
+#else
+        overlayPanel?.ignoresMouseEvents = true
+#endif
+    }
+
+#if DEDUB_EXPERIMENTAL
+    private func repositionOverlayOnActiveScreen() {
+        guard let panel = overlayPanel,
+              let screen = NSScreen.main ?? NSScreen.screens.first else { return }
+        let vf = screen.visibleFrame
+        panel.setFrame(
+            NSRect(
+                x: vf.midX - panel.frame.width / 2,
+                y: vf.minY + 96,
+                width: panel.frame.width,
+                height: panel.frame.height
+            ),
+            display: true
+        )
+        panel.orderFrontRegardless()
+    }
+
+    private func presentQuickFeedback(for entry: DictationEntry) {
+        lastCompletedEntry = entry
+        guard quickFeedbackEnabled else { return }
+        feedbackDismissWorkItem?.cancel()
+        quickFeedbackPrompt = QuickFeedbackPrompt(sessionID: entry.id, previewText: entry.text, ratedBad: false)
+        repositionOverlayOnActiveScreen()
+        updateOverlayMouseEvents()
+        scheduleQuickFeedbackDismiss(after: 5.0, sessionID: entry.id)
+    }
+
+    private func scheduleQuickFeedbackDismiss(after seconds: Double, sessionID: UUID) {
+        feedbackDismissWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, self.quickFeedbackPrompt?.sessionID == sessionID else { return }
+            self.dismissQuickFeedback()
+        }
+        feedbackDismissWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: item)
+    }
+
+    func dismissQuickFeedback() {
+        feedbackDismissWorkItem?.cancel()
+        feedbackDismissWorkItem = nil
+        quickFeedbackPrompt = nil
+        updateOverlayMouseEvents()
+        if state == .completed {
+            state = .hidden
+            peeking = false
+            liveText = ""
+        }
+    }
+
+    func submitQuickFeedbackGood() {
+        guard let prompt = quickFeedbackPrompt,
+              let entry = history.entries.first(where: { $0.id == prompt.sessionID }) ?? lastCompletedEntry else {
+            dismissQuickFeedback()
+            return
+        }
+        saveFeedback(
+            for: entry,
+            rating: .good,
+            intendedOutput: nil,
+            category: nil,
+            audioApprovedForExport: nil,
+            notes: nil
+        )
+        dismissQuickFeedback()
+    }
+
+    func submitQuickFeedbackBad() {
+        guard var prompt = quickFeedbackPrompt,
+              let entry = history.entries.first(where: { $0.id == prompt.sessionID }) ?? lastCompletedEntry else {
+            dismissQuickFeedback()
+            return
+        }
+        saveFeedback(
+            for: entry,
+            rating: .bad,
+            intendedOutput: nil,
+            category: nil,
+            audioApprovedForExport: nil,
+            notes: nil
+        )
+        prompt.ratedBad = true
+        quickFeedbackPrompt = prompt
+        scheduleQuickFeedbackDismiss(after: 4.5, sessionID: prompt.sessionID)
+    }
+
+    func openCorrectionForQuickFeedback() {
+        guard let prompt = quickFeedbackPrompt else { return }
+        let targetID = prompt.sessionID
+        dismissQuickFeedback()
+        requestedHistoryEntryID = targetID
+        requestedSettingsPane = .history
+        openSettings()
+    }
+#endif
 
     func showOverlay() {
         guard let panel = overlayPanel else { return }
@@ -1506,7 +1689,6 @@ final class CoreBridge: NSObject, ObservableObject {
     private func finalizeDictationOutput(
         _ text: String,
         entryID: UUID = UUID(),
-        diagnosticSessionId: String? = nil,
         language: String,
         duration: Double,
         expectedTarget: TextInserter.TargetSnapshot? = nil,
@@ -1537,11 +1719,16 @@ final class CoreBridge: NSObject, ObservableObject {
         bench?.markInsertionDispatched(delivery: delivery.rawValue)
         guard !Task.isCancelled else { return delivery }
 
-        history.append(DictationEntry(
+        var dictEntry = DictationEntry(
             id: id, date: date, language: language, durationSeconds: duration,
-            text: text, pasted: false, delivery: delivery,
-            diagnosticSessionId: diagnosticSessionId
-        ))
+            text: text, pasted: false, delivery: delivery
+        )
+#if DEDUB_EXPERIMENTAL
+        if cleanupDiagnosticsEnabled {
+            dictEntry.diagnosticSessionId = id.uuidString
+        }
+#endif
+        history.append(dictEntry)
         switch delivery {
         case .clipboard:
             permissions.refresh()
@@ -1552,6 +1739,9 @@ final class CoreBridge: NSObject, ObservableObject {
         case .confirmed, .sentUnconfirmed:
             completeOutput(text)
         }
+#if DEDUB_EXPERIMENTAL
+        presentQuickFeedback(for: dictEntry)
+#endif
         correctionWatch.cancel()
         guard let dispatched, dispatched.delivery == .sentUnconfirmed else {
             bench?.finish(confirmed: delivery == .confirmed)
@@ -1585,7 +1775,13 @@ final class CoreBridge: NSObject, ObservableObject {
         stateToken += 1
         state = .completed
         halo.hide()
+#if DEDUB_EXPERIMENTAL
+        if !quickFeedbackEnabled || text.isEmpty {
+            autoHide(after: 0.9, from: .completed, token: stateToken)
+        }
+#else
         autoHide(after: 0.9, from: .completed, token: stateToken)
+#endif
     }
 
     func shutdown() {
@@ -1599,7 +1795,9 @@ final class CoreBridge: NSObject, ObservableObject {
         }
         capture.stop()
         capture.setWarm(false)
+#if DEDUB_EXPERIMENTAL
         CleanupDiagnosticLog.flush()
+#endif
         if let handle = stdinHandle {
             // EOF lets the core join workers and destroy native resources.
             writeQueue.async { try? handle.close() }

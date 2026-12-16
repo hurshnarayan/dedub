@@ -1,3 +1,4 @@
+#if DEDUB_EXPERIMENTAL
 import Foundation
 
 public struct ReviewedTrainingPair: Codable, Equatable, Sendable {
@@ -111,7 +112,8 @@ public enum TrainingFeedbackExport {
             let target: String
             switch rating {
             case .good:
-                target = corrected.isEmpty ? e.deliveredText.trimmingCharacters(in: .whitespacesAndNewlines) : corrected
+                // Rating Good confirms the delivered text, even if a prior Bad draft intent was retained.
+                target = e.deliveredText.trimmingCharacters(in: .whitespacesAndNewlines)
             case .bad:
                 guard !corrected.isEmpty else {
                     skippedBadMissing += 1
@@ -358,3 +360,4 @@ public enum TrainingFeedbackExport {
         return h
     }
 }
+#endif

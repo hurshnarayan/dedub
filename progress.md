@@ -629,3 +629,46 @@ GODEBUG=gctrace=1 just -f Measure.just isolate "$PWD/diagnose-memory-final" resu
   - Clean qualification & resource stability: `qualify-af43` (`1,654.29 ms`, `3,276.8 MiB` footprint, `0.02%` idle CPU), multi-mode launch-pack (`e40c` EN, `5dda` HI, `8965` Hinglish, `d5e2` Auto: `slope=0`, `leak=false`), 100-session Hinglish full-audio soak `1129` (`8,704.0 MiB` flat, `+0.77 MiB` post-warmup, `0.01%` idle CPU, `leak=false`), 24-session Euro Auto `f2e8` (`4,096.0 MiB` flat, `0.01%` idle CPU, `leak=false`).
   - Tests: `just test` (`17/17` Swift + Go), `go test -race -count=1 ./...` (all 4 Go packages), `just eval` (`en=1.30%`, `hi=0.00%`, `hinglish=0.00%`), `just bench-validate` (`errors=0`).
 - **Next**: Present clean `3a42d84` verification report with commit, merge, and production release readiness separated, plus `es`/`pt` fixture and interactive GUI timing roadmap (`FAIL-004`). Note docs/registries updated post-benchmark await optional commit without touching `VERSION=v0.10.0`.
+
+---
+
+## Phase 7 Follow-up: History Feedback UI Refinement & Post-Dictation Quick Feedback Pill (`feature/intelligent-cleanup`, uncommitted after `541fc83`, `v0.10.0`)
+
+- **Completed**:
+  1. **History feedback UI progressive disclosure (`mac/Sources/Dedub/SettingsView.swift`, `CoreBridge.swift`, `TrainingFeedbackExport.swift`):**
+     - Replaced the standalone "Needs fix" bar under search with a compact filter `Menu` icon (`All dictations`, `Unreviewed`, `Needs correction`, `Reviewed`, plus `Export reviewed...` when reviewed pairs exist).
+     - Show only `Good` and `Bad` buttons by default, reveal the `Intended output` editor, failure category selector, and `Save correction` directly below when marked `Bad`, hide unnecessary correction controls when marked `Good` while preserving saved drafts, and keep model telemetry collapsed by default in a `DisclosureGroup`.
+  2. **Post-dictation quick feedback floating pill (`mac/Sources/DedubKit/QuickFeedbackPrompt.swift`, `mac/Sources/Dedub/OverlayView.swift`, `CoreBridge.swift`, `SettingsView.swift`, `CleanupAndLearnerTests.swift`):**
+     - Added non-activating `NonActivatingOverlayPanel` (`styleMask: [.borderless, .nonactivatingPanel]`, `canBecomeKey = false`, `canBecomeMain = false`) with selective mouse hit-testing (`QuickFeedbackVisibility.isInteractiveFeedbackActive` enables clicks only while feedback is visible).
+     - Decoupled quick feedback visibility (`QuickFeedbackVisibility.isOverlayVisible`) from `dedub.overlayPill` so disabling the recording overlay never suppresses quick feedback when `dedub.quickFeedback` is enabled.
+     - Implemented `feedbackCapsule` with `Mark Good` (`hand.thumbsup`, saves positive review and dismisses immediately) and `Mark Bad` (`hand.thumbsdown`, flags session as bad without opening any window and reveals `Flagged` with a `pencil` button to open History), plus 5s auto-dismiss and immediate dismiss on `start()`, `cancelDictation()`, or `failWith()`.
+     - Enabled `dedub.quickFeedback = 1` in `dev.dedub.mac.experimental`, preserved `/Applications/Dedub.app`, preserved user history/preferences/diagnostics, and rebuilt `/Applications/DedubExperimental.app`.
+- **Verified**:
+  - `just test`: Go tests (`bench`, `engine`, `eval`, `packs`, cached) and all `20/20` Swift tests across 4 suites (`0.008 s`) passed cleanly, including `Quick feedback pill ignores disabled recording overlay preference and only accepts clicks when active`.
+  - `codesign --verify --deep --strict`: passed on both `/Applications/DedubExperimental.app` and `/Applications/Dedub.app`.
+  - Live desktop verification on running `/Applications/DedubExperimental.app` (`Dedub`, `dedub-core`, `llama-server`):
+    - Verified `Mark Good` and `Mark Bad` buttons appear in the bottom capsule with `Finder` remaining frontmost (zero focus steal).
+    - Verified clicking `Mark Bad` keeps `Finder` frontmost, transitions to `Flagged` plus `Edit intended text in History` (`pencil`), persists `"review": {"rating": "bad"}` in `~/Library/Application Support/Dedub/diagnostics/cleanup-compare.jsonl`, and auto-dismisses within 5s.
+    - Verified clicking `Edit` opens Settings on History focused on the flagged dictation.
+    - Verified with `dedub.overlayPill` temporarily disabled (`0`), recording overlay stays hidden during recording while the quick feedback pill still appears on completion; clicking `Mark Good` dismisses immediately with zero focus steal, and starting a new dictation dismisses an open feedback pill once menu dispatch triggers `start()` (observed `0` buttons at ~400 ms). Restored `dedub.overlayPill = 1`.
+  - Note: rebuilding ad-hoc `/Applications/DedubExperimental.app` invalidated macOS Accessibility TCC trust for the new code signature (`Permissions needed: Accessibility -> Allow` in General settings); clipboard delivery still works immediately, while auto-paste and the global `Cmd+Ctrl+A` hotkey require clicking `Allow` in Settings.
+- **Next**: Await user feedback on daily usage and explicit permission before committing or pushing uncommitted changes (`VERSION` remains `v0.10.0`).
+
+---
+
+## Build-Configuration Isolation of Experimental Training and Feedback Features (`feature/intelligent-cleanup`, uncommitted, `v0.10.0`)
+
+- **Completed**:
+  1. **Go build-tag enforcement (`core/cmd/dedub-core/{main.go,diagnostics_stable.go,diagnostics_experimental.go,main_test.go}`, `justfile`):**
+     - Added `-tags experimental` gate (`experimentalDiagnosticsBuild`): stable `just core` builds (`!experimental`, `BuildConfig=production_default`) resolve `resolveDiagnosticsFlag(true) == false` at compile time, preventing extra comparison/raw-text diagnostic collection even if requested at runtime.
+     - Added isolated `just core-experimental` (`dedub-core-experimental` with `-tags experimental` and `BuildConfig=experimental`) and `just test-experimental` recipes.
+  2. **Swift compile-time isolation (`#if DEDUB_EXPERIMENTAL` in `DedubKit`, `Dedub`, and `DedubTests`):**
+     - Wrapped `CleanupDiagnosticLog.swift`, `TrainingFeedbackExport.swift`, and `QuickFeedbackPrompt.swift` in `#if DEDUB_EXPERIMENTAL`, excluding local training diagnostics, dataset collection, WAV audio retention, Good/Bad feedback controls, the post-dictation quick feedback overlay, the correction editor, and the training dataset exporter from stable builds while reusing shared dictation, cleanup, history storage, and UI shells in a single codebase.
+     - Updated `just bundle-experimental` to build from `core-experimental` and `--scratch-path mac/.build-experimental -Xswiftc -DDEDUB_EXPERIMENTAL` so experimental artifacts never contaminate `mac/.build/` or `./dedub-core`.
+  3. **Automated stable-release gate (`scripts/verify_stable_release.sh`, `just verify-stable`, `just bundle`):**
+     - Added `scripts/verify_stable_release.sh` (also invoked automatically at the end of `just bundle`) checking Go production build files/unit test/`BuildConfig=production_default`, scanning stable Swift binaries for forbidden experimental symbols/keys/UI strings, and verifying `Dedub.app` bundle identity, code signature, and absence of `Helpers/llama-server`, `models/cleanup/*.gguf`, and diagnostics artifacts.
+  4. **Documentation & policy alignment:**
+     - Updated `AGENTS.md`, `GEMINI.md`, `QWEN.md` (byte-identical), `CLAUDE.md`, `ARCHITECTURE.md`, `RELEASE_POLICY.md`, and `progress.md` to document experimental development feature status, build-configuration enforcement, and release checks.
+- **Verified**:
+  - Verified live bundle isolation (`just bundle` -> `dist/Dedub.app` + `just verify-stable`), experimental bundle build (`just bundle-experimental` -> `dist/DedubExperimental.app`), both `just test` (stable) and `just test-experimental` (`DEDUB_EXPERIMENTAL`), negative leak detection on `mac/.build-experimental`, preservation of `/Applications/DedubExperimental.app` and `/Applications/Dedub.app`, preservation of user diagnostics/history, and `VERSION=v0.10.0`.
+- **Next**: Await explicit user permission before committing, pushing, or updating installed applications.

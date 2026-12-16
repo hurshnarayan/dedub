@@ -181,6 +181,20 @@ struct SettingsView: View {
                 closePopover()
             }
         }
+#if DEDUB_EXPERIMENTAL
+        .onAppear {
+            if let req = core.requestedSettingsPane {
+                selectedPane = req
+                core.requestedSettingsPane = nil
+            }
+        }
+        .onChange(of: core.requestedSettingsPane) { _, req in
+            if let req {
+                selectedPane = req
+                core.requestedSettingsPane = nil
+            }
+        }
+#endif
         .ignoresSafeArea(.container, edges: .top)
         .preferredColorScheme(.dark)
     }
@@ -1055,6 +1069,7 @@ private struct OutputPane: View {
                             CapsuleSwitch(isOn: $core.stripFillersEnabled)
                         }
                     }
+#if DEDUB_EXPERIMENTAL
                     CardDivider()
                     SettingsRow(
                         icon: "doc.text.magnifyingglass",
@@ -1065,6 +1080,7 @@ private struct OutputPane: View {
                     ) {
                         CapsuleSwitch(isOn: $core.cleanupDiagnosticsEnabled)
                     }
+#endif
                     CardDivider()
                     SettingsRow(
                         icon: "character.book.closed",
@@ -1148,39 +1164,63 @@ private struct OutputPane: View {
 
 // MARK: - History
 
+#if DEDUB_EXPERIMENTAL
+private enum HistoryFilter: String, CaseIterable, Identifiable {
+    case all = "All dictations"
+    case unreviewed = "Unreviewed"
+    case needsCorrection = "Needs correction"
+    case reviewed = "Reviewed"
+
+    var id: String { rawValue }
+}
+#endif
+
 private struct HistoryPane: View {
     @EnvironmentObject var core: CoreBridge
     @State private var query = ""
-    @State private var filterBadOnly = false
     @State private var selectedID: UUID?
     @State private var deleteArmedID: UUID?
     @State private var copiedDetail = false
+#if DEDUB_EXPERIMENTAL
+    @State private var filter: HistoryFilter = .all
     @State private var draftRating: FeedbackRating?
     @State private var draftIntent = ""
     @State private var draftCategory: FeedbackCategory?
     @State private var draftAudioApproved = false
-    @State private var showReviewEditor = false
     @State private var showComparisonDetails = false
     @State private var feedbackSavedFlash = false
     @State private var activeSound: NSSound?
     @State private var playingSessionID: String?
+#endif
     @Namespace private var historyNav
 
     private var filtered: [DictationEntry] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return core.history.entries.filter { entry in
-            if filterBadOnly {
-                let diag = core.diagnosticEntry(for: entry)
-                if diag?.review?.rating != .bad { return false }
+#if DEDUB_EXPERIMENTAL
+            let diag = core.diagnosticEntry(for: entry)
+            let rating = diag?.review?.rating
+            switch filter {
+            case .all:
+                break
+            case .unreviewed:
+                if rating != nil { return false }
+            case .needsCorrection:
+                if rating != .bad { return false }
+            case .reviewed:
+                if rating == nil { return false }
             }
+#endif
             if q.isEmpty { return true }
             if entry.text.localizedCaseInsensitiveContains(q) || entry.language.localizedCaseInsensitiveContains(q) {
                 return true
             }
-            if let diag = core.diagnosticEntry(for: entry) {
+#if DEDUB_EXPERIMENTAL
+            if let diag {
                 return diag.rawTranscription.localizedCaseInsensitiveContains(q) ||
                     (diag.review?.intendedOutput?.localizedCaseInsensitiveContains(q) ?? false)
             }
+#endif
             return false
         }
     }
@@ -1217,12 +1257,35 @@ private struct HistoryPane: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .onAppear {
-                if selectedID == nil { selectedID = filtered.first?.id }
+#if DEDUB_EXPERIMENTAL
+                if let reqID = core.requestedHistoryEntryID {
+                    filter = .all
+                    query = ""
+                    selectedID = reqID
+                    core.requestedHistoryEntryID = nil
+                } else if selectedID == nil {
+                    selectedID = filtered.first?.id
+                }
                 loadDraft(for: selectedEntry)
+#else
+                if selectedID == nil {
+                    selectedID = filtered.first?.id
+                }
+#endif
+            }
+#if DEDUB_EXPERIMENTAL
+            .onChange(of: core.requestedHistoryEntryID) { _, reqID in
+                if let reqID {
+                    filter = .all
+                    query = ""
+                    selectedID = reqID
+                    core.requestedHistoryEntryID = nil
+                }
             }
             .onChange(of: selectedEntry?.id) { _, _ in
                 loadDraft(for: selectedEntry)
             }
+#endif
             .onChange(of: filtered.map(\.id)) { _, ids in
                 if let current = selectedID, ids.contains(current) { return }
                 selectedID = ids.first
@@ -1230,15 +1293,16 @@ private struct HistoryPane: View {
         }
     }
 
+#if DEDUB_EXPERIMENTAL
     private func loadDraft(for entry: DictationEntry?) {
         stopAudioPlayback()
         feedbackSavedFlash = false
+        showComparisonDetails = false
         guard let entry else {
             draftRating = nil
             draftIntent = ""
             draftCategory = nil
             draftAudioApproved = false
-            showReviewEditor = false
             return
         }
         let diag = core.diagnosticEntry(for: entry)
@@ -1247,7 +1311,6 @@ private struct HistoryPane: View {
         draftIntent = (rev?.intendedOutput?.isEmpty == false) ? (rev?.intendedOutput ?? entry.text) : entry.text
         draftCategory = rev?.failureCategory
         draftAudioApproved = rev?.audioApprovedForExport ?? false
-        showReviewEditor = (rev?.rating == .bad) || ((rev?.intendedOutput?.isEmpty == false) && rev?.intendedOutput != entry.text)
     }
 
     private func stopAudioPlayback() {
@@ -1268,86 +1331,97 @@ private struct HistoryPane: View {
             playingSessionID = sessionID
         }
     }
+#endif
 
     private var listColumn: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Palette.textMuted)
-                TextField("Search history", text: $query)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 13))
-                if !query.isEmpty {
-                    Button {
-                        query = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 12))
-                            .foregroundStyle(Palette.textMuted)
+        VStack(spacing: 12) {
+            HStack(spacing: 6) {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Palette.textMuted)
+                    TextField("Search history", text: $query)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 13))
+                    if !query.isEmpty {
+                        Button {
+                            query = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 12))
+                                .foregroundStyle(Palette.textMuted)
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
+                .padding(.horizontal, 10)
+                .frame(height: 28)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(Palette.cardBg)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(Palette.border, lineWidth: 1)
+                        )
+                )
+
+#if DEDUB_EXPERIMENTAL
+                Menu {
+                    ForEach(HistoryFilter.allCases) { option in
+                        Button {
+                            filter = option
+                        } label: {
+                            if filter == option {
+                                Label(option.rawValue, systemImage: "checkmark")
+                            } else {
+                                Text(option.rawValue)
+                            }
+                        }
+                    }
+                    let summary = core.previewTrainingExportSummary()
+                    if summary.exportedCount > 0 {
+                        Divider()
+                        Button("Export reviewed (\(summary.exportedCount))…") {
+                            exportReviewedWithConsent(core: core)
+                        }
+                    }
+                } label: {
+                    Image(systemName: filter == .all ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+                        .font(.system(size: 15))
+                        .foregroundStyle(filter == .all ? Palette.textMuted : Palette.accentBlue)
+                        .frame(width: 28, height: 28)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(Palette.cardBg)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .strokeBorder(Palette.border, lineWidth: 1)
+                                )
+                        )
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help(filter == .all ? "Filter dictations" : "Filter: \(filter.rawValue)")
+#endif
             }
-            .padding(.horizontal, 10)
-            .frame(height: 28)
-            .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(Palette.cardBg)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .strokeBorder(Palette.border, lineWidth: 1)
-                    )
-            )
             .padding(.horizontal, 16)
             .padding(.top, 16)
-
-            HStack(spacing: 6) {
-                Button {
-                    filterBadOnly.toggle()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: filterBadOnly ? "hand.thumbsdown.fill" : "hand.thumbsdown")
-                            .font(.system(size: 10.5))
-                        Text("Needs fix")
-                            .font(.system(size: 11))
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(filterBadOnly ? Color.orange.opacity(0.22) : Palette.cardBg)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                    .strokeBorder(filterBadOnly ? Color.orange.opacity(0.55) : Palette.border, lineWidth: 1)
-                            )
-                    )
-                    .foregroundStyle(filterBadOnly ? Color.orange : Palette.textMuted)
-                }
-                .buttonStyle(.plain)
-
-                Spacer()
-
-                let summary = core.previewTrainingExportSummary()
-                if summary.exportedCount > 0 {
-                    Button("Export (\(summary.exportedCount))") {
-                        exportReviewedWithConsent(core: core)
-                    }
-                    .buttonStyle(.borderless)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Palette.accentBlue)
-                }
-            }
-            .padding(.horizontal, 16)
 
             if filtered.isEmpty {
                 VStack(spacing: 6) {
                     Text("No dictations match")
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(Palette.textPrimary)
+#if DEDUB_EXPERIMENTAL
+                    Text(filter == .all ? "Try another search" : "Try switching the filter or search")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Palette.textMuted)
+#else
                     Text("Try another search")
                         .font(.system(size: 12))
                         .foregroundStyle(Palette.textMuted)
+#endif
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -1355,6 +1429,7 @@ private struct HistoryPane: View {
                     LazyVStack(spacing: 2) {
                         ForEach(filtered) { entry in
                             let isSelected = selectedEntry?.id == entry.id
+#if DEDUB_EXPERIMENTAL
                             let diag = core.diagnosticEntry(for: entry)
                             HistoryListRow(
                                 entry: entry,
@@ -1369,6 +1444,20 @@ private struct HistoryPane: View {
                                     }
                                 }
                             )
+#else
+                            HistoryListRow(
+                                entry: entry,
+                                selected: isSelected,
+                                namespace: historyNav,
+                                onSelect: {
+                                    withAnimation(.spring(duration: 0.20, bounce: 0.0)) {
+                                        selectedID = entry.id
+                                        deleteArmedID = nil
+                                        copiedDetail = false
+                                    }
+                                }
+                            )
+#endif
                         }
                     }
                     .padding(.horizontal, 12)
@@ -1383,7 +1472,9 @@ private struct HistoryPane: View {
     @ViewBuilder
     private var detailColumn: some View {
         if let entry = selectedEntry {
+#if DEDUB_EXPERIMENTAL
             let diag = core.diagnosticEntry(for: entry)
+#endif
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 16) {
                     Text(entry.text)
@@ -1394,15 +1485,17 @@ private struct HistoryPane: View {
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
 
-                    // Optional non-blocking feedback row
+#if DEDUB_EXPERIMENTAL
+                    // Minimal Good/Bad feedback; Bad reveals correction editor below
                     HStack(spacing: 8) {
                         Button {
-                            draftRating = .good
-                            showReviewEditor = false
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                draftRating = .good
+                            }
                             core.saveFeedback(
                                 for: entry,
                                 rating: .good,
-                                intendedOutput: (draftIntent.trimmingCharacters(in: .whitespacesAndNewlines) != entry.text) ? draftIntent : nil,
+                                intendedOutput: nil,
                                 category: nil,
                                 audioApprovedForExport: draftAudioApproved,
                                 notes: diag?.review?.notes
@@ -1416,13 +1509,14 @@ private struct HistoryPane: View {
                         .controlSize(.small)
 
                         Button {
-                            draftRating = .bad
-                            showReviewEditor = true
                             if draftIntent.isEmpty { draftIntent = entry.text }
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                draftRating = .bad
+                            }
                             core.saveFeedback(
                                 for: entry,
                                 rating: .bad,
-                                intendedOutput: (draftIntent.trimmingCharacters(in: .whitespacesAndNewlines) != entry.text) ? draftIntent : diag?.review?.intendedOutput,
+                                intendedOutput: nil,
                                 category: draftCategory,
                                 audioApprovedForExport: draftAudioApproved,
                                 notes: diag?.review?.notes
@@ -1435,16 +1529,7 @@ private struct HistoryPane: View {
                         .tint(draftRating == .bad ? .orange : nil)
                         .controlSize(.small)
 
-                        Button(showReviewEditor ? "Hide editor" : "Correct intent") {
-                            if draftIntent.isEmpty { draftIntent = entry.text }
-                            withAnimation(.easeOut(duration: 0.16)) {
-                                showReviewEditor.toggle()
-                            }
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-
-                        if feedbackSavedFlash {
+                        if feedbackSavedFlash && draftRating != .bad {
                             Text("Saved")
                                 .font(.system(size: 11.5, weight: .medium))
                                 .foregroundStyle(.green)
@@ -1452,25 +1537,23 @@ private struct HistoryPane: View {
                         Spacer()
                     }
 
-                    if showReviewEditor {
+                    if draftRating == .bad {
                         VStack(alignment: .leading, spacing: 10) {
                             HStack {
                                 Text("Intended output")
                                     .font(.system(size: 12, weight: .semibold))
                                     .foregroundStyle(Palette.textPrimary)
                                 Spacer()
-                                if draftRating == .bad {
-                                    Picker("Issue", selection: $draftCategory) {
-                                        Text("Category (optional)").tag(FeedbackCategory?.none)
-                                        ForEach(FeedbackCategory.allCases) { cat in
-                                            Text(cat.displayName).tag(FeedbackCategory?.some(cat))
-                                        }
+                                Picker("Issue", selection: $draftCategory) {
+                                    Text("Category (optional)").tag(FeedbackCategory?.none)
+                                    ForEach(FeedbackCategory.allCases) { cat in
+                                        Text(cat.displayName).tag(FeedbackCategory?.some(cat))
                                     }
-                                    .labelsHidden()
-                                    .pickerStyle(.menu)
-                                    .controlSize(.small)
-                                    .frame(maxWidth: 210)
                                 }
+                                .labelsHidden()
+                                .pickerStyle(.menu)
+                                .controlSize(.small)
+                                .frame(maxWidth: 210)
                             }
 
                             TextEditor(text: $draftIntent)
@@ -1488,13 +1571,11 @@ private struct HistoryPane: View {
 
                             HStack(spacing: 8) {
                                 Button("Save correction") {
-                                    let effectiveRating = draftRating ?? .bad
-                                    draftRating = effectiveRating
                                     core.saveFeedback(
                                         for: entry,
-                                        rating: effectiveRating,
+                                        rating: .bad,
                                         intendedOutput: draftIntent,
-                                        category: effectiveRating == .bad ? draftCategory : nil,
+                                        category: draftCategory,
                                         audioApprovedForExport: draftAudioApproved,
                                         notes: diag?.review?.notes
                                     )
@@ -1504,11 +1585,11 @@ private struct HistoryPane: View {
                                 .controlSize(.small)
                                 .disabled(draftIntent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
-                                Button("Reset to delivered") {
-                                    draftIntent = entry.text
+                                if feedbackSavedFlash {
+                                    Text("Saved")
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .foregroundStyle(.green)
                                 }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
 
                                 Spacer()
                             }
@@ -1522,6 +1603,7 @@ private struct HistoryPane: View {
                                         .strokeBorder(Palette.border, lineWidth: 1)
                                 )
                         )
+                        .transition(.opacity.combined(with: .move(edge: .top)))
                     }
 
                     if let diag {
@@ -1631,6 +1713,7 @@ private struct HistoryPane: View {
                             }
                         }
                     }
+#endif
 
                     VStack(alignment: .leading, spacing: 8) {
                         HistoryFactRow(label: "Language", value: languageName(for: entry.language))
@@ -1655,7 +1738,9 @@ private struct HistoryPane: View {
 
                         if deleteArmedID == entry.id {
                             Button("Confirm delete") {
+#if DEDUB_EXPERIMENTAL
                                 stopAudioPlayback()
+#endif
                                 withAnimation(.spring(duration: 0.22, bounce: 0.0)) {
                                     core.deleteDictationEntry(entry)
                                     deleteArmedID = nil
@@ -1699,6 +1784,7 @@ private struct HistoryPane: View {
     }
 }
 
+#if DEDUB_EXPERIMENTAL
 private struct HistoryComparisonBlock: View {
     let label: String
     let text: String
@@ -1766,10 +1852,13 @@ private func exportReviewedWithConsent(core: CoreBridge) {
         errAlert.runModal()
     }
 }
+#endif
 
 private struct HistoryListRow: View {
     let entry: DictationEntry
+#if DEDUB_EXPERIMENTAL
     let diagnostic: CleanupDiagnosticLog.Entry?
+#endif
     let selected: Bool
     let namespace: Namespace.ID
     let onSelect: () -> Void
@@ -1788,6 +1877,7 @@ private struct HistoryListRow: View {
                     Spacer(minLength: 4)
                     ZStack(alignment: .trailing) {
                         HStack(spacing: 4) {
+#if DEDUB_EXPERIMENTAL
                             if diagnostic?.audioRelativePath != nil {
                                 Image(systemName: "waveform")
                                     .font(.system(size: 10))
@@ -1798,6 +1888,7 @@ private struct HistoryListRow: View {
                                     .font(.system(size: 10))
                                     .foregroundStyle(rating == .good ? Color.green : Color.orange)
                             }
+#endif
                             Text(relativeAge(from: entry.date))
                                 .font(.system(size: 11).monospacedDigit())
                                 .foregroundStyle(Palette.textMuted)
@@ -2069,9 +2160,13 @@ private struct LabsPane: View {
     let tab: LabsTab
 
     private var anyLabOn: Bool {
-        core.cursorHaloEnabled || core.quietMicBoostEnabled || core.screenVocabularyEnabled ||
-            core.smartCleanupEnabled || core.appleCleanupEnabled || core.learnCorrectionsEnabled ||
-            core.cleanupDiagnosticsEnabled
+        let shared = core.cursorHaloEnabled || core.quietMicBoostEnabled || core.screenVocabularyEnabled ||
+            core.smartCleanupEnabled || core.appleCleanupEnabled || core.learnCorrectionsEnabled
+#if DEDUB_EXPERIMENTAL
+        return shared || core.quickFeedbackEnabled || core.cleanupDiagnosticsEnabled
+#else
+        return shared
+#endif
     }
 
     var body: some View {
@@ -2178,7 +2273,20 @@ private struct LabsPane: View {
                                     .disabled(!core.appleCleanupAvailable && !core.appleCleanupEnabled)
                             }
                         }
-                        if tab == .discover || ((core.cursorHaloEnabled || core.quietMicBoostEnabled || core.screenVocabularyEnabled || core.learnCorrectionsEnabled || core.smartCleanupEnabled || core.appleCleanupEnabled) && core.cleanupDiagnosticsEnabled) {
+#if DEDUB_EXPERIMENTAL
+                        if tab == .discover || ((core.cursorHaloEnabled || core.quietMicBoostEnabled || core.screenVocabularyEnabled || core.learnCorrectionsEnabled || core.smartCleanupEnabled || core.appleCleanupEnabled) && core.quickFeedbackEnabled) {
+                            CardDivider()
+                        }
+                        if tab == .discover || core.quickFeedbackEnabled {
+                            SettingsRow(
+                                icon: "hand.thumbsup.fill",
+                                title: "Post-dictation quick feedback",
+                                description: "Shows minimal Good/Bad buttons for 5s after dictation without stealing focus (works even if the recording pill is off)"
+                            ) {
+                                CapsuleSwitch(isOn: $core.quickFeedbackEnabled)
+                            }
+                        }
+                        if tab == .discover || ((core.cursorHaloEnabled || core.quietMicBoostEnabled || core.screenVocabularyEnabled || core.learnCorrectionsEnabled || core.smartCleanupEnabled || core.appleCleanupEnabled || core.quickFeedbackEnabled) && core.cleanupDiagnosticsEnabled) {
                             CardDivider()
                         }
                         if tab == .discover || core.cleanupDiagnosticsEnabled {
@@ -2247,6 +2355,7 @@ private struct LabsPane: View {
                                 }
                             }
                         }
+#endif
                     }
                 }
             }

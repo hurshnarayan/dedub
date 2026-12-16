@@ -1,5 +1,7 @@
 /dedub-core
+/dedub-core-experimental
 mac/.build/
+mac/.build-experimental/
 dist/
 models/
 .refs/

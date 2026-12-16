@@ -1,3 +1,4 @@
+#if DEDUB_EXPERIMENTAL
 import Foundation
 
 public enum FeedbackRating: String, Codable, CaseIterable, Sendable {
@@ -555,3 +556,4 @@ public enum CleanupDiagnosticLog {
         }
     }
 }
+#endif

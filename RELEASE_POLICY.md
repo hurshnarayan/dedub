@@ -67,6 +67,7 @@ Distinguish clearly among **commit readiness**, **merge readiness**, and **produ
 9. Outstanding limitations are documented honestly.
 10. Both `CHANGELOG.md` and `RELEASE_NOTES.md` are up to date.
 11. Permanent non-regression checks pass against approved comparable baselines (`benchmarks/policies/non_regression.json`, max 5% median ASR latency regression tolerance on comparable repeated runs alongside absolute latency review, zero unexplained ASR accuracy loss, zero critical semantic failures across numbers, negations, conditions, deadlines, identifiers, and QA non-answering, and separate baselines for raw ASR, standalone cleanup, integrated end-to-end latency, idle memory, active memory, and soak stability). Smart Cleanup cannot become the default until >= 95% overall cleanup acceptance and >= 98% self-correction accuracy are verified.
+12. Stable build isolation verification (`just verify-stable` and `scripts/verify_stable_release.sh` against `dist/Dedub.app`) passes cleanly with zero leaked experimental training, feedback, diagnostic, retention, or export code, UI strings, or bundled helpers.
 
 ## 6. Metric integrity
 
@@ -106,6 +107,15 @@ Only prepare a final versioned release after explicit user approval. When author
 
 Never independently commit, push, tag, publish, distribute, or replace the installed application.
 
-## 9. Permanent cross-agent enforcement
+## 9. Experimental development feature exclusion (build-configuration gate)
+
+- Local training diagnostics, dataset collection, local audio retention, Good and Bad feedback controls, the post-dictation quick feedback overlay, the correction editor, and the training dataset exporter are experimental development features intended exclusively for internal model improvement.
+- None of these development features may ship in public stable releases unless explicitly approved by the user.
+- This separation must be enforced at the build-configuration level rather than through disabled-by-default runtime preferences:
+  - Stable production builds omit the `-DDEDUB_EXPERIMENTAL` Swift flag and Go `-tags experimental` (`BuildConfig=production_default`), stripping diagnostic collection, audio retention, feedback controls, correction editing, and training dataset export while reusing shared core, insertion, and UI components without maintaining separate codebases.
+  - Experimental builds enable `-DDEDUB_EXPERIMENTAL` and `-tags experimental` (`BuildConfig=experimental`) under `just bundle-experimental` (`DedubExperimental.app`).
+- Automated verification (`just verify-stable` and `scripts/verify_stable_release.sh`, also run automatically inside `just bundle`) is mandatory before packaging or shipping any stable release.
+
+## 10. Permanent cross-agent enforcement
 
 `AGENTS.md`, `QWEN.md`, `GEMINI.md`, and `CLAUDE.md` explicitly require compliance with this policy. Updating `CHANGELOG.md`, `RELEASE_NOTES.md`, and providing a release candidate assessment are permanent parts of the engineering definition of done.

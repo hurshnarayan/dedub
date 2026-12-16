@@ -3,6 +3,7 @@
 set positional-arguments
 
 CORE_BIN := "dedub-core"
+CORE_EXP_BIN := "dedub-core-experimental"
 VERSION := trim(read("VERSION"))
 LDFLAGS := "-X dedub/core/internal/version.Version=" + VERSION
 
@@ -21,6 +22,18 @@ core:
 	BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 	FULL_LDFLAGS="-X dedub/core/internal/version.Version={{VERSION}} -X dedub/core/internal/version.GitCommit=$GIT_COMMIT -X dedub/core/internal/version.GitBranch=$GIT_BRANCH -X dedub/core/internal/version.GitDirty=$GIT_DIRTY -X dedub/core/internal/version.BuildTime=$BUILD_TIME -X dedub/core/internal/version.BuildConfig=production_default"
 	cd core && go build -ldflags "$FULL_LDFLAGS" -o ../{{CORE_BIN}} ./cmd/dedub-core
+
+# Build the experimental Go core binary with -tags experimental enabled
+core-experimental:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	GIT_COMMIT="$(git rev-parse HEAD 2>/dev/null || true)"
+	GIT_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+	GIT_DIRTY="false"
+	if [ -n "$(git status --porcelain 2>/dev/null)" ]; then GIT_DIRTY="true"; fi
+	BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+	FULL_LDFLAGS="-X dedub/core/internal/version.Version={{VERSION}} -X dedub/core/internal/version.GitCommit=$GIT_COMMIT -X dedub/core/internal/version.GitBranch=$GIT_BRANCH -X dedub/core/internal/version.GitDirty=$GIT_DIRTY -X dedub/core/internal/version.BuildTime=$BUILD_TIME -X dedub/core/internal/version.BuildConfig=experimental"
+	cd core && go build -tags experimental -ldflags "$FULL_LDFLAGS" -o ../{{CORE_EXP_BIN}} ./cmd/dedub-core
 
 # Build the Swift macOS app (menu bar + overlay)
 app:
@@ -107,10 +120,21 @@ models-quality:
 smoke: core models
 	python3 scripts/smoke.py | ./{{CORE_BIN}}
 
-# Run Go core and Swift desktop unit tests
+# Run Go core and Swift desktop unit tests (stable production configuration)
 test:
 	cd core && go test ./...
 	swift test --package-path mac --enable-swift-testing -Xswiftc -F/Library/Developer/CommandLineTools/Library/Developer/Frameworks -Xlinker -F/Library/Developer/CommandLineTools/Library/Developer/Frameworks -Xlinker -rpath -Xlinker /Library/Developer/CommandLineTools/Library/Developer/Frameworks -Xlinker -rpath -Xlinker /Library/Developer/CommandLineTools/Library/Developer/usr/lib
+
+# Run Go core and Swift desktop unit tests in experimental development configuration
+test-experimental:
+	cd core && go test -tags experimental ./cmd/dedub-core ./...
+	swift test --package-path mac --scratch-path mac/.build-experimental --enable-swift-testing -Xswiftc -DDEDUB_EXPERIMENTAL -Xswiftc -F/Library/Developer/CommandLineTools/Library/Developer/Frameworks -Xlinker -F/Library/Developer/CommandLineTools/Library/Developer/Frameworks -Xlinker -rpath -Xlinker /Library/Developer/CommandLineTools/Library/Developer/Frameworks -Xlinker -rpath -Xlinker /Library/Developer/CommandLineTools/Library/Developer/usr/lib
+
+# Verify stable production build excludes all experimental training/feedback features
+verify-stable: core
+	swift build --package-path mac -c release
+	bash scripts/verify_stable_release.sh
+	if [ -d dist/Dedub.app ]; then bash scripts/verify_stable_release.sh dist/Dedub.app; fi
 
 # Run language-pack WER/CER evaluation gates against audio fixtures
 eval: models
@@ -258,12 +282,13 @@ bundle: core models
 	codesign --force --sign "$SIGN_ID" "$CONTENTS/Frameworks/libsherpa-onnx-c-api.dylib"
 	codesign --force --sign "$SIGN_ID" "$CONTENTS/MacOS/{{CORE_BIN}}"
 	codesign --force --deep --sign "$SIGN_ID" "$APP_DIR"
+	bash scripts/verify_stable_release.sh "$APP_DIR"
 	echo "Built $APP_DIR (signed: $SIGN_ID)"
 
 # Build a standalone experimental macOS app bundle at dist/DedubExperimental.app
 # containing offline Smart Cleanup (llama-server + v4b-2b-r16-c900-Q5_K_M.gguf)
-# without touching dist/Dedub.app or /Applications/Dedub.app.
-bundle-experimental: core models
+# and experimental feedback/training diagnostics without touching dist/Dedub.app or /Applications/Dedub.app.
+bundle-experimental: core-experimental models
 	#!/usr/bin/env bash
 	set -euo pipefail
 	LLAMA_BIN_DIR="benchmarks/local/cleanup-models/bin/llama-b13345"
@@ -276,16 +301,16 @@ bundle-experimental: core models
 		echo "error: missing cleanup checkpoint $CLEANUP_GGUF" >&2
 		exit 1
 	fi
-	swift build --package-path mac -c release
+	swift build --package-path mac --scratch-path mac/.build-experimental -c release -Xswiftc -DDEDUB_EXPERIMENTAL
 	APP_DIR="dist/DedubExperimental.app"
 	CONTENTS="$APP_DIR/Contents"
-	BIN_DIR="$(swift build --package-path mac -c release --show-bin-path)"
+	BIN_DIR="$(swift build --package-path mac --scratch-path mac/.build-experimental -c release -Xswiftc -DDEDUB_EXPERIMENTAL --show-bin-path)"
 	SHERPA_MOD="$(cd core && go list -m -f '{{{{.Dir}}' github.com/k2-fsa/sherpa-onnx-go-macos/v2)"
 	SHERPA_LIB="$(find "$SHERPA_MOD" -name "libsherpa-onnx-c-api.dylib" | head -n 1 | xargs dirname)"
 	rm -rf "$APP_DIR"
 	mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Frameworks" "$CONTENTS/Helpers" "$CONTENTS/Resources"
 	cp "$BIN_DIR/Dedub" "$CONTENTS/MacOS/Dedub"
-	cp "{{CORE_BIN}}" "$CONTENTS/MacOS/{{CORE_BIN}}"
+	cp "{{CORE_EXP_BIN}}" "$CONTENTS/MacOS/{{CORE_BIN}}"
 	chmod 755 "$CONTENTS/MacOS/Dedub" "$CONTENTS/MacOS/{{CORE_BIN}}"
 	cp "$SHERPA_LIB/libsherpa-onnx-c-api.dylib" "$CONTENTS/Frameworks/"
 	cp "$SHERPA_LIB/libonnxruntime.dylib" "$CONTENTS/Frameworks/"
@@ -364,5 +389,5 @@ install-experimental: bundle-experimental
 
 # Remove build outputs (core binary + swift .build + dist)
 clean:
-	rm -f {{CORE_BIN}}
-	rm -rf mac/.build dist
+	rm -f {{CORE_BIN}} {{CORE_EXP_BIN}}
+	rm -rf mac/.build mac/.build-experimental dist

@@ -21,6 +21,10 @@ import (
 	"dedub/core/internal/version"
 )
 
+func resolveDiagnosticsFlag(requested bool) bool {
+	return experimentalDiagnosticsBuild && requested
+}
+
 type runtimeStats struct {
 	HeapAlloc   uint64  `json:"heapAlloc"`
 	HeapInuse   uint64  `json:"heapInuse"`
@@ -218,7 +222,7 @@ func main() {
 				metricsEnabled = *m.MetricsFlag || traceEnabled
 			}
 			if m.DiagnosticsFlag != nil {
-				diagnosticsEnabled = *m.DiagnosticsFlag
+				diagnosticsEnabled = resolveDiagnosticsFlag(*m.DiagnosticsFlag)
 			}
 			if m.CleanupMode != "" {
 				cleanupMode = engine.NormalizeCleanupMode(m.CleanupMode)
@@ -278,7 +282,7 @@ func main() {
 			}
 		case "diagnostics":
 			if m.Enabled != nil {
-				diagnosticsEnabled = *m.Enabled
+				diagnosticsEnabled = resolveDiagnosticsFlag(*m.Enabled)
 				if tr != nil {
 					tr.SetDiagnosticsEnabled(diagnosticsEnabled)
 					tr.SetMetricsEnabled(metricsEnabled || traceEnabled || diagnosticsEnabled)
