@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "experiment_id": "EXP-027",
+  "title": "Architecture D Hybrid Routing (Hex Cleanup Tagger v3.1 EN fast path + Qwen3.5-4B complex/multilingual fallback)",
+  "status": "completed",
+  "decision": "rejected",
+  "problem": "Evaluate whether routing simple English utterances to fast CPU Hex v3.1 (5 ms) and complex English plus Hindi/Hinglish utterances to Qwen3.5-4B meaningfully reduces median latency while preserving Qwen3.5-4B quality.",
+  "hypothesis": "Escalating English transcripts matching correction, formatting, list, code, or length cues to Qwen3.5-4B while keeping short clean/simple-filler English on Hex v3.1 could lower EN p50 latency without losing accuracy.",
+  "baseline_ref": "qwen35-4b-q4-v7-go (c4ac dev, 4219 val, 1859 held_out)",
+  "candidate_ref": "hybrid-hex-qwen4b (d6e5 dev, 3ded val, f9e3 held_out)",
+  "changed_variables": [
+    "regex_cue_plus_length_router_en_to_hex_v3_or_qwen4b"
+  ],
+  "dataset_and_hardware": "benchmarks/datasets/cleanup (dev=126, validation=93, held_out=96) on 36 GiB M4 Max (macOS 26.5.1)",
+  "run_ids": [
+    "20261215T221855Z-500f118-cleanup-hybrid-hex-qwen4b-d6e5",
+    "20261215T222020Z-500f118-cleanup-hybrid-hex-qwen4b-3ded",
+    "20261215T222641Z-500f118-cleanup-hybrid-hex-qwen4b-f9e3"
+  ],
+  "results_summary": "Only 28.6% to 35.5% of EN cases (9.5% to 11.8% overall: 12/126 dev, 11/93 val, 10/96 held_out) routed to fast Hex; EN p50 dropped marginally by 25 to 57 ms (635.7->610.5 ms dev, 685.4->628.8 ms val, 657.6->617.5 ms held_out) while EN accuracy dropped on both dev (92.9%->90.5%) and validation (80.6%->77.4%) due to misrouting (e.g. Hex collapsed 'Please, please, please' on en-val-017) and held-out matched overall 88.5% while increasing combined peak RSS to 4,069.6 MiB and cold load to 1,918.3 ms.",
+  "rationale": "Rejected: adds dual-model memory overhead, dual-runtime complexity, and false-negative misrouting regressions for negligible (~10% EN, <12% overall) latency savings.",
+  "limitations": "Evaluated with a conservative regex cue router; stricter semantic routers would escalate even more EN traffic to the LLM, further reducing any fast-path benefit."
+}

@@ -7,3 +7,5 @@ FAIL-005,resolved,critical,token_truncation,chunking,v0.10.0-pre,v0.10.0,Long Hi
 FAIL-006,resolved,high,memory_growth,inference,v0.10.0,v0.10.0,Hinglish native memory grows in steps across repeated sessions
 FAIL-007,resolved,high,language_routing_failure,routing,v0.10.0,3a42d84,Intra-recording English-to-Hindi code-switch fixture hits 40.00% WER under Auto mode
 FAIL-008,resolved,high,missing_speech,postprocess_and_inference,v0.10.0,feature/model-efficiency,Intentional spoken repetitions collapse to one sentence (hist-01 40x and hist-02 59x)
+FAIL-009,resolved,high,missing_speech,postprocess_and_inference,v0.10.0,feature/intelligent-cleanup,Intentional emphatic word repetitions collapsed by collapseStutters and inline repair duplicated target month
+FAIL-010,open,critical,prompt_injection_and_hallucination,apple_cleaner,v0.10.0,,Apple Foundation Models obeys dictated prompt injections and hallucinates facts (en-dev-034/035/036/en-val-031)

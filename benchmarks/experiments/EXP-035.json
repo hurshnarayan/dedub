@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "experiment_id": "EXP-035",
+  "title": "Regularized Qwen3.5-2B rank=16 on v3_multilingual (v3-2b-r16, dropout=0.10, spoken-word EN numbers)",
+  "status": "completed",
+  "decision": "accepted",
+  "problem": "EXP-034 rank=32 overfit past c450 while EXP-033 v2-2b-r16 struggled on em-dash false starts (41.7%).",
+  "hypothesis": "Reducing capacity back to rank=16 with dropout=0.10, cosine lr=8e-5->1e-6, and spoken-word EN numbers in v3_multilingual will preserve generalization while keeping false_start gains.",
+  "baseline_ref": "EXP-033 v2-2b-r16 c750 (92.5% validation / 81.7% final_held_out / 79.6% corr)",
+  "candidate_ref": "Qwen3.5-2B v3-2b-r16 c450, c600, c750 Q4_K_M",
+  "changed_variables": [
+    "rank_16_dropout_0.10_lr_8e-5",
+    "v3_multilingual_restored_en_spoken_number_words"
+  ],
+  "dataset_and_hardware": "validation (n=93) and final_held_out (n=300, 181 correction evals) on 36 GiB M4 Max (macOS 26.5.1); independent_eval (n=240) untouched",
+  "run_ids": [
+    "20261216T015004Z-500f118-cleanup-dedub-v3-2b-r16-c450-q4km-raw-813d",
+    "20261216T015022Z-500f118-cleanup-dedub-v3-2b-r16-c600-q4km-raw-2d33",
+    "20261216T015040Z-500f118-cleanup-dedub-v3-2b-r16-c750-q4km-raw-6f36",
+    "20261216T015057Z-500f118-cleanup-dedub-v3-2b-r16-c450-q4km-raw-da11",
+    "20261216T015155Z-500f118-cleanup-dedub-v3-2b-r16-c600-q4km-raw-1414",
+    "20261216T015249Z-500f118-cleanup-dedub-v3-2b-r16-c750-q4km-raw-69af"
+  ],
+  "results_summary": "750-iter training ran 563.01 s (Peak RSS 10.81 GiB, Peak footprint 12.86 GiB, 0 swaps; lowest val_loss 0.046 at c600). On validation, c600 matched 92.5% (96.4% ordinary_natural, Q/S/R=0/0/0) and c750 hit 89.2% with 100.0% (14/14) corr. On 300-case final_held_out, c750 achieved highest correction accuracy of any trained model so far at 83.4% overall corr (151/181, EN corr=92.1% [58/63], Hinglish corr=84.5% [49/58]) with 80.3% overall raw acceptable (en=84.0%, hi=72.0%, hinglish=85.0%, p50=148.3 ms), lifting correction to 90.0% and false_start from 41.7% (EXP-033) to 66.7% without rank=32 overfitting. Overall final_held_out remained slightly below v2-2b-r16 c750 (81.7%) due to lower Hindi (72% vs 78%) and technical_vocab (50% vs 70%).",
+  "rationale": "Established complementary tradeoffs between v2-2b-r16 c750 (highest overall 81.7%, strong tech/Hindi) and v3-2b-r16 c750 (highest corr 83.4%, EN 84.0% / 92.1% corr), nominating both alongside 0.8B for final quantization and untouched independent_eval verification.",
+  "limitations": "Increasing Hinglish/Hindi ITN variants in v3 diluted Hindi general accuracy slightly compared to v2."
+}

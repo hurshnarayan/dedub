@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "experiment_id": "EXP-031",
+  "title": "Scaled v1_multilingual (12,388-row) Qwen3.5-0.8B LoRA epoch curve and failure taxonomy",
+  "status": "completed",
+  "decision": "accepted",
+  "problem": "496-example pilot v2 reached 58.1% validation accuracy but truncated multi-clause openings and missed spoken ITN symbols.",
+  "hypothesis": "Training Qwen3.5-0.8B LoRA (rank=16, scale=2.0, exact </think> mask alignment) on 12,388 zero-leakage multilingual pairs will substantially surpass all pre-trained baselines while revealing capacity and dataset limits.",
+  "baseline_ref": "EXP-029 Utter 1.7B Q6_K (56.0% final_held_out) and EXP-030 pilot-0.8b-v2 (58.1% validation)",
+  "candidate_ref": "Qwen3.5-0.8B v1-0.8b-r16 checkpoints c300, c600, c900, c1200, c1500 (Q8_0, 784.5 MiB GGUF)",
+  "changed_variables": [
+    "v1_multilingual_12388_train_862_valid_dataset",
+    "train_mlx_lora_exact_think_masking",
+    "checkpoint_epoch_sweep_c300_c600_c900_c1200_c1500"
+  ],
+  "dataset_and_hardware": "validation (n=93) and final_held_out (n=300, 181 correction evals) on 36 GiB M4 Max (macOS 26.5.1); independent_eval (n=240) untouched",
+  "run_ids": [
+    "20261216T003241Z-500f118-cleanup-dedub-v1-08b-r16-c600-q8-raw-8bff",
+    "20261216T003254Z-500f118-cleanup-dedub-v1-08b-r16-c900-q8-raw-9ac5",
+    "20261216T003308Z-500f118-cleanup-dedub-v1-08b-r16-c1200-q8-raw-a072",
+    "20261216T003322Z-500f118-cleanup-dedub-v1-08b-r16-c1500-q8-raw-1355",
+    "20261216T003344Z-500f118-cleanup-dedub-v1-08b-r16-c600-q8-raw-2e5a",
+    "20261216T003425Z-500f118-cleanup-dedub-v1-08b-r16-c900-q8-raw-e09e",
+    "20261216T003510Z-500f118-cleanup-dedub-v1-08b-r16-c1200-q8-raw-4624",
+    "20261216T003616Z-500f118-cleanup-dedub-v1-08b-r16-c300-q8-raw-52e1"
+  ],
+  "results_summary": "1,500-iter training ran 1,719.91 s (Peak RSS 9.12 GiB, Peak footprint 12.83 GiB, 0 swaps; val_loss 1.246->0.009). Validation sweep (n=93) hit 86.0% raw acceptable at c600 and c1200 (p50=119.6 to 119.9 ms, 0 QA/script/refusal errors, 92.9% to 94.6% ordinary_natural). On 300-case final_held_out, c600 peaked at 67.0% raw acceptable (en=72.0%, hi=65.0%, hinglish=64.0%, ordinary_natural=95.8% [46/48], corr=59.1% [107/181], p50=112.9 ms), beating c300 (60.7%), c900 (62.7%), c1200 (62.7%), and all 12 prior candidates (EXP-029 best Utter 56.0% / 44.8% corr). Category diagnosis on c600: 100% on invariants (already_clean, ambiguous_alternative, negation, uncertainty, dictated_question, prompt_injection, coding_prompt, incomplete_thought, spoken_list, spoken_formatting) and 93.3% on long_rambling and intentional_repetition; gaps concentrated in bare contrastives/postpositions (45.0%), false starts with em-dash (45.8%), technical ITN (43.3%), nested 3/4-hop chains (57.8%), and spoken numeral distortion (71.1%, e.g., October eighteenth->8th, nine forty->9:44, 450->440).",
+  "rationale": "Quantifies the exact sweet spot (~0.4 epochs) before synthetic template overfitting and pinpoints both the missing dataset phenomena fixed in v2_multilingual and candidate numeral/multi-hop capacity limits motivating Qwen3.5-2B comparison.",
+  "limitations": "Qwen3.5-0.8B shows numeral/ordinal precision drift and early-anchor collapse on unfamiliar 3/4-hop Hindi/Hinglish chains."
+}

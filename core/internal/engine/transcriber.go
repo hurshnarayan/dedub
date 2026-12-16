@@ -3658,16 +3658,23 @@ func (t *Transcriber) postProcess(text string, fullAudio []float32, lang string)
 }
 
 func (t *Transcriber) postProcessText(text, lang, ctcHint string, partial bool) string {
+	if lang == "" {
+		lang = t.recordingPack
+	}
+	return PostProcessDeterministic(text, lang, ctcHint, t.mergedVocab.Load(), t.stripFillers.Load(), partial)
+}
+
+// PostProcessDeterministic runs Dedub's deterministic post-ASR text cleanup
+// pipeline (stage tags, spoken formatting, fillers, disfluency cleanup,
+// Hindi/Hinglish normalization, ITN, tech words, vocabulary, and casing).
+func PostProcessDeterministic(text, lang, ctcHint string, vocab *Vocabulary, stripFillers, partial bool) string {
 	text = StripStageTags(strings.TrimSpace(text))
 	if text == "" {
 		return ""
 	}
-	if lang == "" {
-		lang = t.recordingPack
-	}
 	text = ApplySpokenFormatting(text)
 	text = ApplySpokenSymbols(text, lang)
-	if t.stripFillers.Load() {
+	if stripFillers {
 		text = StripFillersForLanguage(text, lang)
 	}
 	text = CleanDisfluencies(text, lang)
@@ -3682,7 +3689,6 @@ func (t *Transcriber) postProcessText(text, lang, ctcHint string, partial bool) 
 		return ""
 	}
 	var allWords []string
-	vocab := t.mergedVocab.Load()
 	if vocab != nil {
 		allWords = vocab.Words()
 	}

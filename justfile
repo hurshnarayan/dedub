@@ -152,6 +152,10 @@ bench-dataset dataset: core
 bench-validate:
 	cd core && go run -ldflags "{{LDFLAGS}}" ./cmd/dedub-bench validate
 
+# Run Smart Cleanup text-only benchmark CLI (e.g. just bench-cleanup validate | run --provider go-deterministic)
+bench-cleanup *args:
+	cd core && go run -ldflags "{{LDFLAGS}}" ./cmd/dedub-bench cleanup "$@"
+
 # Resume an interrupted or stale benchmark run
 bench-resume run_id: core
 	cd core && go run -ldflags "{{LDFLAGS}}" ./cmd/dedub-bench resume {{run_id}}

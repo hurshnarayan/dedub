@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "experiment_id": "EXP-024",
+  "title": "Smart Cleanup Stage A Baselines (Go deterministic, AppleCleaner, Apple optimized) and intentional-repetition bugfix",
+  "status": "completed",
+  "decision": "accepted",
+  "problem": "Establish verified cleanup-only baselines on the new stratified 315-case multilingual benchmark (dev=126, validation=93, held_out=96 across EN, HI, Hinglish) and diagnose failures in existing deterministic Go cleanup and macOS SystemLanguageModel (AppleCleaner).",
+  "hypothesis": "Measuring Go deterministic post-processing and Apple Foundation Models on identical transcript fixtures exposes whether current cleanup resolves real spoken self-corrections, preserves intentional repetitions, resists prompt injection, and supports Hindi/Hinglish.",
+  "baseline_ref": "Committed 500f118 (v0.10.0, existing PostProcessDeterministic and AppleCleaner)",
+  "candidate_ref": "Stage A baseline runs + collapseStutters/resolveInlineSelfCorrection fix and mandatory Apple regression markers",
+  "changed_variables": [
+    "PostProcessDeterministic_extracted_for_cleanup_benchmark",
+    "allowedDuplicateWords_and_collapseStutters_emphatic_repetition_fix",
+    "resolveInlineSelfCorrection_prefix_dedup_fix",
+    "AppleCleaner_optimized_delimiter_and_correction_guard_control"
+  ],
+  "dataset_and_hardware": "benchmarks/datasets/cleanup/{en,hi,hinglish}.jsonl (315 cases: 126 dev, 93 validation, 96 held_out) on 36 GiB M4 Max (macOS 26.5.1)",
+  "run_ids": [
+    "20261215T213758Z-500f118-cleanup-go-deterministic-a7bf",
+    "20261215T213758Z-500f118-cleanup-go-deterministic-3757",
+    "20261215T213759Z-500f118-cleanup-apple-cleaner-2923",
+    "20261215T213821Z-500f118-cleanup-apple-cleaner-7f1e",
+    "20261215T214334Z-500f118-cleanup-apple-optimized-1ea5",
+    "20261215T214357Z-500f118-cleanup-apple-optimized-70dd",
+    "20261215T222321Z-500f118-cleanup-go-deterministic-fab5",
+    "20261215T222322Z-500f118-cleanup-apple-cleaner-db3f",
+    "20261215T222335Z-500f118-cleanup-apple-optimized-2126"
+  ],
+  "results_summary": "go-deterministic achieved 77.0% dev / 75.3% validation / 81.2% held_out acceptable (20.8% / 0.0% / 14.3% correction accuracy, 0.0 ms p50) and exposed the FAIL-009 collapseStutters bug on 'Never, never, never...', which was fixed and regression tested. Apple Foundation Models (apple-cleaner cold) scored only 57.1% dev / 58.1% validation / 68.8% held_out on English (0.0% held-out correction accuracy, p50=316.7 to 371.7 ms, cold=802.1 to 1,131.1 ms) and does not support Hindi or Hinglish. The prewarmed apple-optimized control achieved 59.5% dev / 51.6% validation / 68.8% held_out and still obeyed prompt injections (banana haiku on en-dev-035, 'Hello world.' on en-dev-036) and hallucinated facts (en-dev-034, en-val-031).",
+  "rationale": "Establishes authoritative Stage A baselines across all three splits, fixes the intentional-repetition regression cleanly in Go, and permanently locks Apple Foundation Models failures as mandatory regression fixtures (FAIL-010).",
+  "limitations": "Apple SystemLanguageModel evaluations cover English only because supportsLocale('hi') returns false on macOS 26.5.1."
+}

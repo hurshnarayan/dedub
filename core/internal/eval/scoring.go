@@ -171,6 +171,12 @@ func NormalizeForEval(s string) string {
 	return normalizedText(canonicalText(s))
 }
 
+// TokenizeForEval returns canonical Normalized NFC tokens using auto_script
+// segmentation (space-delimited words + cluster segmentation for unspaced scripts).
+func TokenizeForEval(s string) []string {
+	return tokenizeForWER(NormalizeForEval(s), ScoreOptions{})
+}
+
 func countEditsOpts(reference, hypothesis string, opts ScoreOptions) EditCounts {
 	words := tokenizeForWER(reference, opts)
 	chars := []rune(reference)

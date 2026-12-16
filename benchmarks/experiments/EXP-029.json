@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "experiment_id": "EXP-029",
+  "title": "Scorer hardening (raw vs delivered vs unsupported languages, translation/refusal detection) and untouched 300-case final_held_out evaluation",
+  "status": "completed",
+  "decision": "accepted",
+  "problem": "Original held_out contained only 14 correction cases and masked raw model translation/refusal failures (en-ho-028) or credited English-only taggers/models with deterministic passthrough scores on Hindi/Hinglish.",
+  "hypothesis": "Scoring raw outputs separately from post-processed/fallback deliveries, catching same-script translations and multilingual refusals, disallowing unsupported language credit, and adding a fresh untouched 300-case final_held_out suite (181 correction-evaluated cases) yields truthful cross-model evaluation.",
+  "baseline_ref": "Legacy held_out scorer (cleanup.go v1 prior to split scoring)",
+  "candidate_ref": "Hardened cleanup.go + 300-case final_held_out dataset across all 12 baseline/specialist/generalist candidates",
+  "changed_variables": [
+    "cleanup_go_raw_vs_delivered_vs_unsupported_scoring",
+    "same_script_translation_and_multilingual_refusal_detection",
+    "final_held_out_300_case_partition_100_per_lang_181_correction_evals"
+  ],
+  "dataset_and_hardware": "benchmarks/datasets/cleanup (final_held_out=300: 100 en, 100 hi, 100 hinglish, total tracked=615) on 36 GiB M4 Max (macOS 26.5.1)",
+  "run_ids": [
+    "20261215T231001Z-500f118-cleanup-go-deterministic-9ef2",
+    "20261215T231001Z-500f118-cleanup-apple-cleaner-fcd5",
+    "20261215T231041Z-500f118-cleanup-apple-optimized-8b07",
+    "20261215T231124Z-500f118-cleanup-hex-v3-coreml-ffea",
+    "20261215T231126Z-500f118-cleanup-hex-v3-coreml-itn-6a73",
+    "20261215T231140Z-500f118-cleanup-spokenly-gguf-q8-kv8-go-8d05",
+    "20261215T231234Z-500f118-cleanup-herald-q8-en-go-9a05",
+    "20261215T231330Z-500f118-cleanup-utter-q6k-spec-kv8-go-6878",
+    "20261215T231417Z-500f118-cleanup-qwen35-08b-q8-v5-go-20e6",
+    "20261215T231519Z-500f118-cleanup-qwen3-17b-q4-v4-go-586c",
+    "20261215T231634Z-500f118-cleanup-qwen35-2b-q4-v7-go-987f",
+    "20261215T231819Z-500f118-cleanup-qwen35-4b-q4-v7-go-27f5"
+  ],
+  "results_summary": "All 12 candidates scored under identical untouched 300-case conditions (0 dataset leakage across 615 total cases). Top score: Utter Q6_K + ngram-simple + kv8 + Go (56.0% overall, 66.0% EN, 45.0% HI, 57.0% Hinglish, 44.8% corr, 134.7 ms p50, 1,599 MiB RSS), followed by Qwen3.5-4B-Q4 v7+spec+Go (52.7% raw / 53.3% deliv, 36.5% corr, 687.0 ms p50, 4,383 MiB RSS), Spokenly Q8 (44.3%, 57.0% EN, 6 Hindi script violations), Qwen3-1.7B-Q4 (41.0%), Qwen3.5-2B-Q4 (40.3%, 17.7% corr, 1,960 MiB RSS), Qwen3.5-0.8B-Q8 (35.7%, 11.6% corr, 1,316 MiB RSS), go-deterministic (33.7%, 6.1% corr), Hex v3.1+ITN EN-only (16.0% overall, 45.0% raw EN / 48.0% deliv EN, 0.0% HI/Hinglish), Herald Q8 EN-only (14.7% overall, 44.0% EN, 0.0% HI/Hinglish), Apple Optimized EN-only (10.0% overall, 30.0% EN, S=1 R=1), Apple Baseline EN-only (9.3% overall, 28.0% EN). Establishes definitive evidence justifying custom multilingual LoRA fine-tuning on Qwen3.5-0.8B/2B before production integration.",
+  "rationale": "Eliminates metric ambiguity and proves no off-the-shelf model approaches >=95% multilingual quality or >=98% correction accuracy within Dedub's latency and memory envelope.",
+  "limitations": "Evaluated synthetic and human-authored text inputs without TTS-ASR transcript noise; real audio-to-cleaned-text verification waits until a candidate model meets quality gates."
+}

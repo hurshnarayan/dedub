@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "failure_id": "FAIL-009",
+  "title": "Intentional emphatic word repetitions collapsed by collapseStutters and inline repair duplicated target month",
+  "status": "resolved",
+  "severity": "high",
+  "category": "missing_speech",
+  "origin_layer": "postprocess_and_inference",
+  "first_affected_version": "v0.10.0",
+  "fixed_version": "feature/intelligent-cleanup (working tree)",
+  "run_id": "20261215T213758Z-500f118-cleanup-go-deterministic-a7bf",
+  "recording_id": "en-dev-003",
+  "config_id": "go-deterministic",
+  "observed_behavior": "On commit 500f118, collapseStutters() collapsed intentional triplicates such as 'Never, never, never share the API key.' into 'Never, share the API key.' because allowedDuplicateWords lacked words such as 'never', 'please', 'slowly', 'haan', and 'bilkul' and treated comma-separated emphatic repeats identically to accidental unpunctuated stutters. In addition, resolveInlineSelfCorrection() on 'March twelfth no wait March nineteenth' emitted a duplicated context token ('March March nineteenth.').",
+  "expected_behavior": "Preserve intentional punctuated or sentence-delimited emphatic repetitions (e.g. 'Never, never, never...', 'Test, test, test...', 'Wait, wait, wait...') while continuing to collapse accidental unpunctuated stutters (e.g. 'the the', 'I, I') and resolve inline corrections cleanly without duplicate prefix words.",
+  "supporting_evidence": [
+    "core/internal/engine/cleanup.go",
+    "core/internal/engine/cleanup_test.go",
+    "benchmarks/datasets/cleanup/en.jsonl"
+  ],
+  "resolution": "Added missing emphatic words across English, Hindi, and Hinglish to allowedDuplicateWords, taught collapseStutters to distinguish punctuated emphatic triplicates and sentence-boundary repeats from accidental stutters and punctuated pronoun stutters, and trimmed trailing overlapping prefix words before resolved replacement phrases in resolveInlineSelfCorrection().",
+  "regression_fixture": "en-dev-003"
+}

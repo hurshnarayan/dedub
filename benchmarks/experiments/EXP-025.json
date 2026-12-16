@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "experiment_id": "EXP-025",
+  "title": "Architecture A (Hex Cleanup Tagger v3.1 Core ML CPU) and Architecture B (Spokenly Cleanup 1 Core ML ANE vs llama.cpp Metal)",
+  "status": "completed",
+  "decision": "rejected",
+  "problem": "Evaluate specialized lightweight task models across non-autoregressive tagging (Hex Cleanup Tagger v3.1, ~30.4 MB INT8 Core ML on CPU) and specialized small generative cleanup (spokenly/cleanup-1, Qwen3-0.6B LoRA, ~610 MB GGUF Q8_0 vs 737 MB Core ML ANE) for EN, Hindi, and Hinglish quality, memory, and latency.",
+  "hypothesis": "Specialized cleanup models might outperform zero-shot compact chat models with lower RAM and sub-100ms latency, potentially solving English and/or multilingual cleanup within budget.",
+  "baseline_ref": "go-deterministic (a7bf/3757/fab5) and apple-cleaner (2923/7f1e/db3f)",
+  "candidate_ref": "hex-v3-coreml, hex-v3-coreml-itn (+PostProcessDeterministic), spokenly-gguf-q8-kv8 (-c 512 --cache-type-k q8_0 --cache-type-v q8_0), spokenly-coreml ANE probe",
+  "changed_variables": [
+    "Architecture_A_Ettin32M_SpanCRF_CoreML_CPU_with_and_without_Go_ITN",
+    "Architecture_B_Spokenly_Cleanup1_Q8_Metal_c512_kvq8_and_CoreML_ANE_probe"
+  ],
+  "dataset_and_hardware": "benchmarks/datasets/cleanup (dev=126, validation=93, held_out=96) on 36 GiB M4 Max (macOS 26.5.1)",
+  "run_ids": [
+    "20261215T214510Z-500f118-cleanup-hex-v3-coreml-8cb3",
+    "20261215T215807Z-500f118-cleanup-hex-v3-coreml-itn-1c74",
+    "20261215T221358Z-500f118-cleanup-hex-v3-coreml-itn-e6dc",
+    "20261215T222348Z-500f118-cleanup-hex-v3-coreml-82c5",
+    "20261215T222349Z-500f118-cleanup-hex-v3-coreml-itn-c895",
+    "20261215T214539Z-500f118-cleanup-spokenly-gguf-q8-5823",
+    "20261215T220137Z-500f118-cleanup-spokenly-gguf-q8-kv8-b63c",
+    "20261215T221359Z-500f118-cleanup-spokenly-gguf-q8-kv8-6db4",
+    "20261215T222400Z-500f118-cleanup-spokenly-gguf-q8-kv8-21ea"
+  ],
+  "results_summary": "Hex v3.1 + Go ITN (hex-v3-coreml-itn) achieved 5.0 ms dev / 5.3 ms held_out p50 (302 ms cold) at 206 to 210 MiB RSS and 30.4 MB disk with 0 QA leaks, reaching 76.2% dev / 71.0% val / 84.4% held_out EN (50% / 20% / 75% EN corr), but failed multi-step non-extractive English rewrites, collapsed 'Test, test, test' (en-ho-017), and provides 0% Hindi/Hinglish correction capability. Spokenly Cleanup 1 GGUF Q8 (-c 512 --kv-q8 + Go ITN) cut Metal RSS from 2,113.6 MiB (-c 2048) to 919.9 to 1,204.1 MiB at 87.6 to 94.7 ms EN p50 and scored 78.6% dev / 80.6% val / 87.5% held_out on English (75% / 80% / 50% corr, 0 QA leaks), but dropped 3x intentional repetitions ('Never, never, never'), misfired on literal formatting requests (en-dev-032), and severely corrupted Hindi (59.5% dev, 0.0% held_out corr, hallucinated numbers like 24->16 and Cyrillic 'К' date loops). On Core ML ANE, CleanupNeuralEngine.mlmodelc required 10,787.7 ms cold compile on first load, 404.6 ms cached load, 11.27 ms per 16-token step, and 464.5 MiB app RSS.",
+  "rationale": "Rejected as standalone production Smart Cleanup winners because neither fulfills the multilingual (EN/HI/Hinglish >=95% quality) mandate: Hex is purely extractive and EN-only, and Spokenly breaks Hindi and intentional triplicates. Their measured evidence confirms why task-specific multilingual fine-tuning works well for small models (75-80% EN corr on 0.6B LoRA vs 0-25% zero-shot) and why Q8 KV cache + compact context cuts GGUF RAM by >50%.",
+  "limitations": "Hex v3.1 Python harness evaluated the Core ML CPU heads + 15-state CRF + safety + render directly using Dedub Go PostProcessDeterministic rather than porting Hex's full Rust numeric ITN parser, which Go ITN replaced."
+}

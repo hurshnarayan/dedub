@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "experiment_id": "EXP-038",
+  "title": "Smart Cleanup context-loss audit, llama-server 240-request memory stabilization, permanent semantic benchmark extension, and initial v4 LoRA refinement",
+  "status": "completed",
+  "decision": "accepted",
+  "problem": "v2/v3 Dedub LoRA models dropped secondary clauses, reasoning, conditions, exceptions, and uncertainty on long rambling speech; llama-server b13345 grew RSS from 1,462.5 MiB to 3,345.4 MiB across 240 requests even with cache_prompt=false; and existing cleanup metrics lacked per-fact retention and unwanted-summarization checks.",
+  "hypothesis": "Removing over-compressed/defective training pairs, adding long multi-thought/uncertainty/condition pairs in v4_multilingual, uncapping n_predict and bounding llama-server checkpoint/RAM caches (--cache-ram 32 --ctx-checkpoints 2), and scoring per-fact retention in core/internal/bench/cleanup.go will materially improve semantic completeness and eliminate server memory growth.",
+  "baseline_ref": "dedub-v2-2b-r16-c750-q4km and dedub-v2-08b-r16-c450-q8 on dev (9013, 4bed) and llama-server default --cache-ram 8192",
+  "candidate_ref": "v4-0.8b-r16 (c600 Q8_0), v4-2b-r16 (c900 Q4_K_M), bounded llama-server (--cache-ram 32 --ctx-checkpoints 2 -np 1 --kv-q8), and core/internal/bench semantic fact scorer + untouched final_eval_v4 (n=300)",
+  "changed_variables": [
+    "removed_394_compressed_and_424_dropped_hindi_deadline_and_110_postpositive_contrastive_training_rows",
+    "created_v4_multilingual_train_9346_valid_812_with_826_long_300plus_char_rows",
+    "uncapped_bench_n_predict_from_768_to_3072_and_ctx_4096",
+    "bounded_llama_server_cache_ram_32_ctx_checkpoints_2",
+    "added_semantic_fact_retention_and_long_form_scoring_and_final_eval_v4_300_cases"
+  ],
+  "dataset_and_hardware": "dev (n=139), validation (n=93), held_out (n=96), and v4_multilingual (train=9,346, valid=812) on 36 GiB M4 Max (macOS 26.5.1)",
+  "run_ids": [
+    "20261216T044755Z-500f118-cleanup-dedub-v2-2b-r16-c750-v4ref-dev-9013",
+    "20261216T044820Z-500f118-cleanup-dedub-v2-08b-r16-c450-v4ref-dev-4bed",
+    "20261216T050918Z-500f118-cleanup-v4-08b-r16-c600-q8-0-raw-10ec",
+    "20261216T050950Z-500f118-cleanup-v4-08b-r16-c600-q8-0-raw-8c25",
+    "20261216T053207Z-500f118-cleanup-v4-2b-r16-c900-q4-k-m-raw-fd15",
+    "20261216T053258Z-500f118-cleanup-v4-2b-r16-c900-q4-k-m-raw-6ce1",
+    "20261216T060915Z-500f118-cleanup-v4-2b-r16-c900-q4km-ho-5940"
+  ],
+  "results_summary": "Root-cause audit cleared Go PostProcessDeterministic of clause omission and traced context drops to v3 dataset compression (1 row >=300 chars, 66 markdown outputs, defective templates). Bounding llama-server to --cache-ram 32 --ctx-checkpoints 2 -np 1 --kv-q8 flattened 240-request memory at 1,526.5 to 1,529.2 MiB RSS (375 to 377 MB phys_footprint, p50=130.4 ms) vs 3,345.4 MiB default leak. Extended benchmark schema to 1,168 cases across all splits (0 errors) including new untouched final_eval_v4 (n=300, 93 long_form, 100 corrections). v4-0.8b-r16 c600 (746.25s, 0 swaps) lifted dev from 77.7% to 84.9% (factRet 95.2%) and validation to 84.9%; v4-2b-r16 c900 (893.82s, 0 swaps) hit 96.8% on validation (99.5% factRet, 100.0% [14/14] corr, 0 unwanted summaries) and 88.5% on held_out, while exposing ITN/repetition regressions on dev from downsampling v3 ITN/repetition rows.",
+  "rationale": "Established exact root causes of both context loss and llama-server memory growth, built permanent semantic-fact retention scoring, and showed v4 context-preservation works cleanly once ITN/repetition/contrastive buckets are restored in v4b.",
+  "limitations": "v4_multilingual downsampled v3 ITN and repetition buckets and excluded 5-gram-colliding Hinglish contrastive pairs, hurting dev ITN/repetition scores prior to v4b restoration."
+}

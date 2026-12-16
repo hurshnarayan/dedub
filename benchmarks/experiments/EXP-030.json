@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "experiment_id": "EXP-030",
+  "title": "Smart Cleanup v1 MLX LoRA feasibility pilot on Qwen3.5-0.8B and untouched 240-case independent_eval creation",
+  "status": "completed",
+  "decision": "accepted",
+  "problem": "Zero-shot and prior third-party Apache-2.0 cleanup models topped out at 56.0% overall (44.8% corr) on 300-case final_held_out, while final_held_out itself has now been used for model selection.",
+  "hypothesis": "Training Qwen3.5-0.8B via stabilized MLX LoRA (AdamW, cosine schedule with warmup, scale=2.0, untouched HF weight merge via merge_mlx_lora_to_hf.py) and isolating a brand-new 240-case independent_eval partition creates a clean, verifiable path toward scaling multilingual cleanup.",
+  "baseline_ref": "EXP-029 zero-shot Qwen3.5-0.8B-Q8 (33.3% raw / 35.7% deliv on final_held_out) and 12-candidate baselines",
+  "candidate_ref": "Qwen3.5-0.8B pilot LoRA (pilot-0.8b-v2: rank=16, scale=2.0, cosine 1.5e-4->1e-6, 180 iters on 496/58 rows) + untouched 240-case independent_eval",
+  "changed_variables": [
+    "independent_eval_240_case_split_80_per_lang_40_ordinary_40_stress",
+    "merge_mlx_lora_to_hf_norm_and_conv1d_preservation",
+    "pilot_v2_scale_2_cosine_schedule_stabilization",
+    "train_mlx_lora_enable_thinking_false_mask_alignment"
+  ],
+  "dataset_and_hardware": "Pilot data (496 train / 58 valid) -> validation (n=93) on 36 GiB M4 Max (macOS 26.5.1); independent_eval (n=240, total cleanup dataset=855) untouched",
+  "run_ids": [
+    "20261216T000036Z-500f118-cleanup-dedub-pilot-08b-v2-q8-raw-d1ba",
+    "20261216T000102Z-500f118-cleanup-dedub-pilot-08b-v2-q4km-raw-a047"
+  ],
+  "results_summary": "Pilot 1 (lr=1e-4 Adam, default scale=20.0, mlx_lm.fuse) failed via (1) mlx_lm.fuse RMSNorm(+1.0) and conv1d permutation double-shifting convert_hf_to_gguf.py, and (2) scale=20 weight explosion (val_loss spiked 0.338->1.711). Stabilized Pilot 2 (merge_mlx_lora_to_hf.py, scale=2.0, rank=16, cosine+warmup, 195.03 s, Peak RSS 5.60 GiB, Peak footprint 9.15 GiB, 0 swaps) converged cleanly (val_loss 1.493->0.125) and lifted validation (n=93) raw acceptable to 58.1% Q8_0 (en=74.2%, hi=51.6%, hinglish=48.4%, corr=57.1%, p50=98.8 ms, Q/S/R=0/0/0) and 57.0% Q4_K_M (87.1 ms, corr=64.3%). Failure audit surfaced three systematic gaps resolved for scaled training: </think> mask misalignment (fixed in train_mlx_lora.py), prefix-deletion over-triggering, and spoken ITN/number gaps, yielding the validated 12,388-train / 862-valid v1_multilingual dataset (0 eval overlap across all 855 tracked cases).",
+  "rationale": "Pilot proved stable Apple Silicon MLX LoRA training, faithful llama.cpp GGUF conversion, and a +25 pp jump from just 496 examples, justifying full 12,388-example training on Qwen3.5-0.8B and rank/2B comparison.",
+  "limitations": "496-example pilot remained vulnerable to multi-clause prefix truncation and spoken symbol ITN errors until addressed in the 12,388-example v1_multilingual corpus."
+}

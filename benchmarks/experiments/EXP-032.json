@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "experiment_id": "EXP-032",
+  "title": "Targeted v2_multilingual (14,319-row) Qwen3.5-0.8B LoRA evaluation on validation and 300-case final_held_out",
+  "status": "completed",
+  "decision": "accepted",
+  "problem": "v1-0.8b-r16 plateaued at 67.0% on final_held_out (c600) due to bare contrastives, postposition replacements, em-dash false starts, CLI ITN, and spoken numeral drift.",
+  "hypothesis": "Training Qwen3.5-0.8B (rank=16, scale=2.0, 900 iters) on the targeted 14,319-row v2_multilingual corpus will substantially raise correction resolution across EN, HI, and Hinglish while revealing true 0.8B capacity boundaries vs Qwen3.5-2B.",
+  "baseline_ref": "EXP-031 v1-0.8b-r16 c600 (67.0% final_held_out / 59.1% corr) and EXP-029 Utter 1.7B (56.0% / 44.8% corr)",
+  "candidate_ref": "Qwen3.5-0.8B v2-0.8b-r16 checkpoints c300..c900 (Q8_0, 784.5 MiB GGUF)",
+  "changed_variables": [
+    "v2_multilingual_14319_train_969_valid_corpus_zero_overlap",
+    "contrastive_4hop_emdash_false_start_and_cli_itn_coverage",
+    "person_name_consistency_guard_in_dataset_builder"
+  ],
+  "dataset_and_hardware": "validation (n=93) and final_held_out (n=300, 181 correction evals) on 36 GiB M4 Max (macOS 26.5.1); independent_eval (n=240) untouched",
+  "run_ids": [
+    "20261216T005632Z-500f118-cleanup-dedub-v2-08b-r16-c900-q8-raw-032c",
+    "20261216T005652Z-500f118-cleanup-dedub-v2-08b-r16-c450-q8-raw-fe09",
+    "20261216T005733Z-500f118-cleanup-dedub-v2-08b-r16-c600-q8-raw-fb13",
+    "20261216T005814Z-500f118-cleanup-dedub-v2-08b-r16-c750-q8-raw-6258",
+    "20261216T005858Z-500f118-cleanup-dedub-v2-08b-r16-c900-q8-raw-fb0c"
+  ],
+  "results_summary": "v2-0.8b-r16 trained 900 iters in 1,030.25 s (Peak RSS 8.84 GiB, Peak footprint 12.55 GiB, 0 swaps; val_loss 1.234->0.021). On validation (n=93), c900 reached 89.2% raw acceptable (en=83.9%, hi=90.3%, hinglish=93.5%, corr=92.9% [13/14], ordinary_natural=94.6%, p50=117.4 ms, Q/S/R=0/0/0). On 300-case final_held_out, c450 achieved 77.7% raw acceptable (en=76.0%, hi=75.0%, hinglish=82.0%, corr=77.9% [141/181], ordinary_natural=91.7%, p50=105.7 ms) and c900 achieved 76.3% overall (hinglish=85.0% [87.9% corr], ordinary_natural=95.8%, corr=75.7%, p50=112.3 ms), doubling correction accuracy from 59.1% (v1) to 77.9% (v2) with correction category jumping 45.0%->90.0% and nested_correction 57.8%->82.2%. Remaining 0.8B bottlenecks: em-dash false_start clause hallucination/drops (37.5%), CLI technical ITN (46.7%), spoken digit accuracy (nine zero nine two->92, 68.9%), and Hindi checkpoint oscillation (c450 75.0%->c600 47.0%).",
+  "rationale": "Demonstrates major gains from targeted v2_multilingual coverage while establishing quantitative evidence that 0.8B falls short of >=95% / >=98% correction reliability, directly justifying capacity scaling to Qwen3.5-2B.",
+  "limitations": "0.8B model still exhibits spoken digit errors, false-start clause hallucination, and Hindi checkpoint sensitivity across training steps."
+}

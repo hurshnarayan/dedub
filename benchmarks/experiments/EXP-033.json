@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "experiment_id": "EXP-033",
+  "title": "Qwen3.5-2B v2_multilingual LoRA (v2-2b-r16) Q4_K_M vs Q8_0 evaluation on validation and 300-case final_held_out",
+  "status": "completed",
+  "decision": "accepted",
+  "problem": "Qwen3.5-0.8B peaked at 77.7% overall (77.9% corr) on final_held_out with numeral/digit errors and Hindi checkpoint oscillation.",
+  "hypothesis": "Scaling model capacity to Qwen3.5-2B (rank=16, scale=2.0, 900 iters) on identical v2_multilingual data will outperform 0.8B and quantify Q4_K_M (1.2 GiB) vs Q8_0 (1.97 GiB) tradeoffs.",
+  "baseline_ref": "EXP-032 v2-0.8b-r16 (89.2% validation / 77.7% final_held_out)",
+  "candidate_ref": "Qwen3.5-2B v2-2b-r16 c450, c600, c750, c900 (Q4_K_M 1.2 GiB and Q8_0 1.97 GiB GGUF)",
+  "changed_variables": [
+    "qwen35_2b_backbone_24_layers_hidden_2048",
+    "quantization_comparison_q4km_vs_q8_0"
+  ],
+  "dataset_and_hardware": "validation (n=93) and final_held_out (n=300, 181 correction evals) on 36 GiB M4 Max (macOS 26.5.1); independent_eval (n=240) untouched",
+  "run_ids": [
+    "20261216T011213Z-500f118-cleanup-dedub-v2-2b-r16-c450-q4km-raw-cf27",
+    "20261216T011231Z-500f118-cleanup-dedub-v2-2b-r16-c600-q4km-raw-25b1",
+    "20261216T011249Z-500f118-cleanup-dedub-v2-2b-r16-c750-q4km-raw-1e6f",
+    "20261216T011307Z-500f118-cleanup-dedub-v2-2b-r16-c900-q4km-raw-86e3",
+    "20261216T011334Z-500f118-cleanup-dedub-v2-2b-r16-c450-q4km-raw-5100",
+    "20261216T011427Z-500f118-cleanup-dedub-v2-2b-r16-c750-q4km-raw-ac73",
+    "20261216T011522Z-500f118-cleanup-dedub-v2-2b-r16-c900-q4km-raw-cd5d",
+    "20261216T011616Z-500f118-cleanup-dedub-v2-2b-r16-c750-q8-raw-88ca",
+    "20261216T011724Z-500f118-cleanup-dedub-v2-2b-r16-c900-q8-raw-839a"
+  ],
+  "results_summary": "v2-2b-r16 trained 900 iters in 691.13 s (Peak RSS 11.14 GiB, Peak footprint 13.18 GiB, 0 swaps; val_loss 1.322->0.015). On validation (n=93), c750 and c900 Q4_K_M both reached 92.5% raw acceptable (c900: 100.0% [14/14] corr, 100.0% Hinglish, 93.5% HI [actual 96.8% excl. pre-existing hi-val-015 hyphen token scorer quirk], 96.4% ordinary_natural, p50=163.8 ms; c750: en=90.3%, hi=90.3%, hinglish=96.8%, f1=0.962). On final_held_out (n=300), c750 Q4_K_M achieved 81.7% raw acceptable (en=82.0%, hi=78.0%, hinglish=85.0%, ordinary_natural=95.8% [46/48, f1=0.990], corr=79.6%, p50=153.6 ms, Q/S/R=0/0/0), c900 Q4_K_M reached 81.3% (hi=83.0%, hinglish=85.0%, p50=151.8 ms), and c450 reached 84.5% (153/181) corr. Q4_K_M outperformed Q8_0 in both speed (153.6 vs 184.9 ms p50) and raw acceptable (81.7% vs 80.7%). Category diagnosis of the 55 failures surfaced specific missing constructs in v2_multilingual: em-dash false starts (41.7%), algorithmic Hindi 11..9999 spoken numerals (e.g., 28->14, 2380->2350), Devanagari spoken URLs/paths, Hinglish CLI flags/SQL trailing verbs, and Markdown backticks on env vars.",
+  "rationale": "Proves 2B cleanly exceeds 0.8B stability and accuracy while running faster at Q4_K_M than Q8_0, and pinpoints exact high-leverage v3_multilingual fixes.",
+  "limitations": "Q4_K_M weights add 1.2 GiB storage (above 500 MB preference) and require sequential execution after ASR."
+}

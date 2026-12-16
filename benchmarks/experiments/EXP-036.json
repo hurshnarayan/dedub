@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "experiment_id": "EXP-036",
+  "title": "Paired Qwen3.5-0.8B v3_multilingual check, Q4_K_M/Q5_K_M/Q6_K/Q8_0 quantization ladder, KV/speculative tuning, -np 1 memory plateau, and ASR contention probes",
+  "status": "completed",
+  "decision": "accepted",
+  "problem": "Need apples-to-apples 0.8B vs 2B comparison on v3_multilingual, quantization fidelity/speed verification (Q4_K_M..Q8_0), KV/ngram-spec measurements, repeated-session RSS bounds, and simultaneous vs sequential ASR contention verification before running untouched independent_eval.",
+  "hypothesis": "Q4_K_M + KV-q8 + single-slot (-np 1) + ngram-simple (n=3, m=16) on Qwen3.5-2B v2/v3 achieves highest quality/latency/memory balance with zero ASR regression when run sequentially post-ASR.",
+  "baseline_ref": "EXP-033 v2-2b-r16 and EXP-035 v3-2b-r16 default multi-slot servers",
+  "candidate_ref": "v3-0.8b-r16 (c450/c600/c750), v2-2b-r16 / v3-2b-r16 c750 (Q4_K_M, Q5_K_M, Q6_K, Q8_0), -np 1 KV-q8 spec-ngram, and bench-quick ASR contention",
+  "changed_variables": [
+    "qwen35_08b_v3_multilingual_750_iter_paired_run",
+    "gguf_quant_ladder_q4km_q5km_q6k_q8_0",
+    "kv_q8_vs_f16_and_ngram_simple_speculative_decoding",
+    "single_slot_np_1_memory_stabilization_and_asr_contention"
+  ],
+  "dataset_and_hardware": "validation (n=93), final_held_out (n=300), and bench-quick (21 audio evals) on 36 GiB M4 Max (macOS 26.5.1); independent_eval (n=240) still untouched",
+  "run_ids": [
+    "20261216T020843Z-500f118-cleanup-dedub-v3-08b-r16-c450-q8-raw-9dc7",
+    "20261216T020857Z-500f118-cleanup-dedub-v3-08b-r16-c600-q8-raw-9686",
+    "20261216T020912Z-500f118-cleanup-dedub-v3-08b-r16-c750-q8-raw-f0f3",
+    "20261216T020926Z-500f118-cleanup-dedub-v3-08b-r16-c600-q8-raw-b317",
+    "20261216T021009Z-500f118-cleanup-dedub-v3-08b-r16-c750-q8-raw-e13b",
+    "20261216T021050Z-500f118-cleanup-dedub-v3-08b-r16-c750-q4km-raw-5d60",
+    "20261216T021138Z-500f118-cleanup-dedub-v2-2b-r16-c750-q5km-raw-fc10",
+    "20261216T021241Z-500f118-cleanup-dedub-v2-2b-r16-c750-q6k-raw-40ce",
+    "20261216T021343Z-500f118-cleanup-dedub-v3-2b-r16-c750-q5km-raw-ade0",
+    "20261216T021444Z-500f118-cleanup-dedub-v3-2b-r16-c750-q6k-raw-8fac",
+    "20261216T021545Z-500f118-cleanup-dedub-v3-2b-r16-c750-q8-raw-ce76",
+    "20261216T021652Z-500f118-cleanup-dedub-v3-2b-r16-c750-q4km-kvf16-raw-d512",
+    "20261216T021748Z-500f118-cleanup-dedub-v3-2b-r16-c750-q4km-spec-raw-4ef8",
+    "20261216T021848Z-500f118-cleanup-dedub-v2-2b-r16-c750-q4km-spec-raw-5ab9",
+    "20261216T022030Z-500f118-quick-5708",
+    "20261216T022102Z-500f118-quick-6607"
+  ],
+  "results_summary": "Paired v3-0.8b-r16 (14m17s, 9.19 GiB Peak RSS, 0 swaps) reached 88.2% validation (c750 Q8_0) and 75.7% final_held_out (c750 Q4_K_M: 97.9% ordinary_natural, 90.5% EN corr, 76.8% overall corr, 97.2 ms p50), trailing 2B (80.3% to 81.7% overall, 83.4% corr, 84% to 85% Hinglish, 78% to 83% HI). Across 2B quantizations on final_held_out, Q4_K_M (1.2 GiB) matched or outperformed Q5_K_M (1.4G), Q6_K (1.5G), and Q8_0 (1.9G) (v2: 81.7% Q4_K_M vs 80.3% Q5_K_M / 81.3% Q6_K / 80.7% Q8_0; v3: 80.3% Q4_K_M vs 80.3% Q5_K_M / 80.7% Q6_K / 80.7% Q8_0) while running 20 to 24% faster (148.3 to 153.6 ms vs 183.6 to 184.9 ms). KV q8_0 preserved accuracy within 0.4 pp of f16 (80.3% vs 80.7%). Adding --spec-type ngram-simple (n=3, m=16) cut v2-2b-r16 p50 153.6->136.4 ms and p95 387.8->252.6 ms (ordinary_natural p50 111.1 ms) with zero score drop (81.7%). Switching llama-server from default multi-slot (-np 4) to -np 1 slashed 2B RSS from 3,194.6 MiB to a flat 1,505.1 MiB across 50 requests (macOS phys_footprint 354 MB, startup 339.5 ms, idle CPU 0.4%), and 0.8B to 752.6 MiB RSS (phys_footprint 316 MB, startup 520.7 ms). ASR bench-quick probes confirmed zero regression while 2B server sat resident-idle (cfg-en 108.9 ms, cfg-hi 2,228.8 ms, cfg-auto EN 300.1 ms / HI 779.7 ms, unchanged NormWER), whereas concurrent Metal cleanup slowed ASR StopP50 by +15.7% to +25.9%, confirming sequential post-ASR dispatch.",
+  "rationale": "Selects single-slot (-np 1) Q4_K_M + kv-q8 + ngram-simple (n=3, m=16) executed sequentially after ASR finalization as the optimal runtime configuration for both 0.8B and 2B finalists.",
+  "limitations": "1.2 GiB disk size for 2B Q4_K_M exceeds the soft 500 MB storage target; physical 8/16 GiB hardware testing remains out of scope for text-bench."
+}

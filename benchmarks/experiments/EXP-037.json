@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "experiment_id": "EXP-037",
+  "title": "Single untouched 240-case independent_eval comparison across all 10 baselines and 4 Dedub custom LoRA models (ordinary_natural vs correction_and_stress)",
+  "status": "completed",
+  "decision": "accepted",
+  "problem": "final_held_out (n=300) was inspected during v1/v2/v3 development and dataset iteration; an untouched independent_eval split (n=240: 80/lang, 120 ordinary_natural, 120 correction_and_stress, 83 correction evaluations) is required to measure unbiased final generalization.",
+  "hypothesis": "Trained Dedub Qwen3.5-2B (-np 1, Q4_K_M, kv-q8, ngram-spec) and Qwen3.5-0.8B models will strongly outperform all 10 pre-trained, Apple Intelligence, Hex, Spokenly, Herald, Utter, and zero-shot Qwen baselines on untouched independent_eval.",
+  "baseline_ref": "go-deterministic, apple-baseline, apple-optimized, hex-v3-coreml-itn, spokenly-gguf-q8-kv8-go, herald-q8-en-go, utter-q6k-spec-kv8-go, qwen35-08b/2b/4b zero-shot",
+  "candidate_ref": "dedub-v2-08b-r16-c450-q8, dedub-v3-08b-r16-c750-q4km, dedub-v2-2b-r16-c750-q4km-spec, dedub-v3-2b-r16-c750-q4km-spec (raw and +go)",
+  "changed_variables": [
+    "untouched_independent_eval_240_cases_disjoint_domains",
+    "workload_split_ordinary_natural_120_vs_correction_and_stress_120"
+  ],
+  "dataset_and_hardware": "independent_eval (n=240: 80 EN, 80 HI, 80 Hinglish; 120 ordinary_natural, 120 correction_and_stress) on 36 GiB M4 Max (macOS 26.5.1)",
+  "run_ids": [
+    "20261216T022313Z-500f118-cleanup-go-deterministic-de65",
+    "20261216T022313Z-500f118-cleanup-apple-baseline-a27f",
+    "20261216T022344Z-500f118-cleanup-apple-optimized-2c18",
+    "20261216T022418Z-500f118-cleanup-hex-v3-coreml-itn-8f85",
+    "20261216T022420Z-500f118-cleanup-spokenly-gguf-q8-kv8-go-9087",
+    "20261216T022500Z-500f118-cleanup-herald-q8-en-go-a0c5",
+    "20261216T022620Z-500f118-cleanup-utter-q6k-spec-kv8-go-bc9a",
+    "20261216T022657Z-500f118-cleanup-qwen35-08b-q8-v5-go-c2ef",
+    "20261216T022747Z-500f118-cleanup-qwen35-2b-q4-v7-go-8074",
+    "20261216T022913Z-500f118-cleanup-qwen35-4b-q4-v7-go-935d",
+    "20261216T023205Z-500f118-cleanup-dedub-v2-08b-r16-c450-q8-raw-b9db",
+    "20261216T023242Z-500f118-cleanup-dedub-v3-08b-r16-c750-q4km-raw-4f64",
+    "20261216T023313Z-500f118-cleanup-dedub-v3-08b-r16-c750-q4km-go-2769",
+    "20261216T023343Z-500f118-cleanup-dedub-v2-2b-r16-c750-q4km-spec-raw-07a7",
+    "20261216T023419Z-500f118-cleanup-dedub-v2-2b-r16-c750-q4km-spec-go-ca62",
+    "20261216T023455Z-500f118-cleanup-dedub-v3-2b-r16-c750-q4km-spec-raw-1518",
+    "20261216T023532Z-500f118-cleanup-dedub-v3-2b-r16-c750-q4km-spec-go-63fb"
+  ],
+  "results_summary": "On untouched independent_eval (n=240): best pre-trained specialist Utter Q6_K+spec+Go scored 72.5% overall (94.2% ordinary, 50.8% stress, 32.5% corr, 135.2 ms p50); Qwen3.5-4B zero-shot scored 67.1% deliv / 67.5% raw (40.0% stress, 21.7% corr, 685.9 ms); go-deterministic scored 62.5% (97.5% ordinary, 27.5% stress, 6.0% corr); Spokenly Q8 scored 23.3% (70.0% EN, 0.0% HI/Hinglish); Herald Q8 23.3% (70.0% EN); Hex v3+ITN 22.9% deliv / 21.7% raw (65.0% raw EN, 4.2 ms); Apple Baseline 19.2% (57.5% EN, 313.3 ms); Apple Optimized 18.3% (55.0% EN, 336.9 ms, S=1 R=1). Every Dedub LoRA finalist surpassed all baselines by +12 to +14 pp with 0 QA/script/refusal errors: dedub-v2-2b-r16-c750-q4km-spec led overall at 85.8% raw / 86.2% deliv (en=83.8%/85.0%, hi=90.0%, hinglish=83.8%/85.0%, ordinary_natural=98.3% [118/120], correction_and_stress=73.3% raw / 75.0% deliv, corr=72.3% [60/83], p50=131.5 to 131.7 ms, p95=258.6 ms); dedub-v3-2b-r16-c750-q4km-spec hit 84.6% raw / 85.0% deliv (74.7% corr [62/83], 85.0% Hinglish, p50=136.3 ms); compact dedub-v2-08b-r16-c450-q8 achieved 84.6% overall (80.7% [67/83] corr, 91.2% HI, 95.8% ordinary, p50=122.5 ms); ultra-compact dedub-v3-08b-r16-c750-q4km (522 MB) hit 81.7% raw (96.7% ordinary, 65.1% corr, p50=108.7 ms).",
+  "rationale": "Proves custom multilingual LoRA delivers large generalization gains over all commercial/open pre-trained baselines while exposing honest remaining correction-and-stress gap (73.3% to 75.0% vs >=95% target) requiring human-reviewed real speech pairs before default Phase 7 rollout.",
+  "limitations": "Does not yet reach >=95% overall or >=98% correction accuracy on difficult correction_and_stress benchmarks (currently 86.2% overall / 98.3% ordinary_natural / 72.3% to 80.7% corr); 240-request llama-server RSS rises to 2.57 to 3.33 GiB vs 1.49 GiB RSS (356 MB phys_footprint) in 100-request steady runs unless periodic server/slot reclamation is bounded."
+}

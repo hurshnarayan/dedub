@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "experiment_id": "EXP-039",
+  "title": "Targeted v4b multilingual corpus restoration, checkpoint/quantization ablation, and standalone Go ValidateCleanupOutput guard",
+  "status": "completed",
+  "decision": "accepted",
+  "problem": "EXP-038 v4_multilingual dropped ITN, repetition, and Hinglish contrastive accuracy due to aggressive bucket capping and 5-gram filtering, and no lightweight runtime validator existed to reject dropped prohibitions, invented digits, runaway loops, or script switches before delivery.",
+  "hypothesis": "Restoring 100% of clean v3 ITN and repetition pairs alongside v4 multi-thought/uncertainty/condition pairs in v4b_multilingual (train=10,404, valid=904), adding Hindi fractional numbers and Vocab conditioning, and gating outputs via standalone core/internal/engine/cleanup_validator.go will recover dev/held_out accuracy while blocking semantic failures.",
+  "baseline_ref": "EXP-038 v4-2b-r16 c900 (fd15, 6ce1, 5940) and raw model outputs without semantic validation",
+  "candidate_ref": "v4b-2b-r16 (c600/c750/c900; Q4_K_M, Q5_K_M, Q6_K), v4b-0.8b-r16 (c600/c750; Q4_K_M, Q8_0), and ValidateCleanupOutput",
+  "changed_variables": [
+    "v4b_multilingual_train_10404_valid_904_restored_v3_itn_and_repetitions",
+    "added_hindi_fractional_numbers_and_vocab_hint_conditioning",
+    "implemented_ValidateCleanupOutput_in_cleanup_validator_go_and_validate_go_flag",
+    "fixed_validator_false_positives_for_never_mind_hinglish_ordinals_and_casual_sure"
+  ],
+  "dataset_and_hardware": "dev (n=139), validation (n=93), held_out (n=96), and v4b_multilingual (train=10,404, valid=904, 0 overlap with all 1,168 eval cases) on 36 GiB M4 Max (macOS 26.5.1)",
+  "run_ids": [
+    "20261216T055031Z-500f118-cleanup-v4b-2b-r16-c600-q4-k-m-raw-2063",
+    "20261216T055203Z-500f118-cleanup-v4b-2b-r16-c750-q4-k-m-raw-6db9",
+    "20261216T055335Z-500f118-cleanup-v4b-2b-r16-c900-q4-k-m-raw-c5b4",
+    "20261216T055431Z-500f118-cleanup-v4b-2b-r16-c900-q4-k-m-raw-e6ad",
+    "20261216T060805Z-500f118-cleanup-v4b-08b-r16-c750-q8-0-raw-b5b9",
+    "20261216T060830Z-500f118-cleanup-v4b-08b-r16-c750-q4-k-m-raw-74f7",
+    "20261216T060850Z-500f118-cleanup-v4b-08b-r16-c750-q8-val-ecf5",
+    "20261216T060903Z-500f118-cleanup-v4b-08b-r16-c750-q4km-val-1fb4",
+    "20261216T060932Z-500f118-cleanup-v4b-2b-r16-c900-q4km-ho-3c92",
+    "20261216T060948Z-500f118-cleanup-v4b-2b-r16-c900-q4km-pp-val-ho-9c16",
+    "20261216T061057Z-500f118-cleanup-v4b-2b-r16-c900-q5-k-m-ho-e242",
+    "20261216T061119Z-500f118-cleanup-v4b-2b-r16-c900-q6-k-ho-5196"
+  ],
+  "results_summary": "v4b-2b-r16 trained cleanly (909.34s, 13.90 GiB peak RSS, 0 swaps) and improved monotonically across c600/c750/c900. At c900, Q4_K_M reached 88.5% on dev (factRet=96.9%, 20/23 mandatory regressions, 89.5% long_form), 89.2% on validation, and 92.7% raw / 94.8% pp+val on held_out (100% long_form [4/4], 133.0 ms p50); Q5_K_M reached 94.8% raw on held_out (0 unwanted summaries, 144.9 ms p50); Q6_K scored 92.7% (140.5 ms p50). v4b-0.8b-r16 trained in 666.03s (11.82 GiB RSS, 0 swaps) and reached 84.2% dev / 87.1% val (Q4_K_M c750) and 83.5% dev / 88.2% val (Q8_0 c750). Post-eval analysis caught 3 false-positive edge cases in ValidateCleanupOutput (never mind correction marker, Hinglish ordinals pehla/doosra/teesra in numbered lists, and casual Sure, imperatives) and revealed that running Go PostProcessDeterministic on already-cleaned LLM text can damage intentional repetition and literal punctuation-word instructions.",
+  "rationale": "v4b c900 Q4_K_M and Q5_K_M recovered dev/held_out regressions over v4 while establishing ValidateCleanupOutput without PostProcessDeterministic as the safer post-generation guard.",
+  "limitations": "held_out and dev splits were inspected during model and validator development; final generalization claims must come strictly from untouched final_eval_v4 and independent_eval (EXP-040)."
+}

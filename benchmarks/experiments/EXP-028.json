@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "experiment_id": "EXP-028",
+  "title": "Specialized fine-tuned Qwen3-1.7B cleanup models: Utter (EN/HI/Hinglish Q6_K) and Herald (EN Q8_0)",
+  "status": "completed",
+  "decision": "rejected",
+  "problem": "Evaluate authorized open-source Apache-2.0 fine-tuned Qwen3-1.7B dictation cleanup checkpoints (hpal007/utter-dictation-cleanup-GGUF Q6_K and herald-dictation/herald-cleanup-1.7B-GGUF Q8_0) across EN, Hindi, Hinglish, KV quantization, n-gram speculative decoding, and simultaneous ASR Metal contention before Phase 7 integration.",
+  "hypothesis": "Task-specific fine-tuned 1.7B checkpoints could achieve competitive multilingual quality at much lower latency and RAM than zero-shot Qwen3.5-4B.",
+  "baseline_ref": "Qwen3.5-4B-Q4_K_M v7, Qwen3-1.7B-Q4 v4, Spokenly Cleanup 1, Hex v3.1",
+  "candidate_ref": "utter-dictation-cleanup-qwen-q6_k.gguf (1.42 GB, Q6_K, Apache-2.0) and herald-cleanup-1.7B-Q8_0.gguf (1.83 GB, Q8_0, Apache-2.0)",
+  "changed_variables": [
+    "utter_documented_prompt_fp16_vs_q8_kv_cache",
+    "utter_ngram_simple_speculative_decoding_n3_m16",
+    "herald_en_only_supported_langs_evaluation",
+    "utter_simultaneous_bench_quick_contention_probe"
+  ],
+  "dataset_and_hardware": "benchmarks/datasets/cleanup (dev=126, validation=93, legacy held_out=96, final_held_out=300) + just bench-quick on 36 GiB M4 Max (macOS 26.5.1)",
+  "run_ids": [
+    "20261215T230503Z-500f118-cleanup-utter-q6k-base-30ab",
+    "20261215T230540Z-500f118-cleanup-utter-q6k-spec-kv8-go-8f5d",
+    "20261215T230814Z-500f118-cleanup-utter-q6k-fp16kv-nospec-62b9",
+    "20261215T230850Z-500f118-cleanup-utter-q6k-raw-spec-kv8-a6ba",
+    "20261215T230654Z-500f118-cleanup-utter-q6k-spec-kv8-go-3be4",
+    "20261215T230709Z-500f118-cleanup-utter-q6k-spec-kv8-go-9b7a",
+    "20261215T231330Z-500f118-cleanup-utter-q6k-spec-kv8-go-6878",
+    "20261215T230602Z-500f118-cleanup-herald-q8-en-go-11d3",
+    "20261215T230723Z-500f118-cleanup-herald-q8-en-go-329a",
+    "20261215T230738Z-500f118-cleanup-herald-q8-en-go-2a36",
+    "20261215T231234Z-500f118-cleanup-herald-q8-en-go-9a05",
+    "20261215T230916Z-500f118-quick-82e2"
+  ],
+  "results_summary": "Herald 1.7B Q8_0 (supported_langs=en) peaked at 2,713 to 3,659 MiB RSS and scored only 69.0% dev / 77.4% val / 71.9% legacy held_out / 44.0% final_held_out on English (0.0% HI/Hinglish) while dropping intentional repetitions. Utter 1.7B Q6_K achieved the highest efficiency-to-quality score of any pre-trained candidate (84.1% dev, 90.3% validation, 85.4% legacy held_out, 56.0% overall on the harder 300-case final_held_out with 66.0% EN, 45.0% HI, 57.0% Hinglish, and 44.8% correction accuracy), and --kv-q8 + --spec-type ngram-simple (-n 3 -m 16) cut latency from 194.7 ms to 144.1 ms dev / 134.7 ms final_held_out (Hindi p50 428.4->180.1 ms, p95 1,137.0->400.0 ms) at 1,599.2 MiB Peak RSS with zero quality loss. However, Utter still failed Hindi numbers (guessing wrong Arabic digits such as 24->40, 16k->11k, 27->18), entered Hindi repetition loops on incomplete clauses, dropped intentional triplicates, misfired on literal punctuation mentions (en-dev-032), and slowed concurrent ASR StopP50 by +5.5% to +14.7% in quick-82e2 (server 1,580.9 MiB). Rejected as final production default; justifies custom multilingual fine-tuning.",
+  "rationale": "Utter proves supervised fine-tuning on a compact model (~1.6 GiB RSS, ~135 ms p50 with ngram-simple) outperforms zero-shot Qwen3.5-4B (687 ms, 4.38 GiB RSS), yet stops at 56.0% overall and 44.8% correction accuracy on the expanded 300-case final_held_out benchmark due to Qwen3 Hindi number hallucinations and missing multi-step correction/repetition supervision.",
+  "limitations": "Evaluated Utter's published Q6_K GGUF only (single official Qwen3-1.7B checkpoint) with FP16 vs Q8_0 KV cache and ngram-simple n=3, m=16."
+}

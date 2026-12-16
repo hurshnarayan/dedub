@@ -66,6 +66,8 @@ func main() {
 		err = cmdRegisterDataset(repoRoot, localRoot, args)
 	case "cancel-probe":
 		err = cmdCancelProbe(repoRoot, localRoot, args)
+	case "cleanup":
+		err = cmdCleanup(repoRoot, localRoot, args)
 	case "-h", "--help", "help":
 		printUsage()
 		return
@@ -101,6 +103,7 @@ Subcommands:
   publish-reports       Publish sanitized tracked reports (releases/reports/OVERVIEW) cleanly after benchmarking
   register-dataset      Register an external JSONL manifest without copying media into Git
   cancel-probe          Verify start -> audio -> cancel -> start -> silence emits zero leak
+  cleanup               Validate, run, or compare Smart Cleanup text-only benchmarks
   import-historical     Import v0.9.0 / v0.9.1 aggregate summaries (labeled aggregate-only)
   import-stabilization  Import v0.10.0 stabilization artifacts into local/imported & releases`)
 }
@@ -990,6 +993,129 @@ func cmdPublishReports(repoRoot, localRoot string, args []string) error {
 	fmt.Printf("Published sanitized reports:\n  - Internal: %s\n  - Public:   %s, %s\n  - Overview: %s\n",
 		intPath, pubPaths.JSONPath, pubPaths.MarkdownPath, ovPath)
 	return nil
+}
+
+func cmdCleanup(repoRoot, localRoot string, args []string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("usage: dedub-bench cleanup <validate|run|compare> [flags]")
+	}
+	sub := args[0]
+	rest := args[1:]
+	switch sub {
+	case "validate":
+		rep, err := bench.ValidateCleanupDataset(repoRoot)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Cleanup validation: valid=%v cases=%d errors=%d warnings=%d\n",
+			rep.Valid, rep.CasesChecked, len(rep.Errors), len(rep.Warnings))
+		for _, lang := range []string{"en", "hi", "hinglish"} {
+			fmt.Printf("  lang=%s total=%d (dev=%d, validation=%d, held_out=%d, final_held_out=%d, independent_eval=%d, final_eval_v4=%d)\n",
+				lang, rep.ByLanguage[lang],
+				rep.ByLangPartition[lang+"/dev"],
+				rep.ByLangPartition[lang+"/validation"],
+				rep.ByLangPartition[lang+"/held_out"],
+				rep.ByLangPartition[lang+"/final_held_out"],
+				rep.ByLangPartition[lang+"/independent_eval"],
+				rep.ByLangPartition[lang+"/final_eval_v4"])
+		}
+		for _, w := range rep.Warnings {
+			fmt.Printf("  WARN: %s\n", w)
+		}
+		for _, e := range rep.Errors {
+			fmt.Printf("  ERR:  %s\n", e)
+		}
+		if !rep.Valid {
+			return fmt.Errorf("cleanup dataset validation failed")
+		}
+		return nil
+	case "run":
+		fs := flag.NewFlagSet("cleanup run", flag.ExitOnError)
+		provider := fs.String("provider", "go-deterministic", "provider id (go-deterministic, stdio-json, or custom label with --provider-cmd)")
+		providerCmd := fs.String("provider-cmd", "", "external stdio-json cleanup worker command")
+		providerArgs := fs.String("provider-args", "", "space-separated args for --provider-cmd")
+		partition := fs.String("partition", "dev", "partition filter: dev, validation, held_out, final_held_out, independent_eval, final_eval_v4, all")
+		lang := fs.String("lang", "all", "language filter: en, hi, hinglish, all")
+		limit := fs.Int("limit", 0, "optional max cases")
+		noFillers := fs.Bool("no-strip-fillers", false, "disable filler stripping for go-deterministic")
+		postprocessGo := fs.Bool("postprocess-go", false, "apply deterministic Go ITN/tech/vocab post-processing after external provider output")
+		validateGo := fs.Bool("validate-go", false, "run ValidateCleanupOutput safety fallback on invalid outputs")
+		supportedLangs := fs.String("supported-langs", "all", "comma-separated languages natively supported by candidate (e.g. en or en,hi,hinglish)")
+		_ = fs.Parse(rest)
+
+		var pArgs []string
+		if strings.TrimSpace(*providerArgs) != "" {
+			pArgs = strings.Fields(*providerArgs)
+		}
+		var sLangs []string
+		for _, tok := range strings.Split(*supportedLangs, ",") {
+			if t := strings.TrimSpace(tok); t != "" && strings.ToLower(t) != "all" {
+				sLangs = append(sLangs, t)
+			}
+		}
+		sum, err := bench.RunCleanupBenchmark(bench.CleanupRunOptions{
+			RepoRoot:       repoRoot,
+			LocalRoot:      localRoot,
+			ProviderID:     *provider,
+			ProviderCmd:    *providerCmd,
+			ProviderArgs:   pArgs,
+			Partition:      *partition,
+			Language:       *lang,
+			Limit:          *limit,
+			StripFillers:   !*noFillers,
+			PostProcessGo:  *postprocessGo,
+			ValidateGo:     *validateGo,
+			SupportedLangs: sLangs,
+		})
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Cleanup Run %s | provider=%s partition=%s lang=%s cases=%d\n",
+			sum.RunID, sum.ProviderID, sum.Partition, sum.Language, sum.TotalCases)
+		printCleanupGroup := func(g bench.CleanupAggregateGroup) {
+			p95 := g.Latency.MaxMS
+			if g.Latency.P95MS != nil {
+				p95 = *g.Latency.P95MS
+			}
+			fmt.Printf("  - %-12s n=%3d raw=%.1f%% pp=%.1f%% deliv=%.1f%% factRet=%.1f%%(%d/%d) sumErr=%d norm=%.1f%% f1=%.3f rawF/Q/S/R=%d/%d/%d/%d corr=%.1f%%(%d/%d) unsup=%d p50=%.1fms p95=%.1fms cold=%.1fms\n",
+				g.Key, g.Cases, g.ModelAcceptableRate*100, g.PostProcessedAcceptRt*100, g.AcceptableRate*100,
+				g.MeanFactRetentionRate*100, g.RetainedFactsTotal, g.RequiredFactsTotal, g.UnwantedSummaryCnt,
+				g.NormalizedMatchRate*100, g.MeanTokenF1,
+				g.ModelRawFactErrors, g.ModelRawQALeakCount, g.ModelRawScriptErrCount, g.ModelRawTruncRefCount,
+				g.CorrectionAccRate*100, g.CorrectionResolved, g.CorrectionCases,
+				g.UnsupportedCases, g.Latency.MedianMS, p95, g.ColdLatencyMS)
+		}
+		printCleanupGroup(sum.Overall)
+		for _, l := range []string{"en", "hi", "hinglish"} {
+			if g, ok := sum.ByLanguage[l]; ok {
+				printCleanupGroup(g)
+			}
+		}
+		for _, wb := range []string{"ordinary_natural", "correction_and_stress"} {
+			if g, ok := sum.ByWorkload[wb]; ok {
+				printCleanupGroup(g)
+			}
+		}
+		if g, ok := sum.ByForm["long_form"]; ok {
+			printCleanupGroup(g)
+		}
+		if len(sum.Overall.FactTypeRetention) > 0 {
+			fmt.Printf("  FactRetentionByType: %v\n", sum.Overall.FactTypeRetention)
+		}
+		return nil
+	case "compare":
+		if len(rest) < 2 {
+			return fmt.Errorf("usage: dedub-bench cleanup compare <baseline-run-id> <candidate-run-id>")
+		}
+		out, err := bench.CompareCleanupRuns(localRoot, rest[0], rest[1])
+		if err != nil {
+			return err
+		}
+		fmt.Print(out)
+		return nil
+	default:
+		return fmt.Errorf("unknown cleanup subcommand %q (expected validate|run|compare)", sub)
+	}
 }
 
 func printRunSummary(s *bench.SanitizedRunSummary) {

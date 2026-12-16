@@ -18,6 +18,11 @@ let package = Package(
             path: "Sources/Dedub",
             resources: [.process("Resources")]
         ),
+        .executableTarget(
+            name: "CleanupBench",
+            dependencies: ["DedubKit"],
+            path: "Sources/CleanupBench"
+        ),
         .testTarget(
             name: "DedubTests",
             dependencies: ["DedubKit"],

@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "experiment_id": "EXP-034",
+  "title": "Rank=32 vs Rank=16 regularization ablation on v3_multilingual Qwen3.5-2B (v3-2b-r32)",
+  "status": "completed",
+  "decision": "rejected",
+  "problem": "Evaluate whether doubling LoRA capacity to rank=32 on v3_multilingual improves multi-hop and false-start cleanup over rank=16 (EXP-033).",
+  "hypothesis": "Rank=32 (33.638M trainable params, 1.788%) with 15,466-row v3_multilingual fixes will outperform EXP-033 rank=16 on both validation and final_held_out.",
+  "baseline_ref": "EXP-033 v2-2b-r16 (92.5% validation, 81.7% final_held_out)",
+  "candidate_ref": "Qwen3.5-2B v3-2b-r32 Q4_K_M checkpoints c450, c600, c750, c900, c1050",
+  "changed_variables": [
+    "lora_rank_32_33.6M_params_vs_rank_16",
+    "v3_multilingual_false_start_hindi_numeral_and_itn_data"
+  ],
+  "dataset_and_hardware": "validation (n=93) and final_held_out (n=300, 181 correction evals) on 36 GiB M4 Max (macOS 26.5.1); independent_eval (n=240) untouched",
+  "run_ids": [
+    "20261216T013442Z-500f118-cleanup-dedub-v3-2b-r32-c450-q4km-raw-89c9",
+    "20261216T013459Z-500f118-cleanup-dedub-v3-2b-r32-c600-q4km-raw-704e",
+    "20261216T013516Z-500f118-cleanup-dedub-v3-2b-r32-c750-q4km-raw-8798",
+    "20261216T013534Z-500f118-cleanup-dedub-v3-2b-r32-c900-q4km-raw-4313",
+    "20261216T013551Z-500f118-cleanup-dedub-v3-2b-r32-c1050-q4km-raw-bc92",
+    "20261216T013616Z-500f118-cleanup-dedub-v3-2b-r32-c450-q4km-raw-5310",
+    "20261216T013708Z-500f118-cleanup-dedub-v3-2b-r32-c600-q4km-raw-44b4",
+    "20261216T013800Z-500f118-cleanup-dedub-v3-2b-r32-c750-q4km-raw-c071"
+  ],
+  "results_summary": "1,050-iter training ran 795.39 s (Peak RSS 11.28 GiB, Peak footprint 13.44 GiB, 0 swaps). On validation, c600 peaked at 90.3% (100.0% [14/14] corr, 93.5% HI, 96.8% Hinglish) before dropping sharply to 75.3% at c900. On final_held_out, c450 lifted false_start accuracy from 41.7% (EXP-033) to 70.8% (17/24), yet overall accuracy peaked at only 76.7% (c450) and regressed to 73.3% (c600) / 72.7% (c750) due to rank=32 overfitting (English fell 82.0%->64.0% at c600) and digit inputs in synthetic_v3 softening English spoken-word-to-digit ITN (forty-eight spelled out, $465->$4,665).",
+  "rationale": "Rejected rank=32 in favor of rank=16 + higher regularization (dropout=0.10, lr=8e-5) with spoken-word English numeral normalization restored in v3_multilingual.",
+  "limitations": "Demonstrated clear overfitting past 450 steps at rank=32 on 15.5k mostly synthetic cleanup pairs."
+}

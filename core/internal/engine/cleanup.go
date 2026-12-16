@@ -10,13 +10,14 @@ import (
 // Legitimate repeated words that carry real emphasis rather than stutters.
 var allowedDuplicateWords = map[string]struct{}{
 	"very": {}, "really": {}, "ha": {}, "bye": {}, "no": {}, "wait": {},
+	"never": {}, "please": {}, "slowly": {}, "way": {}, "same": {}, "more": {}, "so": {},
 	"had": {}, "that": {}, "much": {}, "many": {}, "long": {}, "far": {}, "knock": {}, "blah": {},
 	"bahut": {}, "chhote": {}, "bade": {}, "jaldi": {}, "dheere": {}, "baar": {}, "bar": {}, "saath": {},
 	"kabhi": {}, "alag": {}, "thoda": {}, "kya": {}, "kaun": {}, "kahan": {}, "subah": {}, "shaam": {}, "roz": {}, "ek": {},
-	"na": {}, "ji": {},
+	"na": {}, "ji": {}, "haan": {}, "bilkul": {},
 	"बहुत": {}, "छोटे": {}, "बड़े": {}, "जल्दी": {}, "धीरे": {}, "बार": {}, "साथ": {}, "धीरे-धीरे": {},
 	"कभी": {}, "अलग": {}, "थोड़ा": {}, "क्या": {}, "कौन": {}, "कहाँ": {}, "सुबह": {}, "शाम": {}, "रोज़": {}, "रोज": {},
-	"एक": {}, "अपना": {}, "अच्छे": {}, "नए": {}, "गरम": {}, "मीठे": {},
+	"एक": {}, "अपना": {}, "अच्छे": {}, "नए": {}, "गरम": {}, "मीठे": {}, "सोचो": {}, "अच्छा": {},
 	"हाँ": {}, "ना": {}, "जी": {}, "अरे": {}, "चलो": {}, "रुको": {}, "सुनो": {}, "देखो": {},
 }
 
@@ -306,11 +307,28 @@ func collapseStutters(line string) string {
 			curLead, curCore, curTrail := splitPunct(tokens[i])
 			if prevCore != "" && curCore != "" && strings.EqualFold(prevCore, curCore) && prevLead == "" && curLead == "" {
 				if _, ok := allowedDuplicateWords[strings.ToLower(curCore)]; !ok {
-					// Preserve any terminal punctuation from the repeated token.
-					if curTrail != "" && prevTrail == "" {
-						out[len(out)-1] += curTrail
+					// Preserve intentional punctuated triplicates or sentence-separated emphasis
+					// (e.g. "Test, test, test" or "Stop. Stop."), while collapsing bare
+					// stutters ("the the") and punctuated pronoun stutters ("I, I").
+					nextMatches := i+1 < len(tokens) && func() bool {
+						_, nextCore, _ := splitPunct(tokens[i+1])
+						return strings.EqualFold(nextCore, curCore)
+					}()
+					prev2Matches := len(out) >= 2 && func() bool {
+						_, p2Core, _ := splitPunct(out[len(out)-2])
+						return strings.EqualFold(p2Core, curCore)
+					}()
+					isEmphaticPunct := prevTrail != "" && (prevTrail == "." || prevTrail == "!" || prevTrail == "?" || prevTrail == "।" ||
+						nextMatches || prev2Matches)
+					if !isEmphaticPunct {
+						if prevTrail == "," && curTrail == "" {
+							out[len(out)-1] = strings.TrimSuffix(out[len(out)-1], ",")
+						} else if curTrail != "" && prevTrail == "" {
+							// Preserve any terminal punctuation from the repeated token.
+							out[len(out)-1] += curTrail
+						}
+						continue
 					}
-					continue
 				}
 			}
 		}
@@ -353,6 +371,14 @@ func resolveInlineSelfCorrection(line string) string {
 			if !IsProtectedNegation(prevTok) {
 				prefix := append([]string(nil), tokens[:i-1]...)
 				suffix := append([]string(nil), tokens[i+2:]...)
+				// Avoid leaving duplicated context words such as "March twelfth no wait March nineteenth" -> "March March nineteenth".
+				if len(prefix) > 0 && len(suffix) > 0 {
+					_, prefLastCore, prefLastTrail := splitPunct(prefix[len(prefix)-1])
+					_, sufFirstCore, _ := splitPunct(suffix[0])
+					if prefLastTrail == "" && prefLastCore != "" && strings.EqualFold(prefLastCore, sufFirstCore) {
+						prefix = prefix[:len(prefix)-1]
+					}
+				}
 				// Carry leading sentence capitalization if wrong word began the line.
 				if i == 1 && len(suffix) > 0 {
 					_, pCore, _ := splitPunct(prevTok)

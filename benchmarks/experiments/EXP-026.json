@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "experiment_id": "EXP-026",
+  "title": "Architecture C Multilingual Generative Models (Qwen3.5-0.8B, Qwen3-1.7B, Qwen3.5-2B, Qwen3.5-4B) prompt, KV-cache, and contention study",
+  "status": "completed",
+  "decision": "deferred",
+  "problem": "Evaluate commercially permissible Apache-2.0 multilingual compact and reference LLMs (0.8B to 4B) via llama.cpp Metal across prompts v1 to v8, KV cache quantization, n-gram speculative decoding, deterministic Go post-processing, and simultaneous live ASR GPU contention.",
+  "hypothesis": "Language-scoped multi-turn ChatML prompts with non-thinking mode, prefill tags, KV prefix caching, Q8_0 KV quantization, ngram-simple speculative decoding, and Go ITN could raise quality while containing RAM and latency contention.",
+  "baseline_ref": "go-deterministic and EXP-025 (Spokenly/Hex)",
+  "candidate_ref": "Qwen3.5-0.8B (Q4/Q8), Qwen3-1.7B (Q4), Qwen3.5-2B (Q4), Qwen3.5-4B (Q4 upper reference)",
+  "changed_variables": [
+    "prompts_v1_through_v8_KV_cached_non_thinking",
+    "ctx_512_to_1536_and_kv_cache_q8_0",
+    "spec_type_ngram_simple_n4_m16",
+    "empty_generation_prefill_retry_fallback",
+    "simultaneous_just_bench_quick_ASR_contention_probes"
+  ],
+  "dataset_and_hardware": "benchmarks/datasets/cleanup (dev=126, validation=93, held_out=96) and just bench-quick (21 recordings) on 36 GiB M4 Max (macOS 26.5.1)",
+  "run_ids": [
+    "20261215T214552Z-500f118-cleanup-qwen35-08b-q4-f220",
+    "20261215T214635Z-500f118-cleanup-qwen35-08b-q8-ffcc",
+    "20261215T221818Z-500f118-cleanup-qwen35-08b-q8-v5-go-9cf9",
+    "20261215T222417Z-500f118-cleanup-qwen35-08b-q8-v5-go-6973",
+    "20261215T215547Z-500f118-cleanup-qwen3-17b-q4-c8e1",
+    "20261215T220017Z-500f118-cleanup-qwen3-17b-q4-v4-8524",
+    "20261215T222437Z-500f118-cleanup-qwen3-17b-q4-v4-go-fb1c",
+    "20261215T215349Z-500f118-cleanup-qwen35-2b-q4-faed",
+    "20261215T215933Z-500f118-cleanup-qwen35-2b-q4-v4-fc2e",
+    "20261215T220223Z-500f118-cleanup-qwen35-2b-q4-v5-2919",
+    "20261215T221026Z-500f118-cleanup-qwen35-2b-q4-v7-b26e",
+    "20261215T221746Z-500f118-cleanup-qwen35-2b-q4-v7-go-e972",
+    "20261215T222501Z-500f118-cleanup-qwen35-2b-q4-v7-go-1d75",
+    "20261215T220844Z-500f118-cleanup-qwen35-4b-q4-v7-c4ac",
+    "20261215T221632Z-500f118-cleanup-qwen35-4b-q4-v7-go-4219",
+    "20261215T222533Z-500f118-cleanup-qwen35-4b-q4-v7-go-1859",
+    "20261215T222155Z-500f118-quick-a7ce",
+    "20261215T222242Z-500f118-quick-04ad"
+  ],
+  "results_summary": "Zero-shot v2 framing caused Hindi->English translations (9/42 on Qwen3.5-2B) and QA/prompt-injection failures; prompt v5-v7 (<cleaned> prefill + language-isolated ChatML shots + empty retry + Go ITN) reduced QA leaks, script errors, and truncations to 0 across dev/validation/held_out for 0.8B/2B/4B. However, on untouched held_out (n=96), compact zero/few-shot models stayed below self-correction targets: Qwen3.5-0.8B-Q8 achieved 77.1% overall (14.3% corr, 178.3 ms p50, ~830 MiB RSS), Qwen3-1.7B-Q4 achieved 84.4% (28.6% corr, 170.3 ms p50, ~1.49 GiB RSS), and Qwen3.5-2B-Q4 achieved 83.3% (28.6% corr, 313.0 ms p50, ~1.65 GiB RSS). Qwen3.5-4B-Q4_K_M achieved the highest multilingual quality (92.1% dev, 81.7% validation, 88.5% held_out: 96.9% HI / 90.6% EN / 78.1% Hinglish, 71.4% held_out corr), but still obeyed one held-out prompt injection (en-ho-028 French translation), requires 2.61 GB disk and 3,694 to 4,211 MiB Peak RSS, runs at 656.7 to 688.7 ms p50 (even with ngram-simple), and caused 12.9% to 19.8% ASR StopP50 slowdown during simultaneous Metal execution (quick-a7ce vs 6d57; Qwen3.5-2B caused 7% to 23% StopP50 slowdown in quick-04ad).",
+  "rationale": "Deferred production integration pending user architecture decision: compact general models miss >=95% cleanup and >=98% correction quality without supervised fine-tuning, while Qwen3.5-4B exceeds memory (<1 GiB active delta) and latency (<300 ms) targets. Contention measurements also prove cleanup inference must run sequentially after ASR finalization rather than overlapping ASR decoding on Metal GPU.",
+  "limitations": "Held-out evaluation of newly discovered Apache-2.0 fine-tuned Qwen3-1.7B multilingual cleanup models (hpal007/utter-dictation-cleanup-GGUF) or custom LoRA fine-tuning of Qwen3.5-0.8B/2B awaits user authorization."
+}
