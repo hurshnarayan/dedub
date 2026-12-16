@@ -45,14 +45,16 @@ func NormalizeCleanupMode(mode string) string {
 // SmartCleanOutcome records the full result of one Smart Cleanup attempt
 // including validator status and fallback metadata for opt-in local diagnostics.
 type SmartCleanOutcome struct {
-	Text          string   `json:"text"`
-	GeneratedText string   `json:"generatedText,omitempty"`
-	Model         string   `json:"model,omitempty"`
-	LatencyMS     float64  `json:"latencyMs,omitempty"`
-	Used          bool     `json:"used"`
-	Fallback      bool     `json:"fallback"`
-	RejectReasons []string `json:"rejectReasons,omitempty"`
-	Error         string   `json:"error,omitempty"`
+	Text              string   `json:"text"`
+	GeneratedText     string   `json:"generatedText,omitempty"`
+	DeterministicText string   `json:"deterministicText,omitempty"`
+	Model             string   `json:"model,omitempty"`
+	LatencyMS         float64  `json:"latencyMs,omitempty"`
+	ValidationMS      float64  `json:"validationMs,omitempty"`
+	Used              bool     `json:"used"`
+	Fallback          bool     `json:"fallback"`
+	RejectReasons     []string `json:"rejectReasons,omitempty"`
+	Error             string   `json:"error,omitempty"`
 }
 
 // SmartCleaner manages an offline llama-server worker running Dedub's
@@ -606,18 +608,22 @@ func (s *SmartCleaner) Clean(
 		}
 	}
 
+	vStart := time.Now()
 	valRes := ValidateCleanupOutput(trimmed, candidate, lang)
+	valMS := msSince(vStart)
 	if !valRes.Valid {
 		fb := fallbackFn()
 		return SmartCleanOutcome{
-			Text:          fb,
-			GeneratedText: candidate,
-			Model:         s.ModelLabel(),
-			LatencyMS:     latency,
-			Used:          true,
-			Fallback:      true,
-			RejectReasons: valRes.Reasons,
-			Error:         "validator_rejected:" + strings.Join(valRes.Reasons, ","),
+			Text:              fb,
+			GeneratedText:     candidate,
+			DeterministicText: fb,
+			Model:             s.ModelLabel(),
+			LatencyMS:         latency,
+			ValidationMS:      valMS,
+			Used:              true,
+			Fallback:          true,
+			RejectReasons:     valRes.Reasons,
+			Error:             "validator_rejected:" + strings.Join(valRes.Reasons, ","),
 		}
 	}
 
@@ -626,6 +632,7 @@ func (s *SmartCleaner) Clean(
 		GeneratedText: candidate,
 		Model:         s.ModelLabel(),
 		LatencyMS:     latency,
+		ValidationMS:  valMS,
 		Used:          true,
 		Fallback:      false,
 	}

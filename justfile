@@ -355,6 +355,13 @@ install: bundle
 	ditto dist/Dedub.app /Applications/Dedub.app
 	@echo "Installed /Applications/Dedub.app"
 
+# Build dist/DedubExperimental.app and install it into /Applications/DedubExperimental.app
+# without replacing or modifying /Applications/Dedub.app or user data.
+install-experimental: bundle-experimental
+	rm -rf /Applications/DedubExperimental.app
+	ditto dist/DedubExperimental.app /Applications/DedubExperimental.app
+	@echo "Installed /Applications/DedubExperimental.app (preserved /Applications/Dedub.app)"
+
 # Remove build outputs (core binary + swift .build + dist)
 clean:
 	rm -f {{CORE_BIN}}

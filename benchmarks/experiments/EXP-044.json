@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "experiment_id": "EXP-044",
+  "title": "Real-world opt-in local dictation feedback, History review UI, optional local WAV retention, leakage-free v5 pair export, and /Applications/DedubExperimental.app installation",
+  "status": "completed",
+  "decision": "accepted_as_opt_in_daily_evaluation_system",
+  "problem": "Before starting multi-day daily dictation testing on Dedub Experimental across English, Hindi, and Hinglish, the opt-in comparison logger needed complete session/model/validation telemetry, an interactive History review and intent-correction UI, disabled-by-default consented local WAV audio retention, and a leakage-free exporter for future v5 model refinement.",
+  "hypothesis": "Extending CleanupDiagnosticLog and DedubKit off the main dictation pipeline (background utility I/O, zero extra inference processes, explicit consent gates for audio retention and training export) will add zero measurable ASR or UI latency overhead while capturing high-signal real-world reviewed pairs.",
+  "baseline_ref": "a14d217 (EXP-043) / quick-1c3e",
+  "candidate_ref": "installed /Applications/DedubExperimental.app (v4b-2b-r16-c900-Q5_K_M, sha256:3924bf1cd04bba87d3c22ad7afb527b76afcf76ebb4fe55dd1e4d1bc84e3d319), quick-c3d9",
+  "changed_variables": [
+    "go_validation_ms_and_deterministic_text_telemetry_behind_diagnostics_flag",
+    "swift_async_cleanup_diagnostic_log_v2_and_history_feedback_ui",
+    "disabled_by_default_audio_retention_policy_and_wav_writer",
+    "leakage_safe_training_feedback_exporter_with_jaccard_clustering",
+    "read_only_one_time_preference_migration_from_dev_dedub_mac_and_install_experimental_recipe"
+  ],
+  "dataset_and_hardware": "19 Swift unit tests, Go engine/bench tests (-race), just smoke, just eval, just bench-validate, just bench-cleanup validate (1,306 cases), quick-c3d9 (21 paced evals on installed /Applications/DedubExperimental.app/Contents/MacOS/dedub-core), and live app launch on 36 GiB M4 Max (macOS 26.5.1)",
+  "run_ids": [
+    "20261216T110652Z-a14d217-quick-c3d9"
+  ],
+  "results_summary": "1) All Go tests (including -race), all 19 Swift tests (including diagnostic persistence, consented WAV creation, leakage-free export, and entry deletion), just smoke, just eval (en 1.30%, hi 0.00%, hinglish 0.00%), just bench-validate, and just bench-cleanup validate (1,306 cases, 0 errors) passed. 2) Paced quick ASR regression check on installed /Applications/DedubExperimental.app (quick-c3d9) passed 21/21 OK (0 failed, 0 restarts; cfg-en 89.4 ms / 1.30%, cfg-hi 1,076.9 ms / 0.00%, cfg-hinglish 408.9 ms / 1.61%, cfg-auto EN 253.7 ms 6/6 LID / HI 1,109.2 ms 3/3 LID, initRSS 1,992.0 MiB, childMaxRSS 9,153.5 MiB). 3) Verified offline EN, HI, Hinglish, and Auto diagnostic emission (validationMs 0.06-0.11 ms, modelSequence, raw/deterministic/generated/delivered text, v4b-2b-r16-c900-Q5_K_M) and installed /Applications/DedubExperimental.app alongside preserved /Applications/Dedub.app, history.jsonl, and dev.dedub.mac preferences.",
+  "rationale": "Preserves ASR performance and existing stable Dedub.app while enabling the user to record optional local comparisons, rate/correct any dictation in History, selectively retain local WAVs with explicit consent, and export leakage-free reviewed JSONL pairs before future v5 training.",
+  "limitations": "Interactive real-world daily testing by the user across target macOS apps is just starting; v5 training has intentionally not started; Microphone and Accessibility permissions for /Applications/DedubExperimental.app depend on macOS user approval if newly prompted.",
+  "next_step": "User runs daily dictation on /Applications/DedubExperimental.app, reviews and corrects dictations in History, and inspects collected feedback before designing v5 training."
+}

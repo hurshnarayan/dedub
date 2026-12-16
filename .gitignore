@@ -6,4 +6,8 @@ models/
 .testvoices/
 /hindi-test1-expected-output.txt
 benchmarks/local/
+diagnostics/
+exports/
+cleanup-compare*.jsonl
+dedub-v5-*.jsonl
 .DS_Store

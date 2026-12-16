@@ -125,6 +125,7 @@ struct DictationEntry: Codable, Identifiable, Equatable {
     let text: String
     var pasted: Bool
     var delivery: InsertionDelivery?
+    var diagnosticSessionId: String?
 
     var deliveryLabel: String {
         delivery?.historyLabel ?? (pasted ? "Earlier insertion, unverified" : "Earlier clipboard copy")
@@ -213,6 +214,10 @@ final class HistoryStore: ObservableObject {
     }
 
     func delete(id: UUID) {
+        if let match = entries.first(where: { $0.id == id }) {
+            let sid = match.diagnosticSessionId ?? id.uuidString
+            CleanupDiagnosticLog.deleteEntry(sessionId: sid)
+        }
         entries.removeAll { $0.id == id }
         persistAll()
     }

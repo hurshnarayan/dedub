@@ -84,6 +84,7 @@ type SessionMetrics struct {
 	CleanupMode          string            `json:"cleanupMode,omitempty"`
 	CleanupModel         string            `json:"cleanupModel,omitempty"`
 	CleanupMS            float64           `json:"cleanupMs,omitempty"`
+	ValidationMS         float64           `json:"validationMs,omitempty"`
 	CleanupUsed          bool              `json:"cleanupUsed,omitempty"`
 	CleanupFallback      bool              `json:"cleanupFallback,omitempty"`
 	CleanupRejectReasons []string          `json:"cleanupRejectReasons,omitempty"`
@@ -174,6 +175,7 @@ func (m *metricsCollector) setCleanupOutcome(mode string, res SmartCleanOutcome)
 	m.current.CleanupMode = mode
 	m.current.CleanupModel = res.Model
 	m.current.CleanupMS = res.LatencyMS
+	m.current.ValidationMS = res.ValidationMS
 	m.current.CleanupUsed = res.Used
 	m.current.CleanupFallback = res.Fallback
 	m.current.CleanupRejectReasons = append([]string(nil), res.RejectReasons...)

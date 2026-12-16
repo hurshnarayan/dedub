@@ -109,8 +109,10 @@ func TestSmartCleanerValidationFallbackAndCancellation(t *testing.T) {
 	numRes := cleaner.Clean(context.Background(), "Bhai agar latency do sau ms ke andar rahe toh log daily use karenge.", "hinglish", nil, func() string {
 		return "Bhai, agar latency 200 ms ke andar rahe toh log daily use karenge."
 	})
-	if !numRes.Fallback || len(numRes.RejectReasons) == 0 || numRes.Text != "Bhai, agar latency 200 ms ke andar rahe toh log daily use karenge." {
-		t.Fatalf("expected validator fallback on 200->20, got %+v", numRes)
+	if !numRes.Fallback || len(numRes.RejectReasons) == 0 ||
+		numRes.Text != "Bhai, agar latency 200 ms ke andar rahe toh log daily use karenge." ||
+		numRes.DeterministicText != numRes.Text || numRes.ValidationMS <= 0 {
+		t.Fatalf("expected validator fallback and timing/deterministic telemetry on 200->20, got %+v", numRes)
 	}
 
 	// 3. Dropped Hindi negation triggers validator rejection and faithful fallback.

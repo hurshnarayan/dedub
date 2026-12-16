@@ -89,15 +89,25 @@ struct CoreHardwareInfo: Decodable {
 
 struct CoreCleanupOutcome: Decodable {
     let generatedText: String?
+    let deterministicText: String?
     let model: String?
     let latencyMs: Double?
+    let validationMs: Double?
     let used: Bool?
     let fallback: Bool?
     let rejectReasons: [String]?
     let error: String?
 }
 
+struct CoreBuildInfo: Decodable {
+    let version: String?
+    let gitCommit: String?
+    let gitDirty: String?
+    let buildConfig: String?
+}
+
 struct CoreSessionMetrics: Decodable {
+    let audioSamples: Int?
     let chunkDrainMs: Double?
     let previewJoinMs: Double?
     let assembleMs: Double?
@@ -105,9 +115,11 @@ struct CoreSessionMetrics: Decodable {
     let cleanupMode: String?
     let cleanupModel: String?
     let cleanupMs: Double?
+    let validationMs: Double?
     let cleanupUsed: Bool?
     let cleanupFallback: Bool?
     let cleanupRejectReasons: [String]?
+    let modelSequence: [String]?
 }
 
 struct CoreMessage: Decodable {
@@ -123,6 +135,7 @@ struct CoreMessage: Decodable {
     let cleanup: CoreCleanupOutcome?
     let metricsData: CoreSessionMetrics?
     let hardware: CoreHardwareInfo?
+    let build: CoreBuildInfo?
     let version: String?
 }
 
@@ -197,12 +210,26 @@ final class CoreBridge: NSObject, ObservableObject {
     @Published var cleanupDiagnosticsEnabled: Bool {
         didSet {
             UserDefaults.standard.set(cleanupDiagnosticsEnabled, forKey: Self.cleanupDiagnosticsKey)
+            if !cleanupDiagnosticsEnabled {
+                recordedAudioBuffer.removeAll(keepingCapacity: false)
+            }
             if coreReady {
                 send(CoreCommand(type: "diagnostics", enabled: cleanupDiagnosticsEnabled))
                 send(CoreCommand(type: "hello", diagnostics: cleanupDiagnosticsEnabled, metrics: cleanupDiagnosticsEnabled))
             }
         }
     }
+    @Published var audioRetentionPolicy: AudioRetentionPolicy {
+        didSet {
+            UserDefaults.standard.set(audioRetentionPolicy.rawValue, forKey: Self.audioRetentionKey)
+            if audioRetentionPolicy == .off {
+                recordedAudioBuffer.removeAll(keepingCapacity: false)
+                lastRetainedPCM = nil
+            }
+        }
+    }
+    @Published private(set) var diagnosticsBySession: [String: CleanupDiagnosticLog.Entry] = [:]
+    @Published private(set) var audioStats: (fileCount: Int, totalBytes: UInt64) = (0, 0)
     @Published private(set) var smartCleanupAvailable = false
     @Published private(set) var smartCleanupModel = ""
     @Published var learnCorrectionsEnabled: Bool {
@@ -239,6 +266,7 @@ final class CoreBridge: NSObject, ObservableObject {
     private static let appleCleanupKey = "dedub.appleCleanup"
     private static let cleanupEngineKey = "dedub.cleanupEngine"
     private static let cleanupDiagnosticsKey = "dedub.cleanupDiagnostics"
+    private static let audioRetentionKey = "dedub.audioRetentionPolicy"
     private static let learnCorrectionsKey = "dedub.learnCorrections"
     private static let supportedLanguages: [LanguagePackOption] = [
         LanguagePackOption(code: "auto", label: "Auto (Detect)"),
@@ -253,6 +281,7 @@ final class CoreBridge: NSObject, ObservableObject {
     private var stdinHandle: FileHandle?
     private var coreReady = false
     private var coreVersion = ""
+    private var coreBuildID = ""
     private var readBuffer = Data()
     private let writeQueue = DispatchQueue(label: "dedub.core.write")
     private let jsonEncoder = JSONEncoder()
@@ -260,6 +289,9 @@ final class CoreBridge: NSObject, ObservableObject {
     private var recording: Recording?
     private var recordingPeak: Float = 0
     private var recordingSamples = 0
+    private var recordedAudioBuffer: [Float] = []
+    private static let maxBufferedAudioSamples = 16_000 * 120 // Cap at 120s float32 (~7.6 MB) when consented
+    private var lastRetainedPCM: (sessionId: String, samples: [Float])?
     private var stateToken = 0
     private var stoppingTail = false
     private var lastSessionVocabulary: [String] = []
@@ -290,6 +322,33 @@ final class CoreBridge: NSObject, ObservableObject {
 
     override init() {
         let ud = UserDefaults.standard
+        if Bundle.main.bundleIdentifier == "dev.dedub.mac.experimental",
+           !ud.bool(forKey: "dedub.migratedFromProd_v1"),
+           let prod = UserDefaults(suiteName: "dev.dedub.mac") {
+            ud.set(true, forKey: "dedub.migratedFromProd_v1")
+            let keysToCopy = [
+                Self.devicePrefKey,
+                Self.languagePrefKey,
+                Self.allowedLanguagesPrefKey,
+                Self.modelQualityPrefKey,
+                Self.vocabPrefKey,
+                Self.shortcutModeKey,
+                Self.releaseMicKey,
+                Self.autoPasteKey,
+                Self.restoreClipboardKey,
+                Self.stripFillersKey,
+                Self.cursorHaloKey,
+                Self.overlayPillKey,
+                Self.quietMicBoostKey,
+                Self.screenVocabKey,
+                Self.learnCorrectionsKey,
+            ]
+            for key in keysToCopy where ud.object(forKey: key) == nil {
+                if let val = prod.object(forKey: key) {
+                    ud.set(val, forKey: key)
+                }
+            }
+        }
         self.selectedDeviceUID = ud.string(forKey: Self.devicePrefKey)
         let savedAllowed = ud.stringArray(forKey: Self.allowedLanguagesPrefKey) ?? ["en", "hi"]
         let resolvedAllowed = savedAllowed.isEmpty ? ["en"] : savedAllowed
@@ -323,8 +382,10 @@ final class CoreBridge: NSObject, ObservableObject {
             self.cleanupEngine = .deterministic
         }
         self.cleanupDiagnosticsEnabled = ud.object(forKey: Self.cleanupDiagnosticsKey) as? Bool ?? false
+        self.audioRetentionPolicy = AudioRetentionPolicy(rawValue: ud.string(forKey: Self.audioRetentionKey) ?? "") ?? .off
         self.learnCorrectionsEnabled = ud.object(forKey: Self.learnCorrectionsKey) as? Bool ?? true
         super.init()
+        reloadDiagnosticsCache()
         permissions.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
@@ -414,6 +475,193 @@ final class CoreBridge: NSObject, ObservableObject {
         }
     }
 
+    func reloadDiagnosticsCache() {
+        DispatchQueue.global(qos: .utility).async {
+            let entries = CleanupDiagnosticLog.loadAll()
+            let stats = CleanupDiagnosticLog.retainedAudioStats()
+            var map: [String: CleanupDiagnosticLog.Entry] = [:]
+            map.reserveCapacity(entries.count)
+            for e in entries {
+                map[e.sessionId] = e
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.diagnosticsBySession = map
+                self.audioStats = stats
+            }
+        }
+    }
+
+    func diagnosticEntry(for entry: DictationEntry) -> CleanupDiagnosticLog.Entry? {
+        let sid = entry.diagnosticSessionId ?? entry.id.uuidString
+        return diagnosticsBySession[sid]
+    }
+
+    func canAttachPendingAudio(for entry: DictationEntry) -> Bool {
+        guard audioRetentionPolicy != .off, let pcm = lastRetainedPCM else { return false }
+        let sid = entry.diagnosticSessionId ?? entry.id.uuidString
+        return pcm.sessionId == sid && diagnosticsBySession[sid]?.audioRelativePath == nil
+    }
+
+    func attachPendingAudio(for entry: DictationEntry) {
+        let sid = entry.diagnosticSessionId ?? entry.id.uuidString
+        guard let pcm = lastRetainedPCM, pcm.sessionId == sid else { return }
+        lastRetainedPCM = nil
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let rel = CleanupDiagnosticLog.attachAudio(sessionId: sid, samples: pcm.samples) else { return }
+            let stats = CleanupDiagnosticLog.retainedAudioStats()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.diagnosticsBySession[sid]?.audioRelativePath = rel
+                self.audioStats = stats
+            }
+        }
+    }
+
+    func deleteAudio(for entry: DictationEntry) {
+        let sid = entry.diagnosticSessionId ?? entry.id.uuidString
+        diagnosticsBySession[sid]?.audioRelativePath = nil
+        diagnosticsBySession[sid]?.review?.audioApprovedForExport = false
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            CleanupDiagnosticLog.removeAudio(sessionId: sid)
+            let stats = CleanupDiagnosticLog.retainedAudioStats()
+            DispatchQueue.main.async {
+                self?.audioStats = stats
+            }
+        }
+    }
+
+    func saveFeedback(
+        for entry: DictationEntry,
+        rating: FeedbackRating?,
+        intendedOutput: String?,
+        category: FeedbackCategory?,
+        audioApprovedForExport: Bool?,
+        notes: String?
+    ) {
+        let sid = entry.diagnosticSessionId ?? entry.id.uuidString
+        let nowISO = ISO8601DateFormatter().string(from: Date())
+        let cleanedIntent = intendedOutput?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let review = FeedbackReview(
+            rating: rating,
+            intendedOutput: (cleanedIntent?.isEmpty == false) ? cleanedIntent : nil,
+            failureCategory: rating == .bad ? category : nil,
+            reviewedAt: nowISO,
+            audioApprovedForExport: audioApprovedForExport,
+            notes: notes
+        )
+
+        var attachPCM: [Float]?
+        if rating == .bad && audioRetentionPolicy == .onBadFeedback,
+           let pcm = lastRetainedPCM, pcm.sessionId == sid,
+           diagnosticsBySession[sid]?.audioRelativePath == nil {
+            attachPCM = pcm.samples
+            lastRetainedPCM = nil
+        }
+
+        if var existing = diagnosticsBySession[sid] {
+            existing.review = review
+            diagnosticsBySession[sid] = existing
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                _ = CleanupDiagnosticLog.updateReview(sessionId: sid, review: review)
+                if let samples = attachPCM,
+                   let rel = CleanupDiagnosticLog.attachAudio(sessionId: sid, samples: samples) {
+                    let stats = CleanupDiagnosticLog.retainedAudioStats()
+                    DispatchQueue.main.async {
+                        self?.diagnosticsBySession[sid]?.audioRelativePath = rel
+                        self?.audioStats = stats
+                    }
+                }
+            }
+        } else {
+            let synth = CleanupDiagnosticLog.Entry(
+                sessionId: sid,
+                timestamp: ISO8601DateFormatter().string(from: entry.date),
+                requestedLanguage: entry.language,
+                detectedLanguage: entry.language,
+                asrModel: activeModelName,
+                cleanupMode: cleanupEngine.rawValue,
+                model: smartCleanupModel,
+                rawTranscription: entry.text,
+                deterministicTranscription: "",
+                generatedCleanup: "",
+                deliveredText: entry.text,
+                fallbackUsed: false,
+                rejectReasons: [],
+                asrMS: 0,
+                cleanupMS: 0,
+                validationMS: 0,
+                totalProcessingMS: 0,
+                stopToDispatchMS: 0,
+                wordCount: entry.text.split(whereSeparator: { $0.isWhitespace }).count,
+                audioDurationS: entry.durationSeconds,
+                appVersion: (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? coreVersion,
+                buildIdentifier: coreBuildID.isEmpty ? (Bundle.main.bundleIdentifier ?? "dev.dedub") : coreBuildID,
+                delivery: entry.delivery?.rawValue ?? "history",
+                review: review
+            )
+            diagnosticsBySession[sid] = synth
+            CleanupDiagnosticLog.recordAsync(synth, enabled: true, audioSamples: attachPCM) { [weak self] saved in
+                DispatchQueue.main.async {
+                    self?.diagnosticsBySession[saved.sessionId] = saved
+                    self?.audioStats = CleanupDiagnosticLog.retainedAudioStats()
+                }
+            }
+        }
+    }
+
+    func deleteDictationEntry(_ entry: DictationEntry) {
+        let sid = entry.diagnosticSessionId ?? entry.id.uuidString
+        diagnosticsBySession.removeValue(forKey: sid)
+        if lastRetainedPCM?.sessionId == sid {
+            lastRetainedPCM = nil
+        }
+        history.delete(id: entry.id)
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let stats = CleanupDiagnosticLog.retainedAudioStats()
+            DispatchQueue.main.async {
+                self?.audioStats = stats
+            }
+        }
+    }
+
+    func clearAllDiagnostics() {
+        diagnosticsBySession.removeAll()
+        audioStats = (0, 0)
+        lastRetainedPCM = nil
+        DispatchQueue.global(qos: .utility).async {
+            CleanupDiagnosticLog.clear()
+        }
+    }
+
+    func clearAllRetainedAudio() {
+        for key in diagnosticsBySession.keys {
+            diagnosticsBySession[key]?.audioRelativePath = nil
+            diagnosticsBySession[key]?.review?.audioApprovedForExport = false
+        }
+        audioStats = (0, 0)
+        lastRetainedPCM = nil
+        DispatchQueue.global(qos: .utility).async {
+            CleanupDiagnosticLog.clearAllAudio()
+        }
+    }
+
+    func previewTrainingExportSummary() -> TrainingExportSummary {
+        let entries = Array(diagnosticsBySession.values)
+        return TrainingFeedbackExport.buildPairs(from: entries).summary
+    }
+
+    @discardableResult
+    func exportReviewedTrainingPairs(to destinationURL: URL, copyApprovedAudio: Bool = true) throws -> TrainingExportSummary {
+        CleanupDiagnosticLog.flush()
+        let entries = CleanupDiagnosticLog.loadAll()
+        return try TrainingFeedbackExport.exportJSONL(
+            to: destinationURL,
+            entries: entries,
+            copyApprovedAudio: copyApprovedAudio
+        )
+    }
+
     func cancelDictation() {
         outputTask?.cancel()
         outputTask = nil
@@ -472,6 +720,8 @@ final class CoreBridge: NSObject, ObservableObject {
         lastError = nil
         recordingPeak = 0
         recordingSamples = 0
+        recordedAudioBuffer.removeAll(keepingCapacity: false)
+        lastRetainedPCM = nil
         peeking = false
         liveText = ""
         lastSessionVocabulary = []
@@ -673,6 +923,12 @@ final class CoreBridge: NSObject, ObservableObject {
                 coreReady = true
                 lastError = nil
                 if let v = m.version, !v.isEmpty { coreVersion = v }
+                if let bi = m.build {
+                    let bundleID = Bundle.main.bundleIdentifier ?? "dev.dedub"
+                    let commitShort = String((bi.gitCommit ?? "").prefix(7))
+                    let dirtySuffix = (bi.gitDirty == "true") ? "-dirty" : ""
+                    coreBuildID = commitShort.isEmpty ? bundleID : "\(bundleID)#\(commitShort)\(dirtySuffix)"
+                }
                 if let mod = m.model, !mod.isEmpty { activeModelName = mod }
                 if let avail = m.smartCleanupAvailable { smartCleanupAvailable = avail }
                 if let sm = m.smartCleanupModel { smartCleanupModel = sm }
@@ -745,14 +1001,40 @@ final class CoreBridge: NSObject, ObservableObject {
                         AppleCleaner.supportsLanguage(entryLanguage) && AppleCleaner.checkAvailability() == .available
                     let vocabContext = customVocabulary + lastSessionVocabulary
                     let rawTranscript = m.rawText ?? text
+                    let deterministicTranscript = m.cleanup?.deterministicText ?? (cleanupEngine == .deterministic ? text : "")
                     let generatedCleanup = m.cleanup?.generatedText ?? (shouldAppleClean ? "" : text)
                     let rejectReasons = m.cleanup?.rejectReasons ?? []
                     let cleanupModeSnap = cleanupEngine.rawValue
                     let diagEnabledSnap = cleanupDiagnosticsEnabled
+                    let audioPolicySnap = audioRetentionPolicy
                     let reqLangSnap = selectedLanguage
-                    let modelSnap = m.cleanup?.model ?? smartCleanupModel
+                    let modelSnap: String = {
+                        if shouldAppleClean { return "apple-foundation-models" }
+                        if cleanupEngine == .smartLocal { return m.cleanup?.model ?? smartCleanupModel }
+                        if cleanupEngine == .deterministic { return "go-deterministic" }
+                        return "off"
+                    }()
+                    let asrModelSnap: String = {
+                        if let seq = m.metricsData?.modelSequence, !seq.isEmpty {
+                            return seq.joined(separator: " + ")
+                        }
+                        return activeModelName
+                    }()
                     let asrMSSnap = (m.metricsData?.chunkDrainMs ?? 0) + (m.metricsData?.previewJoinMs ?? 0) + (m.metricsData?.assembleMs ?? 0)
                     let coreCleanMSSnap = m.cleanup?.latencyMs ?? m.metricsData?.cleanupMs ?? 0
+                    let validationMSSnap = m.cleanup?.validationMs ?? m.metricsData?.validationMs ?? 0
+                    let appVersionSnap = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)
+                        ?? (coreVersion.isEmpty ? "unknown" : coreVersion)
+                    let buildIDSnap = coreBuildID.isEmpty ? (Bundle.main.bundleIdentifier ?? "dev.dedub") : coreBuildID
+                    let audioSamplesSnap: [Float]? = {
+                        guard diagEnabledSnap && audioPolicySnap != .off && !self.recordedAudioBuffer.isEmpty else {
+                            return nil
+                        }
+                        return self.recordedAudioBuffer
+                    }()
+                    self.recordedAudioBuffer.removeAll(keepingCapacity: false)
+                    let sessionUUID = UUID()
+                    let sessionIDString = sessionUUID.uuidString
                     outputTask = Task { @MainActor [weak self] in
                         let appleStart = DispatchTime.now().uptimeNanoseconds
                         let cleaned = shouldAppleClean
@@ -763,33 +1045,62 @@ final class CoreBridge: NSObject, ObservableObject {
                             : 0
                         benchSnap?.markCleanupDone(used: shouldAppleClean)
                         guard let self, self.stateToken == tokenSnapshot, !Task.isCancelled else { return }
+                        let dispatchWallStart = Date()
                         let delivery = await self.finalizeDictationOutput(
                             cleaned,
+                            entryID: sessionUUID,
+                            diagnosticSessionId: diagEnabledSnap ? sessionIDString : nil,
                             language: entryLanguage,
                             duration: duration,
                             expectedTarget: targetSnap,
                             bench: benchSnap
                         )
+                        let _ = dispatchWallStart
                         if diagEnabledSnap {
                             let finalGenerated = shouldAppleClean ? cleaned : generatedCleanup
                             let totalCleanupMS = shouldAppleClean ? appleMS : coreCleanMSSnap
+                            let totalMS = asrMSSnap + totalCleanupMS + validationMSSnap
+                            let wc = cleaned.split(whereSeparator: { $0.isWhitespace }).count
                             let diagEntry = CleanupDiagnosticLog.Entry(
+                                sessionId: sessionIDString,
                                 timestamp: ISO8601DateFormatter().string(from: Date()),
                                 requestedLanguage: reqLangSnap,
                                 detectedLanguage: entryLanguage,
+                                asrModel: asrModelSnap,
                                 cleanupMode: cleanupModeSnap,
-                                model: shouldAppleClean ? "apple-foundation-models" : modelSnap,
+                                model: modelSnap,
                                 rawTranscription: rawTranscript,
+                                deterministicTranscription: deterministicTranscript,
                                 generatedCleanup: finalGenerated,
                                 deliveredText: cleaned,
-                                fallbackUsed: shouldAppleClean ? (cleaned == text) : smartFallback,
+                                fallbackUsed: shouldAppleClean ? (cleaned == text && text != cleaned) : smartFallback,
                                 rejectReasons: rejectReasons,
                                 asrMS: (asrMSSnap * 100.0).rounded() / 100.0,
                                 cleanupMS: (totalCleanupMS * 100.0).rounded() / 100.0,
-                                stopToDispatchMS: (asrMSSnap + totalCleanupMS).rounded(),
+                                validationMS: (validationMSSnap * 100.0).rounded() / 100.0,
+                                totalProcessingMS: (totalMS * 100.0).rounded() / 100.0,
+                                stopToDispatchMS: totalMS.rounded(),
+                                wordCount: wc,
+                                audioDurationS: (duration * 100.0).rounded() / 100.0,
+                                appVersion: appVersionSnap,
+                                buildIdentifier: buildIDSnap,
                                 delivery: delivery.rawValue
                             )
-                            CleanupDiagnosticLog.record(diagEntry, enabled: diagEnabledSnap)
+                            self.diagnosticsBySession[sessionIDString] = diagEntry
+                            if audioPolicySnap == .onBadFeedback, let pcm = audioSamplesSnap {
+                                self.lastRetainedPCM = (sessionIDString, pcm)
+                            }
+                            let persistSamples = (audioPolicySnap == .allOptedIn) ? audioSamplesSnap : nil
+                            CleanupDiagnosticLog.recordAsync(
+                                diagEntry,
+                                enabled: diagEnabledSnap,
+                                audioSamples: persistSamples
+                            ) { [weak self] saved in
+                                DispatchQueue.main.async {
+                                    self?.diagnosticsBySession[saved.sessionId] = saved
+                                    self?.audioStats = CleanupDiagnosticLog.retainedAudioStats()
+                                }
+                            }
                         }
                     }
                 }
@@ -829,6 +1140,11 @@ final class CoreBridge: NSObject, ObservableObject {
                 guard let self, self.state == .recording else { return }
                 self.recordingPeak = max(self.recordingPeak, chunkPeak)
                 self.recordingSamples += chunk.count
+                if self.cleanupDiagnosticsEnabled && self.audioRetentionPolicy != .off &&
+                    self.recordedAudioBuffer.count < Self.maxBufferedAudioSamples {
+                    let room = Self.maxBufferedAudioSamples - self.recordedAudioBuffer.count
+                    self.recordedAudioBuffer.append(contentsOf: chunk.prefix(room))
+                }
                 self.send(CoreCommand(type: "audio", sampleRate: nil, pcm: chunk))
             }
         }
@@ -1189,6 +1505,8 @@ final class CoreBridge: NSObject, ObservableObject {
     @discardableResult
     private func finalizeDictationOutput(
         _ text: String,
+        entryID: UUID = UUID(),
+        diagnosticSessionId: String? = nil,
         language: String,
         duration: Double,
         expectedTarget: TextInserter.TargetSnapshot? = nil,
@@ -1199,7 +1517,7 @@ final class CoreBridge: NSObject, ObservableObject {
             completeOutput("")
             return .failed
         }
-        let id = UUID()
+        let id = entryID
         let date = Date()
         let delivery: InsertionDelivery
         let dispatched: TextInserter.Outcome?
@@ -1221,7 +1539,8 @@ final class CoreBridge: NSObject, ObservableObject {
 
         history.append(DictationEntry(
             id: id, date: date, language: language, durationSeconds: duration,
-            text: text, pasted: false, delivery: delivery
+            text: text, pasted: false, delivery: delivery,
+            diagnosticSessionId: diagnosticSessionId
         ))
         switch delivery {
         case .clipboard:
@@ -1280,6 +1599,7 @@ final class CoreBridge: NSObject, ObservableObject {
         }
         capture.stop()
         capture.setWarm(false)
+        CleanupDiagnosticLog.flush()
         if let handle = stdinHandle {
             // EOF lets the core join workers and destroy native resources.
             writeQueue.async { try? handle.close() }

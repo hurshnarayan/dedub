@@ -6,12 +6,13 @@ Plain-English product updates for Dedub users. All performance and memory figure
 
 ## [Unreleased]
 
-### Highlights (`feature/intelligent-cleanup`, experimental opt-in preparation)
+### Highlights (`feature/intelligent-cleanup`, experimental daily feedback and safety preparation)
 
 - **Experimental offline Smart Cleanup option for daily evaluation (opt-in only):** Added an optional local rewriting mode inside Settings alongside existing conservative cleanup and raw transcription options, keeping all inference strictly offline on your Mac without Python dependencies or cloud calls. Existing default behavior remains unchanged while real-world feedback is gathered.
+- **Built-in dictation review, corrections, and optional local audio retention in History:** When local diagnostic collection is enabled in Settings, each dictation records model and timing details locally on disk. Inside History, you can mark results Good or Bad, inspect original and cleaned wording, edit your intended text with an optional failure category at any time, optionally save local audio for troubleshooting, delete individual or all diagnostics, and export explicitly reviewed pairs only when you approve.
 - **Stronger accuracy safeguards for numbers, negations, questions, and focus:** Semantic safety checks verify spoken numbers across English, Hindi, and Hinglish, preserve clause-local negations and conditions, avoid collapsing multiple questions or answering dictated questions, snapshot the target window focus before rewriting so text never inserts into the wrong window, and fall back faithfully when generated wording is unsafe.
 - **Verified speech recognition speed preserved:** Controlled cross-language testing confirmed that speech recognition latency and accuracy match prior baselines when cleanup is idle or disabled, with sequential post-dictation cleanup avoiding GPU/CPU interference during active speech decoding and holding cleanup memory flat across repeated sessions.
-- **Separate experimental app bundle:** Experimental builds package as a separate application alongside standard Dedub so daily testing never overwrites your installed app, paired with an optional, strictly local comparison log under Application Support when explicitly turned on in Settings.
+- **Separate experimental app bundle:** Installs as Dedub Experimental alongside standard Dedub so daily testing preserves your existing stable installation, history, vocabulary, shortcuts, and preferences.
 
 ### Highlights (`feature/model-efficiency`, stabilized atop `473a50a`)
 

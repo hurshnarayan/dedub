@@ -81,6 +81,7 @@ type Transcriber struct {
 	cleanupMu       sync.Mutex
 	cleanupCancel   context.CancelFunc
 	lastCleanup     atomic.Pointer[SmartCleanOutcome]
+	diagnostics     atomic.Bool
 	metrics         atomic.Pointer[metricsCollector]
 	lastRawText     string
 	activeSession   atomic.Bool
@@ -1235,6 +1236,12 @@ func (s *chunkSession) finish() []chunkResult {
 // SetStripFillers enables or disables verbal filler removal on commit.
 func (t *Transcriber) SetStripFillers(enabled bool) {
 	t.stripFillers.Store(enabled)
+}
+
+// SetDiagnosticsEnabled toggles collection of extra local comparison strings
+// (such as deterministic alongside Smart Cleanup) for opt-in user diagnostics.
+func (t *Transcriber) SetDiagnosticsEnabled(enabled bool) {
+	t.diagnostics.Store(enabled)
 }
 
 // SetCleanupMode sets the post-ASR cleanup mode ("deterministic", "smart_local", or "off").
@@ -3231,7 +3238,11 @@ func (t *Transcriber) Stop() string {
 	switch mode {
 	case CleanupModeOff:
 		finalText = t.lastRawText
-		cleanRes = SmartCleanOutcome{Text: finalText, Used: false}
+		detText := ""
+		if t.diagnostics.Load() && finalText != "" {
+			detText = t.postProcessSegments(segs, text, buf, resolvedLang)
+		}
+		cleanRes = SmartCleanOutcome{Text: finalText, DeterministicText: detText, Used: false}
 	case CleanupModeSmartLocal:
 		if t.lastRawText == "" {
 			finalText = ""
@@ -3247,8 +3258,10 @@ func (t *Transcriber) Stop() string {
 			if v := t.mergedVocab.Load(); v != nil {
 				vocabWords = v.Words()
 			}
+			detCached := ""
 			cleanRes = t.smartCleaner.Clean(cCtx, smartInput, resolvedLang, vocabWords, func() string {
-				return t.postProcessSegments(segs, text, buf, resolvedLang)
+				detCached = t.postProcessSegments(segs, text, buf, resolvedLang)
+				return detCached
 			})
 			t.setActiveCleanupCancel(nil)
 			cancelled := cCtx.Err() != nil
@@ -3256,11 +3269,18 @@ func (t *Transcriber) Stop() string {
 			if cancelled || t.closed.Load() {
 				return ""
 			}
+			if t.diagnostics.Load() && cleanRes.DeterministicText == "" {
+				if detCached != "" {
+					cleanRes.DeterministicText = detCached
+				} else {
+					cleanRes.DeterministicText = t.postProcessSegments(segs, text, buf, resolvedLang)
+				}
+			}
 			finalText = cleanRes.Text
 		}
 	default:
 		finalText = t.postProcessSegments(segs, text, buf, resolvedLang)
-		cleanRes = SmartCleanOutcome{Text: finalText, Used: false}
+		cleanRes = SmartCleanOutcome{Text: finalText, DeterministicText: finalText, Used: false}
 	}
 	t.lastCleanup.Store(&cleanRes)
 	if m != nil {

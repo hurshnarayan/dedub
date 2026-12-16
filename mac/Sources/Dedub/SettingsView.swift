@@ -2,6 +2,7 @@ import AppKit
 import DedubKit
 import ServiceManagement
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum SettingsPane: String, CaseIterable, Identifiable {
     case general = "General"
@@ -1056,6 +1057,16 @@ private struct OutputPane: View {
                     }
                     CardDivider()
                     SettingsRow(
+                        icon: "doc.text.magnifyingglass",
+                        title: "Collect local feedback diagnostics",
+                        description: core.cleanupDiagnosticsEnabled
+                            ? "Opt-in local log active (never uploaded); review or export under History and Labs"
+                            : "Off by default; enable to record raw, cleaned, and reviewed pairs locally for future v5"
+                    ) {
+                        CapsuleSwitch(isOn: $core.cleanupDiagnosticsEnabled)
+                    }
+                    CardDivider()
+                    SettingsRow(
                         icon: "character.book.closed",
                         title: "Custom words and names",
                         description: core.customVocabulary.isEmpty
@@ -1140,16 +1151,37 @@ private struct OutputPane: View {
 private struct HistoryPane: View {
     @EnvironmentObject var core: CoreBridge
     @State private var query = ""
+    @State private var filterBadOnly = false
     @State private var selectedID: UUID?
     @State private var deleteArmedID: UUID?
     @State private var copiedDetail = false
+    @State private var draftRating: FeedbackRating?
+    @State private var draftIntent = ""
+    @State private var draftCategory: FeedbackCategory?
+    @State private var draftAudioApproved = false
+    @State private var showReviewEditor = false
+    @State private var showComparisonDetails = false
+    @State private var feedbackSavedFlash = false
+    @State private var activeSound: NSSound?
+    @State private var playingSessionID: String?
     @Namespace private var historyNav
 
     private var filtered: [DictationEntry] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if q.isEmpty { return core.history.entries }
-        return core.history.entries.filter {
-            $0.text.localizedCaseInsensitiveContains(q) || $0.language.localizedCaseInsensitiveContains(q)
+        return core.history.entries.filter { entry in
+            if filterBadOnly {
+                let diag = core.diagnosticEntry(for: entry)
+                if diag?.review?.rating != .bad { return false }
+            }
+            if q.isEmpty { return true }
+            if entry.text.localizedCaseInsensitiveContains(q) || entry.language.localizedCaseInsensitiveContains(q) {
+                return true
+            }
+            if let diag = core.diagnosticEntry(for: entry) {
+                return diag.rawTranscription.localizedCaseInsensitiveContains(q) ||
+                    (diag.review?.intendedOutput?.localizedCaseInsensitiveContains(q) ?? false)
+            }
+            return false
         }
     }
 
@@ -1186,6 +1218,10 @@ private struct HistoryPane: View {
             }
             .onAppear {
                 if selectedID == nil { selectedID = filtered.first?.id }
+                loadDraft(for: selectedEntry)
+            }
+            .onChange(of: selectedEntry?.id) { _, _ in
+                loadDraft(for: selectedEntry)
             }
             .onChange(of: filtered.map(\.id)) { _, ids in
                 if let current = selectedID, ids.contains(current) { return }
@@ -1194,8 +1230,47 @@ private struct HistoryPane: View {
         }
     }
 
+    private func loadDraft(for entry: DictationEntry?) {
+        stopAudioPlayback()
+        feedbackSavedFlash = false
+        guard let entry else {
+            draftRating = nil
+            draftIntent = ""
+            draftCategory = nil
+            draftAudioApproved = false
+            showReviewEditor = false
+            return
+        }
+        let diag = core.diagnosticEntry(for: entry)
+        let rev = diag?.review
+        draftRating = rev?.rating
+        draftIntent = (rev?.intendedOutput?.isEmpty == false) ? (rev?.intendedOutput ?? entry.text) : entry.text
+        draftCategory = rev?.failureCategory
+        draftAudioApproved = rev?.audioApprovedForExport ?? false
+        showReviewEditor = (rev?.rating == .bad) || ((rev?.intendedOutput?.isEmpty == false) && rev?.intendedOutput != entry.text)
+    }
+
+    private func stopAudioPlayback() {
+        activeSound?.stop()
+        activeSound = nil
+        playingSessionID = nil
+    }
+
+    private func toggleAudioPlayback(url: URL, sessionID: String) {
+        if playingSessionID == sessionID {
+            stopAudioPlayback()
+            return
+        }
+        stopAudioPlayback()
+        if let snd = NSSound(contentsOf: url, byReference: true) {
+            snd.play()
+            activeSound = snd
+            playingSessionID = sessionID
+        }
+    }
+
     private var listColumn: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 12))
@@ -1227,6 +1302,44 @@ private struct HistoryPane: View {
             .padding(.horizontal, 16)
             .padding(.top, 16)
 
+            HStack(spacing: 6) {
+                Button {
+                    filterBadOnly.toggle()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: filterBadOnly ? "hand.thumbsdown.fill" : "hand.thumbsdown")
+                            .font(.system(size: 10.5))
+                        Text("Needs fix")
+                            .font(.system(size: 11))
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(filterBadOnly ? Color.orange.opacity(0.22) : Palette.cardBg)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .strokeBorder(filterBadOnly ? Color.orange.opacity(0.55) : Palette.border, lineWidth: 1)
+                            )
+                    )
+                    .foregroundStyle(filterBadOnly ? Color.orange : Palette.textMuted)
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+
+                let summary = core.previewTrainingExportSummary()
+                if summary.exportedCount > 0 {
+                    Button("Export (\(summary.exportedCount))") {
+                        exportReviewedWithConsent(core: core)
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Palette.accentBlue)
+                }
+            }
+            .padding(.horizontal, 16)
+
             if filtered.isEmpty {
                 VStack(spacing: 6) {
                     Text("No dictations match")
@@ -1242,8 +1355,10 @@ private struct HistoryPane: View {
                     LazyVStack(spacing: 2) {
                         ForEach(filtered) { entry in
                             let isSelected = selectedEntry?.id == entry.id
+                            let diag = core.diagnosticEntry(for: entry)
                             HistoryListRow(
                                 entry: entry,
+                                diagnostic: diag,
                                 selected: isSelected,
                                 namespace: historyNav,
                                 onSelect: {
@@ -1268,8 +1383,9 @@ private struct HistoryPane: View {
     @ViewBuilder
     private var detailColumn: some View {
         if let entry = selectedEntry {
+            let diag = core.diagnosticEntry(for: entry)
             ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 16) {
                     Text(entry.text)
                         .font(.system(size: 14.5))
                         .lineSpacing(5)
@@ -1277,6 +1393,244 @@ private struct HistoryPane: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
+
+                    // Optional non-blocking feedback row
+                    HStack(spacing: 8) {
+                        Button {
+                            draftRating = .good
+                            showReviewEditor = false
+                            core.saveFeedback(
+                                for: entry,
+                                rating: .good,
+                                intendedOutput: (draftIntent.trimmingCharacters(in: .whitespacesAndNewlines) != entry.text) ? draftIntent : nil,
+                                category: nil,
+                                audioApprovedForExport: draftAudioApproved,
+                                notes: diag?.review?.notes
+                            )
+                            feedbackSavedFlash = true
+                        } label: {
+                            Label("Good", systemImage: draftRating == .good ? "hand.thumbsup.fill" : "hand.thumbsup")
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(draftRating == .good ? .green : nil)
+                        .controlSize(.small)
+
+                        Button {
+                            draftRating = .bad
+                            showReviewEditor = true
+                            if draftIntent.isEmpty { draftIntent = entry.text }
+                            core.saveFeedback(
+                                for: entry,
+                                rating: .bad,
+                                intendedOutput: (draftIntent.trimmingCharacters(in: .whitespacesAndNewlines) != entry.text) ? draftIntent : diag?.review?.intendedOutput,
+                                category: draftCategory,
+                                audioApprovedForExport: draftAudioApproved,
+                                notes: diag?.review?.notes
+                            )
+                            feedbackSavedFlash = true
+                        } label: {
+                            Label("Bad", systemImage: draftRating == .bad ? "hand.thumbsdown.fill" : "hand.thumbsdown")
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(draftRating == .bad ? .orange : nil)
+                        .controlSize(.small)
+
+                        Button(showReviewEditor ? "Hide editor" : "Correct intent") {
+                            if draftIntent.isEmpty { draftIntent = entry.text }
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                showReviewEditor.toggle()
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        if feedbackSavedFlash {
+                            Text("Saved")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(.green)
+                        }
+                        Spacer()
+                    }
+
+                    if showReviewEditor {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Text("Intended output")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(Palette.textPrimary)
+                                Spacer()
+                                if draftRating == .bad {
+                                    Picker("Issue", selection: $draftCategory) {
+                                        Text("Category (optional)").tag(FeedbackCategory?.none)
+                                        ForEach(FeedbackCategory.allCases) { cat in
+                                            Text(cat.displayName).tag(FeedbackCategory?.some(cat))
+                                        }
+                                    }
+                                    .labelsHidden()
+                                    .pickerStyle(.menu)
+                                    .controlSize(.small)
+                                    .frame(maxWidth: 210)
+                                }
+                            }
+
+                            TextEditor(text: $draftIntent)
+                                .font(.system(size: 13))
+                                .frame(minHeight: 72, maxHeight: 140)
+                                .padding(6)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(Color.black.opacity(0.24))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                .strokeBorder(Palette.border, lineWidth: 1)
+                                        )
+                                )
+
+                            HStack(spacing: 8) {
+                                Button("Save correction") {
+                                    let effectiveRating = draftRating ?? .bad
+                                    draftRating = effectiveRating
+                                    core.saveFeedback(
+                                        for: entry,
+                                        rating: effectiveRating,
+                                        intendedOutput: draftIntent,
+                                        category: effectiveRating == .bad ? draftCategory : nil,
+                                        audioApprovedForExport: draftAudioApproved,
+                                        notes: diag?.review?.notes
+                                    )
+                                    feedbackSavedFlash = true
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                .disabled(draftIntent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                                Button("Reset to delivered") {
+                                    draftIntent = entry.text
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+
+                                Spacer()
+                            }
+                        }
+                        .padding(12)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(Palette.cardBg)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .strokeBorder(Palette.border, lineWidth: 1)
+                                )
+                        )
+                    }
+
+                    if let diag {
+                        DisclosureGroup("Original, cleaned, and model telemetry", isExpanded: $showComparisonDetails) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                HistoryComparisonBlock(label: "Raw ASR", text: diag.rawTranscription)
+                                if !diag.deterministicTranscription.isEmpty {
+                                    HistoryComparisonBlock(label: "Deterministic", text: diag.deterministicTranscription)
+                                }
+                                if !diag.generatedCleanup.isEmpty {
+                                    HistoryComparisonBlock(label: "Generated cleanup", text: diag.generatedCleanup)
+                                }
+                                if let intended = diag.review?.intendedOutput, !intended.isEmpty {
+                                    HistoryComparisonBlock(label: "Saved correction", text: intended)
+                                }
+                                Divider().opacity(0.35)
+                                HistoryFactRow(label: "ASR model", value: diag.asrModel.isEmpty ? "offline" : diag.asrModel)
+                                HistoryFactRow(label: "Cleanup mode", value: diag.cleanupMode)
+                                HistoryFactRow(
+                                    label: "Cleanup model",
+                                    value: diag.cleanupQuantization.isEmpty
+                                        ? diag.model
+                                        : "\(diag.cleanupCheckpoint) (\(diag.cleanupQuantization))"
+                                )
+                                HistoryFactRow(
+                                    label: "Validation",
+                                    value: diag.fallbackUsed
+                                        ? "Fallback used (\(diag.rejectReasons.isEmpty ? "guard" : diag.rejectReasons.joined(separator: ", ")))"
+                                        : "Accepted"
+                                )
+                                HistoryFactRow(
+                                    label: "Latency",
+                                    value: String(
+                                        format: "ASR %.0f ms, Clean %.0f ms, Val %.1f ms, Total %.0f ms",
+                                        diag.asrMS, diag.cleanupMS, diag.validationMS, diag.totalProcessingMS
+                                    )
+                                )
+                                if !diag.appVersion.isEmpty || !diag.buildIdentifier.isEmpty {
+                                    HistoryFactRow(label: "Build", value: "\(diag.appVersion) \(diag.buildIdentifier)")
+                                }
+                            }
+                            .padding(.top, 8)
+                        }
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(Palette.textPrimary)
+
+                        if let rel = diag.audioRelativePath,
+                           let audioURL = CleanupDiagnosticLog.resolveAudioURL(relativePath: rel),
+                           FileManager.default.fileExists(atPath: audioURL.path) {
+                            HStack(spacing: 8) {
+                                Button {
+                                    toggleAudioPlayback(url: audioURL, sessionID: diag.sessionId)
+                                } label: {
+                                    Label(
+                                        playingSessionID == diag.sessionId ? "Stop audio" : "Play audio",
+                                        systemImage: playingSessionID == diag.sessionId ? "stop.fill" : "play.fill"
+                                    )
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+
+                                Toggle("Approve audio for export", isOn: $draftAudioApproved)
+                                    .toggleStyle(.checkbox)
+                                    .font(.system(size: 12))
+                                    .onChange(of: draftAudioApproved) { _, approved in
+                                        core.saveFeedback(
+                                            for: entry,
+                                            rating: draftRating ?? diag.review?.rating,
+                                            intendedOutput: draftIntent,
+                                            category: draftCategory,
+                                            audioApprovedForExport: approved,
+                                            notes: diag.review?.notes
+                                        )
+                                    }
+
+                                Spacer()
+
+                                Button("Delete audio") {
+                                    stopAudioPlayback()
+                                    draftAudioApproved = false
+                                    core.deleteAudio(for: entry)
+                                }
+                                .buttonStyle(.bordered)
+                                .tint(.red)
+                                .controlSize(.small)
+                            }
+                            .padding(10)
+                            .background(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(Palette.cardBg)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                            .strokeBorder(Palette.border, lineWidth: 1)
+                                    )
+                            )
+                        } else if core.canAttachPendingAudio(for: entry) {
+                            HStack(spacing: 8) {
+                                Text("Latest recording audio still in memory.")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(Palette.textMuted)
+                                Spacer()
+                                Button("Save local WAV") {
+                                    core.attachPendingAudio(for: entry)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                        }
+                    }
 
                     VStack(alignment: .leading, spacing: 8) {
                         HistoryFactRow(label: "Language", value: languageName(for: entry.language))
@@ -1286,7 +1640,7 @@ private struct HistoryPane: View {
                         HistoryFactRow(label: "Delivery", value: entry.deliveryLabel)
                         HistoryFactRow(label: "Saved", value: entry.date.formatted(date: .abbreviated, time: .shortened))
                     }
-                    .padding(.top, 4)
+                    .padding(.top, 2)
 
                     HStack(spacing: 8) {
                         Button(copiedDetail ? "Copied" : "Copy") {
@@ -1301,8 +1655,9 @@ private struct HistoryPane: View {
 
                         if deleteArmedID == entry.id {
                             Button("Confirm delete") {
+                                stopAudioPlayback()
                                 withAnimation(.spring(duration: 0.22, bounce: 0.0)) {
-                                    core.history.delete(id: entry.id)
+                                    core.deleteDictationEntry(entry)
                                     deleteArmedID = nil
                                 }
                             }
@@ -1344,8 +1699,77 @@ private struct HistoryPane: View {
     }
 }
 
+private struct HistoryComparisonBlock: View {
+    let label: String
+    let text: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Palette.textMuted)
+            Text(text)
+                .font(.system(size: 12))
+                .foregroundStyle(Palette.textPrimary)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+@MainActor
+private func exportReviewedWithConsent(core: CoreBridge) {
+    let summary = core.previewTrainingExportSummary()
+    let alert = NSAlert()
+    alert.messageText = "Export Reviewed Training Pairs"
+    if summary.exportedCount == 0 {
+        alert.informativeText = "No reviewed pairs are ready to export yet.\n\nCollected diagnostics: \(summary.totalDiagnostics)\nSkipped unreviewed: \(summary.skippedUnreviewedCount)\nBad entries missing your corrected text: \(summary.skippedBadWithoutCorrectionCount)\n\nMark entries as Good or mark Bad and save your Intended output in History first."
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
+        return
+    }
+    alert.informativeText = """
+    This creates a local JSONL dataset containing ONLY your explicitly reviewed examples (unreviewed diagnostics and uncorrected Bad outputs are excluded). Nothing is uploaded.
+
+    - Ready to export: \(summary.exportedCount) pairs (\(summary.trainCount) train, \(summary.evalCount) eval)
+    - Good kept: \(summary.goodCount) | Bad with correction: \(summary.badCorrectedCount)
+    - Excluded unreviewed: \(summary.skippedUnreviewedCount) | Excluded uncorrected Bad: \(summary.skippedBadWithoutCorrectionCount)
+    - Explicitly approved audio clips: \(summary.audioExportedCount)
+    """
+    alert.addButton(withTitle: "Choose Save Location…")
+    alert.addButton(withTitle: "Cancel")
+    guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+    let panel = NSSavePanel()
+    panel.canCreateDirectories = true
+    let day = String(ISO8601DateFormatter().string(from: Date()).prefix(10))
+    panel.nameFieldStringValue = "dedub-v5-reviewed-\(day).jsonl"
+    if let jsonlType = UTType(filenameExtension: "jsonl") {
+        panel.allowedContentTypes = [jsonlType, .plainText]
+    }
+    guard panel.runModal() == .OK, let dst = panel.url else { return }
+
+    do {
+        let written = try core.exportReviewedTrainingPairs(to: dst, copyApprovedAudio: true)
+        let done = NSAlert()
+        done.messageText = "Export Complete"
+        done.informativeText = "Saved \(written.exportedCount) reviewed pairs (\(written.trainCount) train, \(written.evalCount) eval, \(written.audioExportedCount) audio clips) to:\n\(dst.path)"
+        done.addButton(withTitle: "Reveal in Finder")
+        done.addButton(withTitle: "Done")
+        if done.runModal() == .alertFirstButtonReturn {
+            NSWorkspace.shared.activateFileViewerSelecting([dst])
+        }
+    } catch {
+        let errAlert = NSAlert()
+        errAlert.messageText = "Export Failed"
+        errAlert.informativeText = error.localizedDescription
+        errAlert.runModal()
+    }
+}
+
 private struct HistoryListRow: View {
     let entry: DictationEntry
+    let diagnostic: CleanupDiagnosticLog.Entry?
     let selected: Bool
     let namespace: Namespace.ID
     let onSelect: () -> Void
@@ -1363,10 +1787,22 @@ private struct HistoryListRow: View {
                         .truncationMode(.tail)
                     Spacer(minLength: 4)
                     ZStack(alignment: .trailing) {
-                        Text(relativeAge(from: entry.date))
-                            .font(.system(size: 11).monospacedDigit())
-                            .foregroundStyle(Palette.textMuted)
-                            .opacity(hovered ? 0 : 1)
+                        HStack(spacing: 4) {
+                            if diagnostic?.audioRelativePath != nil {
+                                Image(systemName: "waveform")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(Palette.textMuted)
+                            }
+                            if let rating = diagnostic?.review?.rating {
+                                Image(systemName: rating == .good ? "hand.thumbsup.fill" : "hand.thumbsdown.fill")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(rating == .good ? Color.green : Color.orange)
+                            }
+                            Text(relativeAge(from: entry.date))
+                                .font(.system(size: 11).monospacedDigit())
+                                .foregroundStyle(Palette.textMuted)
+                        }
+                        .opacity(hovered ? 0 : 1)
                         Button {
                             let pb = NSPasteboard.general
                             pb.clearContents()
@@ -1750,11 +2186,40 @@ private struct LabsPane: View {
                                 SettingsRow(
                                     icon: "doc.text.magnifyingglass",
                                     title: "Local cleanup comparison log",
-                                    description: "Opt-in local-only JSONL comparing raw speech, generated cleanup, and delivered text (never uploaded)"
+                                    description: "Opt-in local-only JSONL recording raw speech, cleanup variants, latency, and History feedback (never uploaded)"
                                 ) {
                                     CapsuleSwitch(isOn: $core.cleanupDiagnosticsEnabled)
                                 }
                                 if core.cleanupDiagnosticsEnabled {
+                                    CardDivider()
+                                    SettingsRow(
+                                        icon: "waveform.circle",
+                                        title: "Optional local audio retention",
+                                        description: core.audioRetentionPolicy.description
+                                    ) {
+                                        Picker("Audio retention", selection: $core.audioRetentionPolicy) {
+                                            ForEach(AudioRetentionPolicy.allCases) { p in
+                                                Text(p.title).tag(p)
+                                            }
+                                        }
+                                        .labelsHidden()
+                                        .pickerStyle(.menu)
+                                        .controlSize(.small)
+                                    }
+                                    if core.audioStats.fileCount > 0 {
+                                        HStack(spacing: 8) {
+                                            let mb = Double(core.audioStats.totalBytes) / (1024 * 1024)
+                                            Text(String(format: "Retained audio: %d file(s), %.2f MB", core.audioStats.fileCount, mb))
+                                                .font(.system(size: 11))
+                                                .foregroundStyle(Palette.textMuted)
+                                            Spacer()
+                                            GlassActionButton("Clear audio") {
+                                                core.clearAllRetainedAudio()
+                                            }
+                                        }
+                                        .padding(.horizontal, 16)
+                                        .padding(.bottom, 8)
+                                    }
                                     HStack(spacing: 8) {
                                         Text(CleanupDiagnosticLog.resolvedLogURL().path)
                                             .font(.system(size: 11, design: .monospaced))
@@ -1770,8 +2235,11 @@ private struct LabsPane: View {
                                                 NSWorkspace.shared.open(url.deletingLastPathComponent())
                                             }
                                         }
+                                        GlassActionButton("Export…") {
+                                            exportReviewedWithConsent(core: core)
+                                        }
                                         GlassActionButton("Clear") {
-                                            CleanupDiagnosticLog.clear()
+                                            core.clearAllDiagnostics()
                                         }
                                     }
                                     .padding(.horizontal, 16)

@@ -16,7 +16,20 @@ The active version lives in [VERSION](VERSION) and is stamped into every build.
 
 ## [Unreleased]
 
-### Technical changes (`feature/intelligent-cleanup`, Phase 7 experimental integration, `verified_dirty` pending commit)
+### Technical changes (`feature/intelligent-cleanup`, local feedback collection and experimental installation atop `a14d217`, `verified_dirty` pending review)
+
+- **Automatic opt-in local diagnostic telemetry and non-blocking I/O (`smart_cleaner.go`, `observer.go`, `transcriber.go`, `cmd/dedub-core/main.go`, `CleanupDiagnosticLog.swift`, `CoreBridge.swift`, `EXP-044`):**
+  - Extended `SmartCleanOutcome` and `SessionMetrics` with `ValidationMS` and conditional `DeterministicText` behind the live `diagnostics` flag (`SetDiagnosticsEnabled`), emitting `build` metadata on `ready` and populating session ID, timestamp, requested/detected languages, ASR model sequence, cleanup model/checkpoint/quantization, raw/deterministic/generated/delivered text, rejection reasons, fallback status, stage timings (`asrMS`, `cleanupMS`, `validationMS`, `totalProcessingMS`), word count, audio duration, version, and build ID.
+  - Moved local JSONL persistence and optional WAV writes off `@MainActor` onto a dedicated background utility queue (`recordAsync`, `flush`), and verified live diagnostic toggle suppression (`generatedText`/`deterministicText` omitted when disabled) with `0.06 to 0.11 ms` validation timing on M4 Max.
+- **History feedback UI, optional audio retention, and leakage-free export (`SettingsView.swift`, `HistoryStore.swift`, `TrainingFeedbackExport.swift`):**
+  - Added optional non-blocking Good/Bad review pills, collapsible raw/deterministic/generated/validator/latency inspection, inline editable intended output, all 12 failure categories, persistence in `~/Library/Application Support/Dedub/diagnostics/cleanup-compare.jsonl` keyed by session ID across restarts, and individual or bulk deletion (`deleteEntry`, `clear`).
+  - Added disabled-by-default `AudioRetentionPolicy` (`off`, `on_bad_feedback`, `all_opted_in`) storing local 16 kHz mono WAVs under `diagnostics/audio/<sessionId>.wav` with inline playback, per-clip export approval, individual audio delete, and Clear Audio controls.
+  - Added `TrainingFeedbackExport` requiring explicit confirmation before saving local reviewed JSONL pairs, excluding unreviewed rows and uncorrected Bad rows while grouping exact and 3-gram Jaccard (`>= 0.75`) near-duplicates cleanly between train and eval splits. Added `.gitignore` coverage for `diagnostics/`, `exports/`, and local comparison logs.
+- **Self-contained `/Applications/DedubExperimental.app` installation (`justfile`, `CoreBridge.swift`, `EXP-044`):**
+  - Added `just install-experimental` and one-time read-only preference copy from `dev.dedub.mac` into `dev.dedub.mac.experimental` (preserving `/Applications/Dedub.app`, `history.jsonl`, shortcuts, custom vocabulary, language settings, and `VERSION=v0.10.0`).
+  - Paced quick check on installed `/Applications/DedubExperimental.app/Contents/MacOS/dedub-core` (`20261216T110652Z-a14d217-quick-c3d9`) passed `21/21` OK (`0` restarts; `cfg-en` `89.4 ms` / `1.30%`, `cfg-hi` `1,076.9 ms` / `0.00%`, `cfg-hinglish` `408.9 ms` / `1.61%`, `cfg-auto` EN `253.7 ms` `6/6` LID / HI `1,109.2 ms` `3/3` LID); all `19/19` Swift tests, Go tests (`-race` included), `just smoke`, `just eval`, and dataset validations pass.
+
+### Technical changes (`feature/intelligent-cleanup`, Phase 7 experimental integration, committed `a14d217`)
 
 - **Hardened semantic output validator (`cleanup_validator.go`, `cleanup_validator_numbers.go`, `cleanup_validator_semantics.go`, `cleanup_validator_test.go`):**
   - Fixed a numerical-grounding bypass where `hasInventedDigits` skipped validation whenever any number word appeared anywhere in the input (previously allowing hallucinations such as `200 -> 20`, `300 -> 30`, `150 -> 50`, `12s -> 60s`, and `attempts 3 -> 100`), replacing it with multilingual English, Hindi, and Hinglish spoken-number span grounding, Devanagari numeral parsing, non-correction digit-drop checks, and numbered-list exemptions (`1., 2., ...`).

@@ -157,10 +157,10 @@ func main() {
 			Hardware:              &hw,
 			Version:               version.Version,
 		}
+		bi := version.Info()
+		outMsg.Build = &bi
 		if metricsEnabled {
-			bi := version.Info()
 			cfg := tr.ResolvedConfig()
-			outMsg.Build = &bi
 			outMsg.Config = &cfg
 		}
 		emit(outMsg)
@@ -241,16 +241,18 @@ func main() {
 					continue
 				}
 				defer tr.Close()
-				tr.SetMetricsEnabled(metricsEnabled)
+				tr.SetMetricsEnabled(metricsEnabled || traceEnabled || diagnosticsEnabled)
 				tr.SetTraceEnabled(traceEnabled)
+				tr.SetDiagnosticsEnabled(diagnosticsEnabled)
 				tr.SetStripFillers(stripFillers)
 				tr.SetCleanupMode(cleanupMode)
 				merged := append(append([]string(nil), packWords...), customWords...)
 				tr.SetVocabulary(merged)
 			} else {
-				if m.MetricsFlag != nil || m.TraceFlag != nil {
-					tr.SetMetricsEnabled(metricsEnabled)
+				if m.MetricsFlag != nil || m.TraceFlag != nil || m.DiagnosticsFlag != nil {
+					tr.SetMetricsEnabled(metricsEnabled || traceEnabled || diagnosticsEnabled)
 					tr.SetTraceEnabled(traceEnabled)
+					tr.SetDiagnosticsEnabled(diagnosticsEnabled)
 				}
 				if m.CleanupMode != "" {
 					tr.SetCleanupMode(cleanupMode)
@@ -277,6 +279,10 @@ func main() {
 		case "diagnostics":
 			if m.Enabled != nil {
 				diagnosticsEnabled = *m.Enabled
+				if tr != nil {
+					tr.SetDiagnosticsEnabled(diagnosticsEnabled)
+					tr.SetMetricsEnabled(metricsEnabled || traceEnabled || diagnosticsEnabled)
+				}
 			}
 		case "allowed_languages":
 			if tr != nil {
@@ -371,6 +377,7 @@ func main() {
 				meta.Text = ""
 				if !diagnosticsEnabled {
 					meta.GeneratedText = ""
+					meta.DeterministicText = ""
 				} else {
 					outMsg.RawText = rawText
 				}
@@ -378,7 +385,7 @@ func main() {
 					outMsg.Cleanup = &meta
 				}
 			}
-			if metricsEnabled {
+			if metricsEnabled || diagnosticsEnabled {
 				if sm, raw, ok := tr.LastMetrics(); ok {
 					outMsg.RawText = raw
 					outMsg.Metrics = &sm
