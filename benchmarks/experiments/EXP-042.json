@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "experiment_id": "EXP-042",
+  "title": "Balanced v4d-2b-r16 refinement (2x curriculum, English colloquial hundreds, Hindi numbers, Hinglish coat->code), 240-request soak, and ASR coexistence verification",
+  "status": "completed",
+  "decision": "accepted_as_frontier_below_release_gate",
+  "problem": "v4c (EXP-041) proved contextual ASR error recovery (58.3% on final_eval_v4c vs 33.3% for v4b) and conversational question cleanup (94.4%), but 3x weighting of the new rows regressed final_eval_v4 from 81.3% (v4b) to 74.3%.",
+  "hypothesis": "Training v4d-2b-r16 on balanced v4d_multilingual (10,999 train / 967 valid, gentle 2x weighting on 402 unique new pairs plus colloquial English hundreds 'one fifty'->'150', Hindi alphanumeric strings, and Hinglish 'coat->code') for 900-1,200 iterations will restore general context retention on final_eval_v4 and independent_eval while keeping v4c ASR-recovery gains.",
+  "baseline_ref": "dedub-v4b-2b-r16-c900-q4km-spec-val (0e70, 543d), dedub-v4b-2b-r16-c900-q5km-spec-val (4d4d, 1432, 0360), dedub-v4c-2b-r16-c900-q5km-spec-val (7505, a4ae, 4018)",
+  "candidate_ref": "dedub-v4d-2b-r16-c900-q4km-spec-val (c356, 8821, bf84, 4b70, 15a0), dedub-v4d-2b-r16-c900-q5km-spec-val (c56a, 017b, 2d1e, be48, 0646), dedub-v4d-2b-r16-c1200-q4km-spec-val (3f51, 29ea, 1d6a, 4d77)",
+  "changed_variables": [
+    "v4d_multilingual_10999_train_with_2x_weighting_and_402_unique_new_pairs",
+    "checkpoint_selection_c900_vs_c1050_vs_c1200_on_validation_and_dev",
+    "240_request_RSS_footprint_soak_and_resident_idle_bench_quick_8c7c"
+  ],
+  "dataset_and_hardware": "validation (n=93), dev (n=157), final_eval_v4c (n=120), final_eval_v4 (n=300), independent_eval (n=240), and quick ASR suite (21 evals) on 36 GiB M4 Max (macOS 26.5.1)",
+  "run_ids": [
+    "20261216T081447Z-528fcc8-cleanup-v4d-2b-r16-c900-q4-k-m-raw-15a0",
+    "20261216T081511Z-528fcc8-cleanup-v4d-2b-r16-c900-q5-k-m-raw-0646",
+    "20261216T081533Z-528fcc8-cleanup-v4d-2b-r16-c900-q4km-spec-val-4b70",
+    "20261216T081605Z-528fcc8-cleanup-v4d-2b-r16-c900-q5km-spec-val-be48",
+    "20261216T081814Z-528fcc8-cleanup-v4d-2b-r16-c1050-q5km-spec-val-1b18",
+    "20261216T081952Z-528fcc8-cleanup-v4d-2b-r16-c1200-q4km-spec-val-4d77",
+    "20261216T082025Z-528fcc8-cleanup-v4d-2b-r16-c1200-q5km-spec-val-3b1f",
+    "20261216T082132Z-528fcc8-cleanup-dedub-v4d-2b-r16-c900-q4km-spec-val-c356",
+    "20261216T082158Z-528fcc8-cleanup-dedub-v4d-2b-r16-c900-q4km-spec-val-8821",
+    "20261216T082312Z-528fcc8-cleanup-dedub-v4d-2b-r16-c900-q4km-spec-val-bf84",
+    "20261216T082352Z-528fcc8-cleanup-dedub-v4d-2b-r16-c900-q5km-spec-val-c56a",
+    "20261216T082419Z-528fcc8-cleanup-dedub-v4d-2b-r16-c900-q5km-spec-val-017b",
+    "20261216T082536Z-528fcc8-cleanup-dedub-v4d-2b-r16-c900-q5km-spec-val-2d1e",
+    "20261216T082619Z-528fcc8-cleanup-dedub-v4d-2b-r16-c1200-q4km-spec-val-3f51",
+    "20261216T082644Z-528fcc8-cleanup-dedub-v4d-2b-r16-c1200-q4km-spec-val-29ea",
+    "20261216T082759Z-528fcc8-cleanup-dedub-v4d-2b-r16-c1200-q4km-spec-val-1d6a",
+    "20261216T082949Z-528fcc8-quick-8c7c"
+  ],
+  "results_summary": "Checkpoint c900 outperformed c1050 and c1200 across validation (94.6% Q4_K_M raw 15a0, 100.0% [14/14] corr) and dev (88.5% raw / 87.9% delivered Q5_K_M be48, 85.7% corr vs 84.7%/83.4% at c1200). On untouched suites, v4d-2b-r16-c900-Q5_K_M reached 80.8% on final_eval_v4c (c56a: hi=87.5%, asr_rec=58.3%, asr_neg=83.3%, convQ=94.4%, nat_restruct=94.4%, corr=68.8%, p50=182.3 ms), 79.0% on final_eval_v4 (017b: +5.0 pp over v4c, corr=67.7%, EN corr=82.1%, p50=217.1 ms), and 87.5% raw / 87.1% delivered on independent_eval (2d1e: ordinary_natural=97.4%/96.6%, long_form=100.0%, p50=163.6 ms). v4d-2b-r16-c900-Q4_K_M achieved 79.2% on final_eval_v4c (c356, 172.8 ms), 77.0% on final_eval_v4 (8821, 212.7 ms), and 87.5% raw / 87.5% delivered on independent_eval (bf84: 98.3% ordinary_natural, 100.0% long_form, 79.5% corr, p50=154.2 ms), fixing S7_ram_asr, S7_weather_asr, S7_cache_asr, S7_coat_asr, S8_multi_corr_recip, S8_natural_flow, and EX_F ('Is your degree store still worth it in the age of AI?'). Long probes kept 351-word EN (ratio 0.85-0.86, 2,564-2,757 ms) and 249-word HI (ratio 0.98, 1,680-1,790 ms). 240-request Q4_K_M soak stayed flat at 1,527.11->1,527.25 MiB RSS (375.5->375.6M footprint, p50=160.5 ms); resident-idle quick ASR (8c7c) stayed 21/21 OK (EN 1.30%, HI 0.00%, Hinglish 1.61%, cleanup footprint 334.0->184.9M).",
+  "rationale": "v4d-2b-c900 achieves the best balanced multi-benchmark Pareto profile (80.8% final_eval_v4c, 79.0% final_eval_v4, 87.5%/87.1% independent_eval at 163.6-182.3 ms p50 and flat memory), while all checkpoints still fall below the >=95% overall and >=98% correction production targets, holding Phase 7 integration pending user decision.",
+  "limitations": "Multi-step Hindi/Hinglish number normalization (e.g. 'do sau ms' -> '20 ms', 'paanch... barah... teen' -> '60... 100', 'atharah sau... bais sau' -> '180'), single hard Hindi already_clean negation omission inside nested 'na... nahin' clauses (hi-v4e-016), subtle EN ASR edits ('As this cluster able' in en-v4ce-001), and Q5_K_M dropping 'the following Monday' on EX_A keep difficult suites at 79.0%-80.8%."
+}

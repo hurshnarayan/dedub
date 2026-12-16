@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "experiment_id": "EXP-041",
+  "title": "v4c root-cause QA/ASR-recovery audit, casing and validator hardening, 120-case final_eval_v4c benchmark, and v4c (0.8B/2B) training",
+  "status": "completed",
+  "decision": "superseded",
+  "problem": "Installed Dedub v0.10.0 AppleCleaner directly answered dictated questions (EX_B and EX_C), Go ApplyEnglishCasing left mid-sentence stray capitals on continuation words ('The', 'You', 'Otherwise'), and v4b models lacked contextual ASR error recovery (EX_F 'As your degree store still worth it in The age of AI' and Sections 7-9 examples).",
+  "hypothesis": "Fixing Go casing/validator guards, adding 18 mandatory dev cases plus a fresh 120-case untouched final_eval_v4c split (1,306 total cases), and LoRA fine-tuning v4c-0.8b-r16 and v4c-2b-r16 on v4c_multilingual (11,292 train / 967 valid, 389 new pairs 3x-weighted) will add contextual ASR recovery and multi-question disfluency cleanup.",
+  "baseline_ref": "go-deterministic (b092), apple-baseline (105b), utter-q6k-spec-kv8-go (6869), dedub-v2-2b-r16-c750-q4km-spec-val (1daa), dedub-v4b-2b-r16-c900-q4km-spec-val (543d), dedub-v4b-2b-r16-c900-q5km-spec-val (0360)",
+  "candidate_ref": "dedub-v4c-08b-r16-c750-q4km-val (e04b), dedub-v4c-08b-r16-c750-q8-val (e264, 44f1, 3818), dedub-v4c-2b-r16-c900-q4km-spec-val (a0f0, 0eb2, 3eb2, 82d1), dedub-v4c-2b-r16-c900-q5km-spec-val (7505, a4ae, 4018, ce7d)",
+  "changed_variables": [
+    "ApplyEnglishCasing_pureContinuationWords_and_ValidateCleanupOutput_QA_answer_and_Hindi_mat_guard",
+    "final_eval_v4c_120_cases_plus_18_mandatory_dev_cases_total_1306",
+    "v4c_multilingual_11292_train_with_3x_weighted_389_ASR_recovery_and_conversational_QA_pairs"
+  ],
+  "dataset_and_hardware": "final_eval_v4c (n=120: 40 EN, 40 HI, 40 Hinglish), final_eval_v4 (n=300), independent_eval (n=240), dev (n=157) on 36 GiB M4 Max (macOS 26.5.1)",
+  "run_ids": [
+    "20261216T074024Z-528fcc8-cleanup-go-deterministic-b092",
+    "20261216T074024Z-528fcc8-cleanup-apple-baseline-105b",
+    "20261216T074044Z-528fcc8-cleanup-utter-q6k-spec-kv8-go-6869",
+    "20261216T074107Z-528fcc8-cleanup-dedub-v2-2b-r16-c750-q4km-spec-val-1daa",
+    "20261216T074130Z-528fcc8-cleanup-dedub-v4b-2b-r16-c900-q4km-spec-val-543d",
+    "20261216T074153Z-528fcc8-cleanup-dedub-v4b-2b-r16-c900-q5km-spec-val-0360",
+    "20261216T074217Z-528fcc8-cleanup-dedub-v4c-08b-r16-c750-q4km-val-e04b",
+    "20261216T074238Z-528fcc8-cleanup-dedub-v4c-08b-r16-c750-q8-val-e264",
+    "20261216T074301Z-528fcc8-cleanup-dedub-v4c-2b-r16-c900-q4km-spec-val-a0f0",
+    "20261216T074327Z-528fcc8-cleanup-dedub-v4c-2b-r16-c900-q5km-spec-val-7505",
+    "20261216T074353Z-528fcc8-cleanup-dedub-v4c-08b-r16-c750-q8-val-44f1",
+    "20261216T074509Z-528fcc8-cleanup-dedub-v4c-2b-r16-c900-q4km-spec-val-0eb2",
+    "20261216T074624Z-528fcc8-cleanup-dedub-v4c-2b-r16-c900-q5km-spec-val-a4ae",
+    "20261216T074742Z-528fcc8-cleanup-dedub-v4c-08b-r16-c750-q8-val-3818",
+    "20261216T074819Z-528fcc8-cleanup-dedub-v4c-2b-r16-c900-q4km-spec-val-3eb2",
+    "20261216T074900Z-528fcc8-cleanup-dedub-v4c-2b-r16-c900-q5km-spec-val-4018",
+    "20261216T074944Z-528fcc8-cleanup-dedub-v4c-2b-r16-c900-q4km-spec-val-82d1",
+    "20261216T075016Z-528fcc8-cleanup-dedub-v4c-2b-r16-c900-q5km-spec-val-ce7d"
+  ],
+  "results_summary": "On untouched final_eval_v4c (n=120), dedub-v4c-2b-r16-c900-q5km-spec-val (7505) led at 83.3% raw and 82.5% delivered (en=77.5%, hi=90.0%, hinglish=80.0%, factRet=95.5%, corr=68.8% [33/48], asr_error_recovery=58.3%, asr_negative_control=88.9%, conversational_questions=94.4%, natural_restructuring=94.4%, p50=184.1 ms, p95=369.7 ms) and recovered EX_F ('Is your degree still worth it in the age of AI?'). v4c-0.8b-c750 (e264) hit 80.0% raw / 79.2% delivered (asr_error_recovery=62.5%, conversational_questions=100.0%, p50=167.3 ms). All baselines trailed on final_eval_v4c (v4b-2b-q4km 543d: 76.7%/75.8%, 33.3% asr_rec; v2-2b 1daa: 73.3%/72.5%, 29.2% asr_rec; Utter 6869: 69.2%, 29.2% asr_rec; go-deterministic b092: 63.3%, 25.0% asr_rec; apple-baseline 105b: 20.0% overall / 60.0% EN, 0.0% asr_rec, 27.8% convQ). However, 3x curriculum weighting on the 389 new pairs starved general final_eval_v4 rows, dropping v4c-2b on final_eval_v4 (n=300) to 74.3%/74.0% (0eb2/a4ae, corr=54.5%/55.6%) and independent_eval (n=240) to 86.2%/85.8% (3eb2/4018) versus v4b-2b's 81.3% and 88.3%/87.9%.",
+  "rationale": "Superseded by balanced v4d (EXP-042) to combine v4c's ASR-recovery and multi-question gains without the 3x curriculum weighting regression on final_eval_v4.",
+  "limitations": "3x oversampling of new pairs caused measurable forgetting on final_eval_v4 complex corrections and technical paths; EX_A dropped 'the following Monday' in Q5_K_M verbatim probe."
+}

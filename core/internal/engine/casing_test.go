@@ -30,9 +30,9 @@ func TestApplyEnglishCasing(t *testing.T) {
 		},
 		{
 			name: "lowercase stray mid-sentence continuation capitals",
-			in:   "Check logs For errors Because builds failed But keep testing.",
+			in:   "Check logs For errors Because builds failed But keep testing. How are You doing at The office otherwise",
 			lang: "en",
-			want: "Check logs for errors because builds failed but keep testing.",
+			want: "Check logs for errors because builds failed but keep testing. How are you doing at the office otherwise",
 		},
 		{
 			name: "preserve missing-period question/clause starts",

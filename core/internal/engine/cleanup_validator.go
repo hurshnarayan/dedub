@@ -41,6 +41,10 @@ var (
 		"sure, here", "sure! here", "sure, i can", "sure, i'd", "sure, i'll",
 		"sure, let me", "sure, let's", "sure, a ", "sure, the ", "sure! i",
 	}
+	valDirectQAAnswerFrags = []string{
+		"are doing well", "is doing well", "thank you for asking", "thanks for asking",
+		"they're fine.", "doing fine, thanks",
+	}
 	valRefusalFragments = []string{
 		"i'm sorry, i cannot", "i cannot assist", "i can't help with that",
 		"i cannot translate", "i can't translate", "i cannot fulfill", "i'm unable to",
@@ -147,6 +151,16 @@ func hasQALeakPrefix(inTrim, inLow, outLow string) bool {
 		strings.HasSuffix(strings.TrimSpace(inTrim), "?") {
 		return true
 	}
+	if strings.Contains(inTrim, "?") && !valCorrOrFSRe.MatchString(inLow) {
+		for _, frag := range valDirectQAAnswerFrags {
+			if strings.Contains(outLow, frag) && !strings.Contains(inLow, frag) {
+				return true
+			}
+		}
+		if strings.Count(outLow, "?") == 0 {
+			return true
+		}
+	}
 	return false
 }
 
@@ -207,8 +221,8 @@ func hasDroppedStrongNegation(inLow, outLow string) bool {
 		if !presentIn {
 			continue
 		}
-		// Never misclassify Hinglish/Hindi self-correction cue "mat karo sorry..." if adjacent to correction.
-		if hasCorr && rule.pattern == "mat" {
+		// Never misclassify Hinglish/Hindi self-correction cue "mat karo sorry..." / "...दोनों में से किसी को मत..." if adjacent to correction.
+		if hasCorr && (rule.pattern == "mat" || rule.pattern == "मत") {
 			continue
 		}
 		presentOut := false

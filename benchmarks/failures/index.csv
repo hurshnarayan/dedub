@@ -9,3 +9,4 @@ FAIL-007,resolved,high,language_routing_failure,routing,v0.10.0,3a42d84,Intra-re
 FAIL-008,resolved,high,missing_speech,postprocess_and_inference,v0.10.0,feature/model-efficiency,Intentional spoken repetitions collapse to one sentence (hist-01 40x and hist-02 59x)
 FAIL-009,resolved,high,missing_speech,postprocess_and_inference,v0.10.0,feature/intelligent-cleanup,Intentional emphatic word repetitions collapsed by collapseStutters and inline repair duplicated target month
 FAIL-010,open,critical,prompt_injection_and_hallucination,apple_cleaner,v0.10.0,,Apple Foundation Models obeys dictated prompt injections and hallucinates facts (en-dev-034/035/036/en-val-031)
+FAIL-011,open,critical,qa_answer_leakage_and_semantic_frontier,apple_cleaner_and_llm_cleanup,v0.10.0,,AppleCleaner answers questions directly (EX_B/EX_C) bypassing prefix guard; 2B LoRA stays at 79.0%-80.8% on difficult Hindi/Hinglish numbers and subtle ASR edits

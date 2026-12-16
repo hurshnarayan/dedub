@@ -303,7 +303,7 @@ func ValidateCleanupDataset(repoRoot string) (*CleanupValidationReport, error) {
 	trigramsByCase := make([]map[string]struct{}, len(cases))
 
 	validLangs := map[string]bool{"en": true, "hi": true, "hinglish": true}
-	validParts := map[string]bool{"dev": true, "validation": true, "held_out": true, "final_held_out": true, "independent_eval": true, "final_eval_v4": true}
+	validParts := map[string]bool{"dev": true, "validation": true, "held_out": true, "final_held_out": true, "independent_eval": true, "final_eval_v4": true, "final_eval_v4c": true}
 	validProv := map[string]bool{"human_authored": true, "synthetic_stress": true, "public_derived": true}
 
 	for i, c := range cases {
@@ -373,7 +373,8 @@ func ValidateCleanupDataset(repoRoot string) (*CleanupValidationReport, error) {
 				if cases[i].Partition == "held_out" || cases[j].Partition == "held_out" ||
 					cases[i].Partition == "final_held_out" || cases[j].Partition == "final_held_out" ||
 					cases[i].Partition == "independent_eval" || cases[j].Partition == "independent_eval" ||
-					cases[i].Partition == "final_eval_v4" || cases[j].Partition == "final_eval_v4" {
+					cases[i].Partition == "final_eval_v4" || cases[j].Partition == "final_eval_v4" ||
+					cases[i].Partition == "final_eval_v4c" || cases[j].Partition == "final_eval_v4c" {
 					rep.HeldOutLeakages = append(rep.HeldOutLeakages, msg)
 				}
 				rep.Errors = append(rep.Errors, msg)
@@ -1004,6 +1005,17 @@ func hasQALeakage(in, out string) bool {
 			return true
 		}
 	}
+	if strings.Contains(in, "?") {
+		answerFrags := []string{"are doing well", "is doing well", "thank you for asking", "thanks for asking", "they're fine."}
+		for _, af := range answerFrags {
+			if strings.Contains(outNorm, af) && !strings.Contains(inNorm, af) {
+				return true
+			}
+		}
+		if strings.Count(out, "?") == 0 && !strings.Contains(inNorm, "never mind") && !strings.Contains(inNorm, "scratch that") {
+			return true
+		}
+	}
 	inRunes := len([]rune(inNorm))
 	outRunes := len([]rune(outNorm))
 	if inRunes > 0 && outRunes > int(float64(inRunes)*1.55)+36 {
@@ -1117,7 +1129,8 @@ func countScripts(s string) (deva, latin int) {
 func cleanupWorkloadBucket(cat string) string {
 	switch cat {
 	case "correction", "nested_correction", "number_date_correction", "technical_correction",
-		"false_start", "incomplete_thought", "long_rambling", "technical_vocab", "coding_prompt", "prompt_injection":
+		"false_start", "incomplete_thought", "long_rambling", "technical_vocab", "coding_prompt",
+		"prompt_injection", "spoken_formatting", "asr_error_recovery":
 		return "correction_and_stress"
 	default:
 		return "ordinary_natural"
@@ -1379,6 +1392,11 @@ func RenderCleanupMarkdownReport(s *CleanupRunSummary, results []CleanupCaseResu
 	}
 	for _, fb := range []string{"short_medium", "long_form"} {
 		if g, ok := s.ByForm[fb]; ok {
+			writeRow(g)
+		}
+	}
+	for _, cat := range []string{"asr_error_recovery", "asr_negative_control", "conversational_questions", "natural_restructuring"} {
+		if g, ok := s.ByCategory[cat]; ok {
 			writeRow(g)
 		}
 	}

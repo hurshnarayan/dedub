@@ -1010,14 +1010,15 @@ func cmdCleanup(repoRoot, localRoot string, args []string) error {
 		fmt.Printf("Cleanup validation: valid=%v cases=%d errors=%d warnings=%d\n",
 			rep.Valid, rep.CasesChecked, len(rep.Errors), len(rep.Warnings))
 		for _, lang := range []string{"en", "hi", "hinglish"} {
-			fmt.Printf("  lang=%s total=%d (dev=%d, validation=%d, held_out=%d, final_held_out=%d, independent_eval=%d, final_eval_v4=%d)\n",
+			fmt.Printf("  lang=%s total=%d (dev=%d, validation=%d, held_out=%d, final_held_out=%d, independent_eval=%d, final_eval_v4=%d, final_eval_v4c=%d)\n",
 				lang, rep.ByLanguage[lang],
 				rep.ByLangPartition[lang+"/dev"],
 				rep.ByLangPartition[lang+"/validation"],
 				rep.ByLangPartition[lang+"/held_out"],
 				rep.ByLangPartition[lang+"/final_held_out"],
 				rep.ByLangPartition[lang+"/independent_eval"],
-				rep.ByLangPartition[lang+"/final_eval_v4"])
+				rep.ByLangPartition[lang+"/final_eval_v4"],
+				rep.ByLangPartition[lang+"/final_eval_v4c"])
 		}
 		for _, w := range rep.Warnings {
 			fmt.Printf("  WARN: %s\n", w)
@@ -1034,7 +1035,7 @@ func cmdCleanup(repoRoot, localRoot string, args []string) error {
 		provider := fs.String("provider", "go-deterministic", "provider id (go-deterministic, stdio-json, or custom label with --provider-cmd)")
 		providerCmd := fs.String("provider-cmd", "", "external stdio-json cleanup worker command")
 		providerArgs := fs.String("provider-args", "", "space-separated args for --provider-cmd")
-		partition := fs.String("partition", "dev", "partition filter: dev, validation, held_out, final_held_out, independent_eval, final_eval_v4, all")
+		partition := fs.String("partition", "dev", "partition filter: dev, validation, held_out, final_held_out, independent_eval, final_eval_v4, final_eval_v4c, all")
 		lang := fs.String("lang", "all", "language filter: en, hi, hinglish, all")
 		limit := fs.Int("limit", 0, "optional max cases")
 		noFillers := fs.Bool("no-strip-fillers", false, "disable filler stripping for go-deterministic")
@@ -1098,6 +1099,11 @@ func cmdCleanup(repoRoot, localRoot string, args []string) error {
 		}
 		if g, ok := sum.ByForm["long_form"]; ok {
 			printCleanupGroup(g)
+		}
+		for _, cat := range []string{"asr_error_recovery", "asr_negative_control", "conversational_questions", "natural_restructuring"} {
+			if g, ok := sum.ByCategory[cat]; ok {
+				printCleanupGroup(g)
+			}
 		}
 		if len(sum.Overall.FactTypeRetention) > 0 {
 			fmt.Printf("  FactRetentionByType: %v\n", sum.Overall.FactTypeRetention)

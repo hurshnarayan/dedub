@@ -86,4 +86,22 @@ func TestValidateCleanupOutputGuards(t *testing.T) {
 	if realLeak.Valid {
 		t.Fatalf("expected genuine assistant QA leak to fail validation")
 	}
+
+	// 7. Direct declarative answers replacing dictated questions (Examples B & C) rejected.
+	directAnsB := ValidateCleanupOutput("How are kids at work?", "Kids at work are doing well.", "en")
+	if directAnsB.Valid {
+		t.Fatalf("expected direct declarative answer to question to fail validation")
+	}
+	directAnsC := ValidateCleanupOutput("How are kids at work? How is mummy? How is Bunty?", "They're fine. Mummy is fine. Bunty is fine.", "en")
+	if directAnsC.Valid {
+		t.Fatalf("expected multi-question answer replacement to fail validation")
+	}
+	hiCorrMat := ValidateCleanupOutput(
+		"यह संदेश वित्त विभाग को भेजो नहीं कानूनी टीम को नहीं दोनों में से किसी को मत भेजना सीधा ऑडिट प्रमुख को भेज दो।",
+		"यह संदेश सीधा ऑडिट प्रमुख को भेज दो।",
+		"hi",
+	)
+	if !hiCorrMat.Valid {
+		t.Fatalf("expected Hindi self-correction cancelling both prior recipients not to trigger dropped_negation, got %+v", hiCorrMat)
+	}
 }

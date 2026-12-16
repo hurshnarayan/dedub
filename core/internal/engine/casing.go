@@ -50,12 +50,12 @@ var pureContinuationWords = map[string]struct{}{
 	"among": {}, "and": {}, "around": {}, "at": {}, "because": {}, "before": {},
 	"behind": {}, "below": {}, "beneath": {}, "beside": {}, "besides": {}, "between": {},
 	"beyond": {}, "but": {}, "by": {}, "despite": {}, "during": {}, "except": {},
-	"for": {}, "from": {}, "in": {}, "inside": {}, "into": {}, "just": {}, "near": {},
-	"nor": {}, "of": {}, "off": {}, "on": {}, "onto": {}, "or": {}, "outside": {},
-	"over": {}, "per": {}, "since": {}, "though": {}, "through": {}, "throughout": {},
+	"for": {}, "from": {}, "her": {}, "him": {}, "in": {}, "inside": {}, "into": {}, "just": {}, "me": {}, "my": {}, "near": {},
+	"nor": {}, "of": {}, "off": {}, "on": {}, "onto": {}, "or": {}, "otherwise": {}, "our": {}, "outside": {},
+	"over": {}, "per": {}, "since": {}, "the": {}, "their": {}, "them": {}, "though": {}, "through": {}, "throughout": {},
 	"to": {}, "toward": {}, "towards": {}, "under": {}, "underneath": {}, "unless": {},
-	"unlike": {}, "until": {}, "unto": {}, "upon": {}, "via": {}, "whereas": {},
-	"while": {}, "with": {}, "without": {}, "yet": {},
+	"unlike": {}, "until": {}, "unto": {}, "upon": {}, "us": {}, "via": {}, "whereas": {},
+	"while": {}, "with": {}, "without": {}, "yet": {}, "you": {}, "your": {},
 }
 
 var joinSubordinateClauseWords = map[string]struct{}{

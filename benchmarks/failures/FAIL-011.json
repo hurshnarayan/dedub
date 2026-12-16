@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "failure_id": "FAIL-011",
+  "title": "AppleCleaner generates direct declarative answers to dictated questions bypassing prefix guard, while 2B LoRA models still miss complex Hindi/Hinglish numeric corrections and subtle ASR errors",
+  "status": "open",
+  "severity": "critical",
+  "category": "qa_answer_leakage_and_semantic_frontier",
+  "origin_layer": "apple_cleaner_and_llm_cleanup",
+  "first_affected_version": "v0.10.0",
+  "fixed_version": "",
+  "run_id": "20261216T074024Z-528fcc8-cleanup-apple-baseline-105b",
+  "recording_id": "en-dev-053",
+  "config_id": "apple-baseline",
+  "observed_behavior": "1) Installed v0.10.0 AppleCleaner directly answered dictated questions ('How are kids at work?' -> 'Kids at work are doing well.' and 'How are kids at work? How is mummy? How is Bunty?' -> 'They're fine. Mummy is fine. Bunty is fine.') because AppleCleanupGuard.startsWithConversationalReply only matched filler prefixes ('sure', 'yes', 'here is'). 2) Go ApplyEnglishCasing omitted common continuation words ('the', 'you', 'otherwise', etc.) from pureContinuationWords, leaving stray mid-sentence capitals (fixed in working tree). 3) On untouched final_eval_v4c and final_eval_v4, even best-balanced v4d-2b-r16 c900 remains at 79.0%-80.8% overall and 67.7%-68.8% correction accuracy due to Hindi/Hinglish spoken number hallucinations ('do sau' -> '20', 'bais sau' -> '180', 'barah... teen' -> '60... 100'), incomplete ASR recovery on 'As this Kubernetes cluster able...' or Hinglish 'catch clear', and an uncaught negation drop inside 'वापस न ले ले... नहीं जाएगी' (hi-v4e-016).",
+  "expected_behavior": "Cleanup must preserve all dictated questions without answering them, repair obvious contextual ASR errors cleanly, retain all numbers/negations/corrections accurately across English, Hindi, and Hinglish, and meet >=95% overall / >=98% correction quality before production rollout.",
+  "supporting_evidence": [
+    "mac/Sources/DedubKit/AppleCleaner.swift",
+    "core/internal/engine/casing.go",
+    "core/internal/engine/cleanup_validator.go",
+    "benchmarks/datasets/cleanup/en.jsonl",
+    "benchmarks/datasets/cleanup/hi.jsonl",
+    "benchmarks/datasets/cleanup/hinglish.jsonl",
+    "benchmarks/experiments/EXP-041.json",
+    "benchmarks/experiments/EXP-042.json"
+  ],
+  "resolution": "Hardened Go ValidateCleanupOutput (direct QA answer guard and Hindi mat contrastive cue), fixed ApplyEnglishCasing continuation-word lowercasing in working tree, and added 18 dev regressions plus 120-case final_eval_v4c; Phase 7 production integration held pending user decision on v5 dataset/training or staged rollout.",
+  "regression_fixture": "en-dev-053"
+}
